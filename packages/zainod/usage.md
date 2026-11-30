@@ -15,7 +15,11 @@ blocks below the tip. The test-only cargo feature `fast-test-seam` makes it
 ```text
 zainod generate-config [--output FILE]   # write the commented default config: every setting
 zainod start [--config FILE]             # start the daemon
+zainod --version                         # zainod 0.11.0+git.1a2b3c4d5
 ```
+
+The version carries the first nine characters of the commit built. A build
+with no repository and no `ZAINO_GIT_COMMIT_ID` prints the version alone.
 
 Without `--config` / `--output` the path is
 `$XDG_CONFIG_HOME/zaino/zainod.toml`, else `$HOME/.config/zaino/zainod.toml`.
@@ -142,6 +146,12 @@ client opening many streams slows itself, not the server.
 schedule has no Sapling activation is refused with `INTERNAL`; the height is
 never reported as 0. `upgradeName` and `upgradeHeight` are empty and 0 when
 no upgrade is pending, as the protocol defines.
+
+`version`, `gitCommit`, `branch`, `buildDate` and `buildUser` describe this
+build. `buildDate` is in seconds since the Unix epoch: `SOURCE_DATE_EPOCH`
+when the build sets it, else `ZAINO_GIT_COMMIT_DATE`, else the time of the
+commit built. It is not the time of compilation, so the same commit always
+reports the same date.
 
 ### Block headers
 

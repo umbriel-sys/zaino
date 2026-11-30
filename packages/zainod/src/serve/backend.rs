@@ -52,7 +52,8 @@ pub struct BuildInfo {
     pub commit: &'static str,
     /// The git branch built.
     pub branch: &'static str,
-    /// `SOURCE_DATE_EPOCH`, or `unknown`.
+    /// Seconds since the Unix epoch: `SOURCE_DATE_EPOCH`, else the time of
+    /// the commit built. `unknown` only in a build with neither.
     pub build_date: &'static str,
     /// The user who built it.
     pub build_user: &'static str,

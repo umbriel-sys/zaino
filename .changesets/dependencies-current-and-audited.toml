@@ -1,7 +1,7 @@
 [[changes]]
 crate = "zainod"
 kind = "fix"
-section = "Security"
+section = "security"
 description = """
 Dependencies are updated to their latest compatible versions, clearing sixteen RustSec advisories, among them four in rustls and one each in rustls-webpki, h2 and tokio. The four that remain have no patched version and come through the zebra crates."""
 

@@ -44,7 +44,9 @@ RUN rustup toolchain install \
 # The context has no .git: the build script takes these instead.
 ARG ZAINO_GIT_COMMIT_ID=unknown
 ARG ZAINO_GIT_BRANCH=unknown
-ENV ZAINO_GIT_COMMIT_ID=${ZAINO_GIT_COMMIT_ID} ZAINO_GIT_BRANCH=${ZAINO_GIT_BRANCH}
+ARG ZAINO_GIT_COMMIT_DATE=
+ENV ZAINO_GIT_COMMIT_ID=${ZAINO_GIT_COMMIT_ID} ZAINO_GIT_BRANCH=${ZAINO_GIT_BRANCH} \
+    ZAINO_GIT_COMMIT_DATE=${ZAINO_GIT_COMMIT_DATE}
 
 # Copy entire workspace (prevents missing members)
 COPY . .

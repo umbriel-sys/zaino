@@ -13,6 +13,9 @@ cd zaino
 cargo build --release -p zainod          # target/release/zainod
 ```
 
+`zainod --version` prints the version and the commit built, as
+`0.11.0+git.1a2b3c4d5`.
+
 The Rust toolchain is pinned in `rust-toolchain.toml`. Build features:
 
 | Feature | Effect |
@@ -144,15 +147,23 @@ Do not expose JSON-RPC to an untrusted network. Set
 The image is built from the repository root:
 
 ```sh
-podman build -f docker/Dockerfile -t zainod .
-podman build -f docker/Dockerfile -t zainod --build-arg CARGO_FEATURES=prometheus .
+podman build -f docker/Dockerfile -t zainod \
+  --build-arg ZAINO_GIT_COMMIT_ID="$(git rev-parse HEAD)" \
+  --build-arg ZAINO_GIT_BRANCH="$(git rev-parse --abbrev-ref HEAD)" \
+  --build-arg ZAINO_GIT_COMMIT_DATE="$(git log -1 --format=%ct)" .
 ```
+
+Add `--build-arg CARGO_FEATURES=prometheus` for a feature.
 
 | Build arg | Values | Default |
 | --- | --- | --- |
 | `CARGO_FEATURES` | comma-separated features | none |
 | `CARGO_PROFILE` | `release`, `profiling` (frame pointers and line tables) | `release` |
-| `ZAINO_GIT_COMMIT_ID`, `ZAINO_GIT_BRANCH` | reported by `zainod --version` | `unknown` |
+| `ZAINO_GIT_COMMIT_ID`, `ZAINO_GIT_BRANCH` | the commit and branch built; the commit is in `zainod --version`, both in `GetLightdInfo` | `unknown` |
+| `ZAINO_GIT_COMMIT_DATE` | the commit's time in seconds since the Unix epoch: `GetLightdInfo`'s `buildDate` | `unknown` |
+
+The build context has no `.git`, so the image knows its commit only through
+these.
 
 The container runs `zainod start` as a non-root user (UID 1000) and refuses
 to start as root. It reads its config from `/app/config/zainod.toml` and

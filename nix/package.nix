@@ -9,6 +9,8 @@
 , withTls ? true
 , gitCommit ? "unknown"
 , gitBranch ? "unknown"
+  # Seconds since the Unix epoch; null leaves the build date to stdenv.
+, gitCommitDate ? null
 , rocksdb
 }:
 
@@ -62,6 +64,10 @@ let
 
       ZAINO_GIT_COMMIT_ID = gitCommit;
       ZAINO_GIT_BRANCH = gitBranch;
+    } // lib.optionalAttrs (gitCommitDate != null) {
+      # stdenv sets SOURCE_DATE_EPOCH itself, and the build script reads it
+      # before ZAINO_GIT_COMMIT_DATE.
+      SOURCE_DATE_EPOCH = toString gitCommitDate;
     };
   };
 
