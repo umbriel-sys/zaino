@@ -103,9 +103,9 @@ command = "cargo"
 args = ["run", "-q", "--manifest-path", "tools/workbench/Cargo.toml", "--bin", "check-code-duplication"]
 
 [tasks.deny]
-description = "Enforce deny.toml's crate bans (openssl/openssl-sys/boring*). Scoped to `bans`: advisories/licenses have pre-existing failures (e.g. RUSTSEC-2022-0001 lmdb) tracked separately."
+description = "Enforce deny.toml: crate bans (openssl/openssl-sys/boring*), RustSec advisories, the licence allow-list and crate sources."
 command = "cargo"
-args = ["deny", "check", "bans"]
+args = ["deny", "check"]
 
 [tasks.lint-shell]
 description = "Lint every tracked shell script with shellcheck"

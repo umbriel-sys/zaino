@@ -1,0 +1,30 @@
+[[changes]]
+crate = "zainod"
+kind = "fix"
+section = "Security"
+description = """
+Dependencies are updated to their latest compatible versions, clearing sixteen RustSec advisories, among them four in rustls and one each in rustls-webpki, h2 and tokio. The four that remain have no patched version and come through the zebra crates."""
+
+[[changes]]
+crate = "zaino-proto"
+kind = "internal"
+description = """
+The checked-in generated sources are regenerated with prost 0.14.6: each item gains `#[allow(clippy::all)]`, nothing else changes."""
+
+[[changes]]
+crate = "zaino-async"
+kind = "internal"
+description = """
+The manifest declares the workspace licence."""
+
+[[changes]]
+crate = "zaino-component"
+kind = "internal"
+description = """
+The manifest declares the workspace licence."""
+
+[[changes]]
+crate = "zaino-logging"
+kind = "internal"
+description = """
+The manifest declares the workspace licence."""
