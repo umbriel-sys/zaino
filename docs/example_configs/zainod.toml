@@ -195,7 +195,7 @@ shutdown_timeout_secs = 5
 # ---------------------------------------------------------------------------
 # Health and metrics
 # ---------------------------------------------------------------------------
-# /livez, /readyz and /metrics. Off unless this table is present; needs a
-# build with the `prometheus` feature. Unauthenticated: keep it on loopback.
+# /livez and /readyz; /metrics too in a build with the `prometheus` feature.
+# Off unless this table is present. Unauthenticated: keep it on loopback.
 # [admin]
-# listen_address = "127.0.0.1:9998"
+# listen_address = "127.0.0.1:9137"

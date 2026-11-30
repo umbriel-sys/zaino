@@ -99,18 +99,22 @@ RUN mkdir -p /app/config /app/data && \
     ln -s /app/data ${HOME}/.cache/zaino && \
     chown -R ${UID}:${GID} /app ${HOME}/.config ${HOME}/.cache
 
-# Copy binary and entrypoint
+# Copy binary, entrypoint and health check
 COPY --from=builder /out/bin/zainod /usr/local/bin/zainod
 COPY docker/entrypoint.sh /entrypoint.sh
-RUN chmod +x /entrypoint.sh
+COPY docker/healthcheck.sh /healthcheck.sh
+RUN chmod +x /entrypoint.sh /healthcheck.sh
 
 # Default ports
 ARG ZAINO_GRPC_PORT=8137
 ARG ZAINO_JSON_RPC_PORT=8237
 EXPOSE ${ZAINO_GRPC_PORT} ${ZAINO_JSON_RPC_PORT}
 
+# /livez on the admin listener, which the entrypoint turns on (the default
+# `health` feature). Honoured by Docker; ignored by Podman's OCI format and
+# by Kubernetes, which probes for itself.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
-  CMD /usr/local/bin/zainod --version >/dev/null 2>&1 || exit 1
+  CMD ["/healthcheck.sh"]
 
 USER ${USER}
 

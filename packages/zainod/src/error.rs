@@ -40,8 +40,8 @@ pub enum IndexerError {
     /// Custom indexor errors.
     #[error("Misc indexer error: {0}")]
     MiscIndexerError(String),
-    /// Metrics endpoint errors.
-    #[cfg(feature = "prometheus")]
+    /// Admin endpoint and metrics recorder errors.
+    #[cfg(feature = "health")]
     #[error("Metrics error: {0}")]
     MetricsError(String),
     /// Components failed because the validator stopped answering:

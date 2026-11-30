@@ -81,7 +81,7 @@ listen_address = "127.0.0.1:8237"
 # cookie_dir = "/run/zaino"         # enables cookie authentication
 
 [admin]                             # absent: no admin listener
-listen_address = "127.0.0.1:9998"
+listen_address = "127.0.0.1:9137"
 ```
 
 The two validator kinds:
@@ -288,15 +288,22 @@ last log line names every failed component and its cause.
 ## The admin listener
 
 Own thread + current-thread runtime (a probe on the saturated serving runtime measures its queue; a
-timed-out liveness probe kills the pod). Feature `prometheus`.
+timed-out liveness probe kills the pod). It starts when `[admin]` is set.
 
-| Path       | Answers                                | `503` when                   |
-| ---------- | -------------------------------------- | ---------------------------- |
-| `/metrics` | Prometheus exposition: quantities only | never (render panic → `500`) |
-| `/livez`   | indexer loop still running             | no heartbeat for 30s         |
-| `/readyz`  | every component and index, as JSON     | the daemon is not answering requests |
+| Path       | Feature      | Answers                                | `503` when                   |
+| ---------- | ------------ | -------------------------------------- | ---------------------------- |
+| `/livez`   | `health`     | indexer loop still running             | no heartbeat for 30s         |
+| `/readyz`  | `health`     | every component and index, as JSON     | the daemon is not answering requests |
+| `/metrics` | `prometheus` | Prometheus exposition: quantities only | never (render panic → `500`) |
 
+- `health` is a default feature; `prometheus` is not, and turns `health` on.
+  A build without `prometheus` answers `/metrics` with `404`.
+- A library user who sets `default-features = false` compiles no listener;
+  a configured `[admin]` is then logged as a warning and ignored.
 - Heartbeat and readiness republished by the indexer loop every 100ms
+- `/livez` answers `200` from the moment the listener starts until the loop
+  has gone 30 seconds without a heartbeat: it finds a daemon that is stuck,
+  not one that is still starting. A daemon that cannot start exits.
 
 ### `/readyz`
 

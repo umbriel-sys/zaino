@@ -20,7 +20,8 @@ The Rust toolchain is pinned in `rust-toolchain.toml`. Build features:
 
 | Feature | Effect |
 | --- | --- |
-| `prometheus` | the admin listener: `/metrics`, `/livez`, `/readyz` |
+| `health` (default) | the admin listener: `/livez`, `/readyz` |
+| `prometheus` | `/metrics` on the admin listener |
 | `no_tls_use_unencrypted_traffic` | lets gRPC bind a public address without TLS; testing or trusted networks only |
 | `allow_unencrypted_public_json_rpc_bind` | lets JSON-RPC bind a public address; only where something else encrypts the link |
 
@@ -132,7 +133,7 @@ The store then builds in the background, which takes hours on Mainnet:
 | --- | --- | --- |
 | gRPC | `[serve.grpc]` | a public address needs TLS (`tls = { cert_path, key_path }`); without it the bind is refused at startup |
 | JSON-RPC | `[serve.jsonrpc]`; absent = not served | no transport encryption: private or loopback addresses only, a public bind is refused at startup |
-| Admin | `[admin]`, feature `prometheus`; absent = off | unauthenticated and unencrypted: keep it on loopback or the scraper's network |
+| Admin | `[admin]`; absent = off | unauthenticated and unencrypted: keep it on loopback or the scraper's network |
 
 Do not expose JSON-RPC to an untrusted network. Set
 `[serve.jsonrpc].cookie_dir` to require cookie authentication.
@@ -188,6 +189,43 @@ by UID 1000 and run `generate-config`; the file appears as
 ```sh
 mkdir -p ./config
 podman run --rm --userns=keep-id -v ./config:/app/config:Z zainod generate-config
+```
+
+### Health checks
+
+The admin listener answers two probes
+([details](../packages/zainod/usage.md#the-admin-listener)):
+
+| Path | `200` means | Use as |
+| --- | --- | --- |
+| `/livez` | the daemon's main loop is running | liveness: restart on failure |
+| `/readyz` | the daemon answers requests now | readiness: route traffic on success |
+
+`/livez` stays `200` while the daemon starts and fails only once the loop
+has been stuck for 30 seconds. `/readyz` is `503` until the servers are up,
+and its JSON body lists every component and index.
+
+In the image the listener is always on. Its address is the
+`ZAINO_ADMIN__LISTEN_ADDRESS` environment variable, default
+`127.0.0.1:9137`, which takes precedence over `[admin]` in the config file.
+To reach it from outside the container (a Prometheus scrape, a Kubernetes
+probe), set the variable to `0.0.0.0:9137` and publish the port; it is
+unauthenticated.
+
+The image's `HEALTHCHECK` asks `/livez` at that address. Docker runs it.
+Podman ignores it unless the image is built with `--format docker`, and
+Kubernetes ignores it always: give the pod its own probes.
+
+```yaml
+env:
+  - name: ZAINO_ADMIN__LISTEN_ADDRESS
+    value: "0.0.0.0:9137"
+livenessProbe:
+  httpGet: { path: /livez, port: 9137 }
+  periodSeconds: 30
+readinessProbe:
+  httpGet: { path: /readyz, port: 9137 }
+  periodSeconds: 10
 ```
 
 ## Nix

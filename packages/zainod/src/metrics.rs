@@ -121,7 +121,7 @@ pub fn init(endpoint: SocketAddr) -> Result<(), IndexerError> {
     initialise_counters();
     metrics::gauge!(BUILD_INFO, "version" => env!("CARGO_PKG_VERSION")).set(1.0);
 
-    crate::admin::spawn(listener, handle)
+    crate::admin::spawn(listener, crate::admin::Scrape::of(handle))
 }
 
 /// - Recorder installed outside the supervisor loop → nothing else separates a

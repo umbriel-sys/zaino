@@ -29,7 +29,7 @@ use crate::indexer::start_indexer;
 use tracing::{error, info};
 use zaino_component::error_chain;
 
-#[cfg(feature = "prometheus")]
+#[cfg(feature = "health")]
 pub(crate) mod admin;
 pub mod cli;
 pub mod config;
@@ -66,14 +66,23 @@ pub async fn run(config_path: PathBuf) -> Result<(), IndexerError> {
         crate::metrics::init(admin.listen_address)?;
     }
 
-    // Else silent: the block above is compiled out, so a configured endpoint yields
-    // no listener and no complaint
-    #[cfg(not(feature = "prometheus"))]
+    // The probes alone: no recorder to install
+    #[cfg(all(feature = "health", not(feature = "prometheus")))]
+    if let Some(admin) = config.admin {
+        crate::admin::spawn(
+            crate::admin::bind(admin.listen_address)?,
+            crate::admin::Scrape::absent(),
+        )?;
+    }
+
+    // Else silent: the blocks above are compiled out, so a configured endpoint
+    // yields no listener and no complaint
+    #[cfg(not(feature = "health"))]
     if config.admin.is_some() {
         tracing::warn!(
-            "`[admin]` is configured but this binary was built without the `prometheus` \
-             feature, so no admin listener will start. Rebuild with `--features prometheus` \
-             (or `no_tls_with_prometheus`) to enable it."
+            "`[admin]` is configured but this binary was built without the `health` \
+             feature, so no admin listener will start. Rebuild with the default features \
+             (or `--features health`) to enable it."
         );
     }
 
@@ -108,10 +117,9 @@ pub async fn run(config_path: PathBuf) -> Result<(), IndexerError> {
                             // The recorder outlives this loop, so nothing else resets:
                             // a crash-looping indexer scrapes like a healthy one
                             #[cfg(feature = "prometheus")]
-                            {
-                                crate::metrics::record_restart();
-                                crate::admin::clear_heartbeat();
-                            }
+                            crate::metrics::record_restart();
+                            #[cfg(feature = "health")]
+                            crate::admin::clear_heartbeat();
                             tokio::time::sleep(backoff).await;
                             backoff = backoff.saturating_mul(2).min(RESTART_MAX);
                             continue;

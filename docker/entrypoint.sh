@@ -30,6 +30,10 @@ fi
 # Cookie dir (`serve.jsonrpc.cookie_dir`; runtime, ephemeral)
 : "${ZAINO_SERVE__JSONRPC__COOKIE_DIR:=${XDG_RUNTIME_DIR:-/tmp}/zaino}"
 #
+# Admin listener (`admin.listen_address`): the image's health check asks it
+# for /livez, so it is on by default and on loopback. Exported: zainod reads it.
+export ZAINO_ADMIN__LISTEN_ADDRESS="${ZAINO_ADMIN__LISTEN_ADDRESS:-127.0.0.1:9137}"
+#
 # Config directory (symlinked from ~/.config/zaino)
 ZAINO_CONFIG_DIR="/app/config"
 

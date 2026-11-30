@@ -188,7 +188,7 @@ impl<S: ServiceSource> Indexer<S> {
             tokio::pin!(shutdown);
             loop {
                 // every tick: the heartbeat `/livez` answers from
-                #[cfg(feature = "prometheus")]
+                #[cfg(feature = "health")]
                 crate::admin::heartbeat(indexer.readiness());
                 if last_log.elapsed() >= Duration::from_secs(10) {
                     indexer.log_status();
@@ -233,10 +233,10 @@ impl<S: ServiceSource> Indexer<S> {
     /// because the validator stopped answering, else
     /// [`IndexerError::Critical`].
     fn check_for_critical_errors(&self) -> Option<IndexerError> {
-        #[cfg(feature = "prometheus")]
+        #[cfg(feature = "health")]
         if crate::admin::stopped() {
             return Some(IndexerError::Critical(
-                "the admin endpoint stopped: no /metrics or probes".to_string(),
+                "the admin endpoint stopped: no probes or /metrics".to_string(),
             ));
         }
         let Some(statuses) = self.statuses() else {
@@ -281,7 +281,7 @@ impl<S: ServiceSource> Indexer<S> {
 
     /// What `/readyz` reports: the components requests go through, the
     /// store and its sync, and every index.
-    #[cfg(feature = "prometheus")]
+    #[cfg(feature = "health")]
     fn readiness(&self) -> crate::admin::Readiness {
         let service = self.service.statuses();
         let server =
