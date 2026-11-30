@@ -15,14 +15,16 @@ pub struct Args {
 
 pub fn run(args: &Args, ctx: &Ctx) -> Result<(), ChangesetCommandError> {
     let report = ctx.changeset_check.check(&args.base)?;
-    if report.is_ok() {
-        println!("relman: changeset check ok");
-        return Ok(());
-    }
     for violation in &report.violations {
         eprintln!("relman: {}", violation.message());
     }
-    let count = report.violations.len();
+    // The release rules are checked on every pull request too: a manifest
+    // that cannot be released is caught where it is written, not at the cut.
+    let count = report.violations.len() + crate::warn::guard_violations(ctx)?;
+    if count == 0 {
+        println!("relman: changeset check ok");
+        return Ok(());
+    }
     let malformed = report.violations.iter().any(|violation| {
         matches!(
             violation,

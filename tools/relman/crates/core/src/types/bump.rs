@@ -7,6 +7,8 @@ use crate::types::{ChangeKind, Version};
 /// take the strongest bump with `max`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Bump {
+    /// A crate's first release: `0.1.0`, whatever its changes are.
+    First,
     /// A patch bump: `M.m.p → M.m.(p+1)`.
     Patch,
     /// A minor bump: `M.m.p → M.(m+1).0`.
@@ -24,11 +26,17 @@ impl Bump {
     pub fn apply(&self, current: &Version) -> Version {
         let v = current.as_semver();
         let next = match self {
+            Self::First => return Self::first_release(),
             Self::Major => semver::Version::new(v.major + 1, 0, 0),
             Self::Minor => semver::Version::new(v.major, v.minor + 1, 0),
             Self::Patch => semver::Version::new(v.major, v.minor, v.patch + 1),
         };
         Version::from_semver(next)
+    }
+
+    /// The version a crate is first released at.
+    pub fn first_release() -> Version {
+        Version::from_semver(semver::Version::new(0, 1, 0))
     }
 
     /// Map a [`ChangeKind`] to a bump, applying the **pre-1.0 relaxation** based
@@ -57,6 +65,7 @@ impl Bump {
     /// The lowercase name of this bump level, for display.
     pub fn as_str(&self) -> &'static str {
         match self {
+            Self::First => "first release",
             Self::Major => "major",
             Self::Minor => "minor",
             Self::Patch => "patch",
@@ -87,6 +96,12 @@ mod tests {
         assert_eq!(Bump::Patch.apply(&current), version("1.2.4"));
         assert_eq!(Bump::Minor.apply(&current), version("1.3.0"));
         assert_eq!(Bump::Major.apply(&current), version("2.0.0"));
+    }
+
+    #[test]
+    fn a_first_release_is_0_1_0_whatever_it_is_applied_to() {
+        assert_eq!(Bump::First.apply(&version("0.2.0")), version("0.1.0"));
+        assert_eq!(Bump::first_release(), version("0.1.0"));
     }
 
     #[test]

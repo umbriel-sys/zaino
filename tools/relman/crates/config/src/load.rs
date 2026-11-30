@@ -13,6 +13,7 @@ const DEFAULT_CHANGESETS_DIR: &str = ".changesets";
 const DEFAULT_ROOT_MANIFEST: &str = "Cargo.toml";
 const DEFAULT_WORKSPACE_CHANGELOG: &str = "CHANGELOG.md";
 const DEFAULT_CONSUMED_LEDGER: &str = ".release/consumed-ledger.toml";
+const DEFAULT_RELEASED_VERSIONS: &str = ".release/released-versions.toml";
 const CHANGELOG_BASENAME: &str = "CHANGELOG.md";
 
 /// Load and parse a `relman.toml` into a typed [`ReleaseConfig`].
@@ -49,6 +50,7 @@ struct RawOptions {
     root_manifest: Option<String>,
     workspace_changelog: Option<String>,
     consumed_ledger: Option<String>,
+    released_versions: Option<String>,
 }
 
 /// One `[[target]]` entry; `changelog`/`publish` are optional and defaulted.
@@ -108,11 +110,18 @@ impl RawOptions {
                 .consumed_ledger
                 .unwrap_or_else(|| DEFAULT_CONSUMED_LEDGER.to_owned()),
         )?;
+        let released_versions = parse_path(
+            "options.released_versions",
+            &self
+                .released_versions
+                .unwrap_or_else(|| DEFAULT_RELEASED_VERSIONS.to_owned()),
+        )?;
         Ok(ReleaseOptions::new(
             changesets_dir,
             root_manifest,
             workspace_changelog,
             consumed_ledger,
+            released_versions,
         ))
     }
 }
@@ -228,6 +237,10 @@ path = "packages/zaino-state"
         assert_eq!(
             options.consumed_ledger().as_str(),
             ".release/consumed-ledger.toml"
+        );
+        assert_eq!(
+            options.released_versions().as_str(),
+            ".release/released-versions.toml"
         );
     }
 

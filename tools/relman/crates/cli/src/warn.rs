@@ -4,7 +4,18 @@
 //! services never touch stdout/stderr: they *report* skippable state as data,
 //! and this delivery adapter turns it into a user-facing warning.
 
+use relman_core::ports::DeriveError;
+
 use crate::context::Ctx;
+
+/// Report every broken release rule on stderr, returning how many there are.
+pub(crate) fn guard_violations(ctx: &Ctx) -> Result<usize, DeriveError> {
+    let violations = ctx.guards.check()?;
+    for violation in &violations {
+        eprintln!("relman: {}", violation.message());
+    }
+    Ok(violations.len())
+}
 
 /// Warn on stderr about every unfilled changeset template in the store.
 ///

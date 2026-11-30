@@ -160,6 +160,7 @@ mod tests {
             path("Cargo.toml"),
             path("CHANGELOG.md"),
             path(".release/consumed-ledger.toml"),
+            path(".release/released-versions.toml"),
         );
         ReleaseConfig::for_test(options, names.iter().map(|n| target(n)).collect())
     }
@@ -190,20 +191,16 @@ mod tests {
              migration=\"Call sync_with(Serial).\"\n",
         )]);
 
-        // zainod depends on zaino-state with =0.6.0, so 0.6.0→0.7.0 crosses.
+        // zainod was released requiring zaino-state ^0.6.0, which 0.7.0 escapes.
         let workspace = MapWorkspace::new(
             vec![
                 (name("zaino-state"), version("0.6.0")),
                 (name("zainod"), version("0.4.3")),
             ],
-            vec![(
-                name("zainod"),
-                name("zaino-state"),
-                semver::VersionReq::parse("=0.6.0").expect("valid req"),
-            )],
+            vec![(name("zainod"), name("zaino-state"))],
         );
 
-        let versions: Arc<dyn Versions> = Arc::new(VersionService::new(
+        let versions: Arc<dyn Versions> = Arc::new(VersionService::released_as_manifests(
             config(&["zaino-state", "zainod"]),
             changesets.clone(),
             Arc::new(workspace),
@@ -292,7 +289,7 @@ mod tests {
         let changesets: Arc<MapChangesetStore> = Arc::new(MapChangesetStore::new());
         let workspace =
             MapWorkspace::new(vec![(name("zaino-state"), version("0.6.0"))], Vec::new());
-        let versions: Arc<dyn Versions> = Arc::new(VersionService::new(
+        let versions: Arc<dyn Versions> = Arc::new(VersionService::released_as_manifests(
             config(&["zaino-state"]),
             changesets.clone(),
             Arc::new(workspace),

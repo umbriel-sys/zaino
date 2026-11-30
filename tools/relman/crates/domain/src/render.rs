@@ -274,7 +274,7 @@ pub(crate) fn render_version_table(table: &BumpTable, with_tags: bool) -> String
             out.push_str(&format!(
                 "| {} | {} | {} | {} | {} |\n",
                 bump.crate_name(),
-                bump.current(),
+                bump.current_label(),
                 bump.next(),
                 bump.bump().as_str(),
                 tag,
@@ -283,7 +283,7 @@ pub(crate) fn render_version_table(table: &BumpTable, with_tags: bool) -> String
             out.push_str(&format!(
                 "| {} | {} | {} | {} |\n",
                 bump.crate_name(),
-                bump.current(),
+                bump.current_label(),
                 bump.next(),
                 bump.bump().as_str(),
             ));

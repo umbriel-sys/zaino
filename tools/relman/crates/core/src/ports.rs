@@ -10,11 +10,12 @@ mod driving;
 
 pub use driven::{
     ChangelogError, ChangelogStore, ChangesetStore, ChangesetStoreError, Clock,
-    ConsumedLedgerStore, ConsumedLedgerStoreError, ManifestEditor, ManifestError, SlugSource,
-    UidSource, Vcs, VcsError, Workspace, WorkspaceError,
+    ConsumedLedgerStore, ConsumedLedgerStoreError, ManifestEditor, ManifestError,
+    ReleasedVersionsStore, ReleasedVersionsStoreError, SlugSource, UidSource, Vcs, VcsError,
+    Workspace, WorkspaceError,
 };
 pub use driving::{
     About, ApplyBump, ApplyError, ArtifactError, Changelog, ChangelogEdit, ChangelogGenError,
     ChangesetCheck, Changesets, ChangesetsError, CheckError, CheckReport, DeriveError,
-    NewChangeset, ReleaseArtifacts, Versions, Violation,
+    GuardViolation, Guards, NewChangeset, ReleaseArtifacts, Versions, Violation,
 };

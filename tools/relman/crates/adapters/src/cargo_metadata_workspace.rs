@@ -48,22 +48,74 @@ impl CargoMetadataWorkspace {
         let parsed = CrateName::parse(name).ok()?;
         self.governed.contains(&parsed).then_some(parsed)
     }
+
+    /// The workspace members that are governed targets, each with its name.
+    fn governed_members<'m>(
+        &self,
+        metadata: &'m cargo_metadata::Metadata,
+    ) -> Vec<(CrateName, &'m cargo_metadata::Package)> {
+        let members: BTreeSet<_> = metadata.workspace_members.iter().collect();
+        metadata
+            .packages
+            .iter()
+            .filter(|package| members.contains(&package.id))
+            .filter_map(|package| Some((self.governed_name(&package.name)?, package)))
+            .collect()
+    }
+}
+
+/// The dependency tables of a manifest: the three kinds at the top level and
+/// under every `[target.<cfg>]`.
+const DEPENDENCY_TABLES: [&str; 3] = ["dependencies", "dev-dependencies", "build-dependencies"];
+
+/// The dependency tables directly under `parent`.
+fn dependency_tables(parent: &dyn toml_edit::TableLike) -> Vec<&dyn toml_edit::TableLike> {
+    DEPENDENCY_TABLES
+        .iter()
+        .filter_map(|kind| parent.get(kind)?.as_table_like())
+        .collect()
+}
+
+/// The package names `manifest` depends on other than as `workspace = true`,
+/// in any dependency table. A renamed dependency (`package = "…"`) is reported
+/// under the package it names.
+fn unshared_names(manifest: &toml_edit::DocumentMut) -> Vec<String> {
+    let mut tables = dependency_tables(manifest.as_table());
+    let per_target = manifest
+        .get("target")
+        .and_then(toml_edit::Item::as_table_like);
+    for (_, target) in per_target.into_iter().flat_map(|targets| targets.iter()) {
+        if let Some(target) = target.as_table_like() {
+            tables.extend(dependency_tables(target));
+        }
+    }
+
+    let mut unshared = Vec::new();
+    for table in tables {
+        for (key, dependency) in table.iter() {
+            let spec = dependency.as_table_like();
+            let shared = spec
+                .and_then(|spec| spec.get("workspace")?.as_bool())
+                .unwrap_or(false);
+            if shared {
+                continue;
+            }
+            let package = spec
+                .and_then(|spec| spec.get("package")?.as_str())
+                .unwrap_or(key);
+            unshared.push(package.to_owned());
+        }
+    }
+    unshared
 }
 
 impl Workspace for CargoMetadataWorkspace {
     fn versions(&self) -> Result<BTreeMap<CrateName, Version>, WorkspaceError> {
-        let metadata = self.metadata()?;
-        let members: BTreeSet<_> = metadata.workspace_members.iter().collect();
-
-        let mut versions = BTreeMap::new();
-        for package in &metadata.packages {
-            if !members.contains(&package.id) {
-                continue;
-            }
-            if let Some(name) = self.governed_name(&package.name) {
-                versions.insert(name, Version::from_semver(package.version.clone()));
-            }
-        }
+        let versions: BTreeMap<CrateName, Version> = self
+            .governed_members(&self.metadata()?)
+            .into_iter()
+            .map(|(name, package)| (name, Version::from_semver(package.version.clone())))
+            .collect();
 
         // Every governed target must be present, or the two manifests drifted.
         for target in &self.governed {
@@ -76,42 +128,62 @@ impl Workspace for CargoMetadataWorkspace {
         Ok(versions)
     }
 
-    fn internal_deps(
-        &self,
-    ) -> Result<BTreeMap<CrateName, Vec<(CrateName, semver::VersionReq)>>, WorkspaceError> {
-        let metadata = self.metadata()?;
-        let members: BTreeSet<_> = metadata.workspace_members.iter().collect();
-
+    fn internal_deps(&self) -> Result<BTreeMap<CrateName, Vec<CrateName>>, WorkspaceError> {
         let mut edges = BTreeMap::new();
-        for package in &metadata.packages {
-            if !members.contains(&package.id) {
-                continue;
-            }
-            let Some(dependent) = self.governed_name(&package.name) else {
-                continue;
-            };
-
-            // Dedup edges to the same governed dependency (a dep can appear under
-            // several kinds/targets); keep the first declared requirement. Dev
-            // dependencies are excluded: they are not part of the crate's
-            // published dependency contract.
-            let mut per_dep: BTreeMap<CrateName, semver::VersionReq> = BTreeMap::new();
-            for dep in &package.dependencies {
-                if dep.kind == DependencyKind::Development {
-                    continue;
-                }
-                if let Some(dependency) = self.governed_name(&dep.name) {
-                    if dependency == dependent {
-                        continue; // Never record a self-edge.
-                    }
-                    per_dep.entry(dependency).or_insert_with(|| dep.req.clone());
-                }
-            }
-            if !per_dep.is_empty() {
-                edges.insert(dependent, per_dep.into_iter().collect());
+        for (dependent, package) in self.governed_members(&self.metadata()?) {
+            // A dependency can appear under several kinds/targets: the set
+            // dedups it. Dev dependencies are excluded: they are not part of
+            // the crate's published dependency contract.
+            let dependencies: BTreeSet<CrateName> = package
+                .dependencies
+                .iter()
+                .filter(|dep| dep.kind != DependencyKind::Development)
+                .filter_map(|dep| self.governed_name(&dep.name))
+                .filter(|dependency| *dependency != dependent) // never a self-edge
+                .collect();
+            if !dependencies.is_empty() {
+                edges.insert(dependent, dependencies.into_iter().collect());
             }
         }
         Ok(edges)
+    }
+
+    fn publishable(&self) -> Result<BTreeMap<CrateName, bool>, WorkspaceError> {
+        Ok(self
+            .governed_members(&self.metadata()?)
+            .into_iter()
+            // `publish = false` reaches cargo metadata as an empty registry list
+            .map(|(name, package)| {
+                let refused = package
+                    .publish
+                    .as_ref()
+                    .is_some_and(|registries| registries.is_empty());
+                (name, !refused)
+            })
+            .collect())
+    }
+
+    fn unshared_deps(&self) -> Result<BTreeMap<CrateName, Vec<CrateName>>, WorkspaceError> {
+        let mut unshared = BTreeMap::new();
+        for (dependent, package) in self.governed_members(&self.metadata()?) {
+            let manifest = std::fs::read_to_string(&package.manifest_path)
+                .map_err(|err| WorkspaceError::Backend {
+                    message: format!("failed to read {}: {err}", package.manifest_path),
+                })?
+                .parse::<toml_edit::DocumentMut>()
+                .map_err(|err| WorkspaceError::Backend {
+                    message: format!("failed to parse {}: {err}", package.manifest_path),
+                })?;
+            let named: BTreeSet<CrateName> = unshared_names(&manifest)
+                .into_iter()
+                .filter_map(|name| self.governed_name(&name))
+                .filter(|dependency| *dependency != dependent)
+                .collect();
+            if !named.is_empty() {
+                unshared.insert(dependent, named.into_iter().collect());
+            }
+        }
+        Ok(unshared)
     }
 
     fn refresh_lockfile(&self) -> Result<(), WorkspaceError> {
@@ -219,24 +291,126 @@ mod tests {
     }
 
     #[test]
-    fn reads_internal_dep_edges_with_declared_req() {
+    fn reads_internal_dep_edges() {
         let tmp = tempfile::tempdir().expect("temp dir");
         build_workspace(tmp.path(), "0.3");
         let deps = adapter(tmp.path()).internal_deps().expect("edges");
 
         // Only the governed dependent has an edge; `internal` is filtered out.
-        let dependent_edges = deps.get(&name("dependent")).expect("dependent has edges");
-        assert_eq!(dependent_edges.len(), 1);
-        let (dep, req) = &dependent_edges[0];
-        assert_eq!(dep, &name("dependency"));
-        // A `version = "0.3"` requirement resolves to the caret req `^0.3`.
-        assert!(req.matches(&semver::Version::new(0, 3, 9)));
-        assert!(!req.matches(&semver::Version::new(0, 4, 0)));
-
+        assert_eq!(
+            deps.get(&name("dependent")).expect("dependent has edges"),
+            &[name("dependency")]
+        );
         assert!(
             !deps.contains_key(&name("internal")),
             "ungoverned crate must not appear as a dependent"
         );
+    }
+
+    #[test]
+    fn a_dev_dependency_is_not_an_edge() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        build_workspace(tmp.path(), "0.3");
+        write_member(
+            tmp.path(),
+            "dependent",
+            "[package]\nname = \"dependent\"\nversion = \"0.5.0\"\nedition = \"2021\"\n\
+             [dev-dependencies]\ndependency = { path = \"../dependency\" }\n",
+        );
+        let deps = adapter(tmp.path()).internal_deps().expect("edges");
+        assert!(!deps.contains_key(&name("dependent")), "{deps:?}");
+    }
+
+    #[test]
+    fn reads_publish_false_from_the_manifest() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        build_workspace(tmp.path(), "0.3");
+        write_member(
+            tmp.path(),
+            "dependency",
+            "[package]\nname = \"dependency\"\nversion = \"0.3.1\"\nedition = \"2021\"\n\
+             publish = false\n",
+        );
+        let publishable = adapter(tmp.path()).publishable().expect("publish flags");
+        assert_eq!(publishable.get(&name("dependency")), Some(&false));
+        assert_eq!(publishable.get(&name("dependent")), Some(&true));
+        assert_eq!(publishable.len(), 2, "ungoverned `internal` is excluded");
+    }
+
+    /// The fixture names `dependency` by path and version, not through the
+    /// workspace: that is the unshared form.
+    #[test]
+    fn reports_a_dependency_named_outside_the_workspace_table() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        build_workspace(tmp.path(), "0.3");
+        let unshared = adapter(tmp.path()).unshared_deps().expect("unshared");
+        assert_eq!(
+            unshared
+                .get(&name("dependent"))
+                .expect("dependent reported"),
+            &[name("dependency")]
+        );
+        assert!(!unshared.contains_key(&name("dependency")));
+    }
+
+    #[test]
+    fn unshared_names_cover_every_table_and_skip_workspace_true() {
+        let manifest: toml_edit::DocumentMut = "\
+[package]
+name = \"app\"
+
+[dependencies]
+shared = { workspace = true }
+dotted.workspace = true
+with-features = { workspace = true, features = [\"x\"] }
+plain = \"1\"
+pathed = { path = \"../pathed\" }
+renamed = { package = \"real-name\", path = \"../real\" }
+
+[dev-dependencies]
+app = { path = \".\", features = [\"testing\"] }
+dev-shared.workspace = true
+
+[build-dependencies]
+builder = { version = \"2\" }
+
+[target.'cfg(unix)'.dependencies]
+unix-only = { path = \"../unix\" }
+unix-shared = { workspace = true }
+"
+        .parse()
+        .expect("valid manifest");
+
+        let mut names = unshared_names(&manifest);
+        names.sort();
+        assert_eq!(
+            names,
+            [
+                "app",
+                "builder",
+                "pathed",
+                "plain",
+                "real-name",
+                "unix-only"
+            ]
+        );
+    }
+
+    /// A crate's dev-dependency on itself turns on its own test features. It
+    /// cannot be inherited from the workspace, and cargo drops it on publish.
+    #[test]
+    fn a_dev_dependency_on_itself_is_not_reported() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        build_workspace(tmp.path(), "0.3");
+        write_member(
+            tmp.path(),
+            "dependency",
+            "[package]\nname = \"dependency\"\nversion = \"0.3.1\"\nedition = \"2021\"\n\
+             [features]\ntesting = []\n\
+             [dev-dependencies]\ndependency = { path = \".\", features = [\"testing\"] }\n",
+        );
+        let unshared = adapter(tmp.path()).unshared_deps().expect("unshared");
+        assert!(!unshared.contains_key(&name("dependency")), "{unshared:?}");
     }
 
     /// Every workspace member that a governed target depends on through a

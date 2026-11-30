@@ -2,7 +2,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::types::{
-    ConsumedLedger, ConsumedLedgerError, CrateName, DateTime, Slug, Uid, Utc, Version,
+    ConsumedLedger, ConsumedLedgerError, CrateName, DateTime, ReleasedVersions,
+    ReleasedVersionsError, Slug, Uid, Utc, Version,
 };
 
 /// Outbound port: the current time.
@@ -161,6 +162,41 @@ pub trait ConsumedLedgerStore: Send + Sync {
     fn write(&self, ledger: &ConsumedLedger) -> Result<(), ConsumedLedgerStoreError>;
 }
 
+/// Everything that can go wrong at the release-baseline I/O boundary.
+#[derive(Debug, thiserror::Error)]
+pub enum ReleasedVersionsStoreError {
+    /// Reading or writing the file failed.
+    #[error("released-versions I/O failed for {path}")]
+    Io {
+        /// The file being operated on.
+        path: String,
+        /// The underlying I/O error.
+        #[source]
+        source: std::io::Error,
+    },
+    /// The file's contents were refused.
+    #[error("failed to parse the released versions at {path}")]
+    Parse {
+        /// The file being parsed.
+        path: String,
+        /// Why it was refused.
+        #[source]
+        source: Box<ReleasedVersionsError>,
+    },
+}
+
+/// Outbound port: the store of the release baseline file.
+///
+/// [`read`](ReleasedVersionsStore::read) yields an empty baseline for an
+/// absent file: a repository that has released nothing.
+pub trait ReleasedVersionsStore: Send + Sync {
+    /// Read the baseline, or an empty one when the file does not exist yet.
+    fn read(&self) -> Result<ReleasedVersions, ReleasedVersionsStoreError>;
+
+    /// Persist `released`, creating parent directories as needed.
+    fn write(&self, released: &ReleasedVersions) -> Result<(), ReleasedVersionsStoreError>;
+}
+
 /// Outbound port: a source of fresh candidate slugs.
 ///
 /// Each call yields a candidate that is *not guaranteed unique* — the domain
@@ -247,20 +283,29 @@ pub enum WorkspaceError {
 /// binary wires an adapter backed by `cargo metadata`, which resolves
 /// `version.workspace` / `workspace.dependencies` inheritance for us.
 ///
-/// Both methods report **only the governed set** (the targets declared in
-/// `relman.toml`): [`versions`](Workspace::versions) yields each target's
-/// current version, and [`internal_deps`](Workspace::internal_deps) yields, per
-/// target, its dependency edges to *other governed targets* with the declared
-/// [`semver::VersionReq`].
+/// Every method reports **only the governed set** (the targets declared in
+/// `relman.toml`).
 pub trait Workspace: Send + Sync {
-    /// The current version of each governed target.
+    /// The version each governed target's manifest carries. This is what is
+    /// being prepared, not what was released: next versions are derived from
+    /// the release baseline, never from here.
     fn versions(&self) -> Result<BTreeMap<CrateName, Version>, WorkspaceError>;
 
-    /// For each governed target `D`, its dependency edges `(T, req)` to other
-    /// governed targets `T`, where `req` is the requirement `D` declares on `T`.
-    fn internal_deps(
-        &self,
-    ) -> Result<BTreeMap<CrateName, Vec<(CrateName, semver::VersionReq)>>, WorkspaceError>;
+    /// For each governed target, the other governed targets it depends on.
+    /// Dev-dependencies are not part of a published crate's contract and are
+    /// left out.
+    fn internal_deps(&self) -> Result<BTreeMap<CrateName, Vec<CrateName>>, WorkspaceError>;
+
+    /// Whether each governed target's manifest lets it be published
+    /// (`publish = false` does not).
+    fn publishable(&self) -> Result<BTreeMap<CrateName, bool>, WorkspaceError>;
+
+    /// For each governed target, the governed targets its manifest names
+    /// other than as `workspace = true`, in any dependency table. `relman bump`
+    /// rewrites only the workspace's own pins, so such a requirement is left
+    /// behind. A crate's dev-dependency on itself is left out: it cannot be
+    /// inherited, and cargo drops it from the published manifest.
+    fn unshared_deps(&self) -> Result<BTreeMap<CrateName, Vec<CrateName>>, WorkspaceError>;
 
     /// Bring the workspace lockfile back in step with the member manifests after their versions changed.
     fn refresh_lockfile(&self) -> Result<(), WorkspaceError>;

@@ -45,6 +45,39 @@ impl Version {
     pub fn is_pre_1_0(&self) -> bool {
         self.0.major == 0
     }
+
+    /// This version as release candidate `number`: `0.11.0` is `0.11.0-rc.3`.
+    /// Any pre-release or build suffix it carried is replaced.
+    pub fn release_candidate(&self, number: u32) -> Self {
+        let mut candidate = self.released().0;
+        candidate.pre = semver::Prerelease::new(&format!("rc.{number}"))
+            .expect("`rc.<digits>` is a valid pre-release identifier");
+        Self(candidate)
+    }
+
+    /// This version without its pre-release and build suffixes: the release a
+    /// candidate is a candidate for.
+    pub fn released(&self) -> Self {
+        Self(semver::Version::new(
+            self.0.major,
+            self.0.minor,
+            self.0.patch,
+        ))
+    }
+
+    /// The requirement a dependent declares on this version when it names it
+    /// plainly (`dep = "0.4.0"`): every later version compatible with it.
+    pub fn compatible_requirement(&self) -> semver::VersionReq {
+        semver::VersionReq {
+            comparators: vec![semver::Comparator {
+                op: semver::Op::Caret,
+                major: self.0.major,
+                minor: Some(self.0.minor),
+                patch: Some(self.0.patch),
+                pre: semver::Prerelease::EMPTY,
+            }],
+        }
+    }
 }
 
 impl fmt::Display for Version {
@@ -81,6 +114,27 @@ mod tests {
         assert!(Version::parse("0.0.1").expect("valid").is_pre_1_0());
         assert!(!Version::parse("1.0.0").expect("valid").is_pre_1_0());
         assert!(!Version::parse("2.3.4").expect("valid").is_pre_1_0());
+    }
+
+    #[test]
+    fn a_release_candidate_carries_the_rc_suffix_and_strips_back() {
+        let target = Version::parse("0.11.0").expect("valid");
+        let candidate = target.release_candidate(3);
+        assert_eq!(candidate.to_string(), "0.11.0-rc.3");
+        assert_eq!(candidate.released(), target);
+        // a later candidate replaces the suffix, it does not stack
+        assert_eq!(candidate.release_candidate(4).to_string(), "0.11.0-rc.4");
+    }
+
+    #[test]
+    fn the_compatible_requirement_is_the_caret_range() {
+        let req = Version::parse("0.4.1")
+            .expect("valid")
+            .compatible_requirement();
+        assert!(req.matches(&semver::Version::new(0, 4, 1)));
+        assert!(req.matches(&semver::Version::new(0, 4, 9)));
+        assert!(!req.matches(&semver::Version::new(0, 4, 0)));
+        assert!(!req.matches(&semver::Version::new(0, 5, 0)));
     }
 
     #[test]

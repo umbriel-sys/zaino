@@ -1,12 +1,12 @@
 use std::path::PathBuf;
 
 use crate::ports::{
-    ChangelogError, ChangesetStoreError, ConsumedLedgerStoreError, ManifestError, VcsError,
-    WorkspaceError,
+    ChangelogError, ChangesetStoreError, ConsumedLedgerStoreError, ManifestError,
+    ReleasedVersionsStoreError, VcsError, WorkspaceError,
 };
 use crate::types::{
     AboutReport, BumpTable, CrateName, CycleId, CycleStatus, Description, PublishPlan, Slug,
-    TagPlan,
+    TagPlan, Version,
 };
 
 /// Inbound port: report who relman is (version) and what it thinks "now" is.
@@ -258,8 +258,9 @@ pub enum DeriveError {
         /// The undeclared crate name.
         crate_name: String,
     },
-    /// A crate that must bump has no known current version in the workspace.
-    #[error("no workspace version found for {crate_name:?}")]
+    /// A crate neither bumps nor has a released version: the bump table given
+    /// was not derived from this baseline.
+    #[error("{crate_name:?} has no released version and no next one")]
     MissingVersion {
         /// The crate whose version could not be resolved.
         crate_name: String,
@@ -270,25 +271,46 @@ pub enum DeriveError {
     /// A changeset-store operation failed.
     #[error("changeset store operation failed")]
     Store(#[from] ChangesetStoreError),
+    /// Reading or writing the release baseline failed.
+    #[error("released-versions store operation failed")]
+    Released(#[from] ReleasedVersionsStoreError),
 }
 
-/// Inbound port: derive the per-crate version bump table from the accumulated
-/// changesets and the workspace crate graph.
+/// Inbound port: derive the per-crate version bump table from the release
+/// baseline, the accumulated changesets and the workspace crate graph.
 ///
-/// Implemented by the domain (`VersionService`) over the [`ChangesetStore`] and
-/// [`Workspace`] driven ports and the loaded config. Read-only over the *whole*
+/// Implemented by the domain (`VersionService`) over the [`ChangesetStore`],
+/// [`ReleasedVersionsStore`] and [`Workspace`] driven ports and the loaded
+/// config. [`derive`](Versions::derive) is read-only over the *whole*
 /// `.changesets/` set — it never consumes or clears.
 ///
 /// [`ChangesetStore`]: crate::ports::ChangesetStore
+/// [`ReleasedVersionsStore`]: crate::ports::ReleasedVersionsStore
 /// [`Workspace`]: crate::ports::Workspace
 pub trait Versions: Send + Sync {
-    /// Aggregate changesets into direct + transitive per-crate bumps.
+    /// Each crate's next version: its baseline version bumped by the highest
+    /// kind among its unshipped changesets, `0.1.0` for a crate the baseline
+    /// does not hold, and a patch for a crate whose released dependency
+    /// requirement a dependency's next version no longer satisfies. Manifest
+    /// versions are not an input, so deriving twice from one baseline gives
+    /// one answer however many release candidates were cut in between.
     ///
     /// Tolerates unfilled templates (a `changeset new` scaffold not yet edited,
     /// which parses to an empty document): they contribute nothing and are
     /// skipped, never failing the derivation. A *malformed* changeset is still a
     /// hard [`DeriveError::ChangesetParse`].
     fn derive(&self) -> Result<BumpTable, DeriveError>;
+
+    /// The version every target's manifest carries at this release, in config
+    /// order: its next version when `table` bumps it, else the version it was
+    /// last released at.
+    fn release_versions(&self, table: &BumpTable)
+    -> Result<Vec<(CrateName, Version)>, DeriveError>;
+
+    /// Records `table`'s next versions as released: the baseline the following
+    /// cycle derives from. The final-release step, with consuming the
+    /// changesets.
+    fn record_release(&self, table: &BumpTable) -> Result<(), DeriveError>;
 
     /// The repo-relative paths of unfilled changeset templates in the store —
     /// files that parse to an empty document (a `changeset new` scaffold not yet
@@ -330,10 +352,97 @@ pub enum ApplyError {
 /// [`ManifestEditor`]: crate::ports::ManifestEditor
 /// [`Bump`]: crate::types::Bump
 pub trait ApplyBump: Send + Sync {
-    /// Apply every [`CrateBump`] in `table` to the manifests.
-    ///
-    /// [`CrateBump`]: crate::types::CrateBump
-    fn apply(&self, table: &BumpTable) -> Result<(), ApplyError>;
+    /// Write each crate's version to its manifest and to its pin in the root
+    /// `[workspace.dependencies]`, then refresh the lockfile.
+    fn apply(&self, versions: &[(CrateName, Version)]) -> Result<(), ApplyError>;
+}
+
+/// A release rule the repository breaks. Each makes a release wrong or
+/// unpublishable, so `relman versions` and `relman changeset check` fail on
+/// any.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GuardViolation {
+    /// A manifest's version, suffix removed, is below the crate's last
+    /// release: the release that set the baseline was never merged back.
+    BelowBaseline {
+        /// The crate.
+        crate_name: CrateName,
+        /// What its manifest carries.
+        manifest: Version,
+        /// What it was last released at.
+        released: Version,
+    },
+    /// A published crate depends on one that is not: it cannot be published.
+    PublishedDependsOnUnpublished {
+        /// The published crate.
+        dependent: CrateName,
+        /// The unpublished crate it depends on.
+        dependency: CrateName,
+    },
+    /// A manifest names a workspace crate other than as `workspace = true`.
+    UnsharedDependency {
+        /// The crate whose manifest it is.
+        dependent: CrateName,
+        /// The workspace crate it names directly.
+        dependency: CrateName,
+    },
+    /// `relman.toml` and the crate's manifest disagree on whether it is
+    /// published.
+    PublishMismatch {
+        /// The crate.
+        crate_name: CrateName,
+        /// What `relman.toml` says.
+        declared: bool,
+        /// What the crate's `Cargo.toml` says.
+        manifest: bool,
+    },
+}
+
+impl GuardViolation {
+    /// A single-line diagnostic.
+    pub fn message(&self) -> String {
+        match self {
+            Self::BelowBaseline {
+                crate_name,
+                manifest,
+                released,
+            } => format!(
+                "`{crate_name}` is at {manifest} in its manifest, below its last release \
+                 {released}: merge that release back, or run `relman bump`"
+            ),
+            Self::PublishedDependsOnUnpublished {
+                dependent,
+                dependency,
+            } => format!("`{dependent}` is published but depends on `{dependency}`, which is not"),
+            Self::UnsharedDependency {
+                dependent,
+                dependency,
+            } => format!(
+                "`{dependent}` names `{dependency}` directly: write \
+                 `{dependency} = {{ workspace = true }}`"
+            ),
+            Self::PublishMismatch {
+                crate_name,
+                declared,
+                manifest,
+            } => format!(
+                "`{crate_name}` has publish = {declared} in relman.toml but its Cargo.toml \
+                 says publish = {manifest}"
+            ),
+        }
+    }
+}
+
+/// Inbound port: check the release rules that changesets do not cover.
+///
+/// Implemented by the domain (`GuardService`) over the [`Workspace`] and
+/// [`ReleasedVersionsStore`] driven ports and the loaded config.
+///
+/// [`Workspace`]: crate::ports::Workspace
+/// [`ReleasedVersionsStore`]: crate::ports::ReleasedVersionsStore
+pub trait Guards: Send + Sync {
+    /// Every rule broken, in config-target order; empty when none is.
+    fn check(&self) -> Result<Vec<GuardViolation>, DeriveError>;
 }
 
 /// A single planned changelog edit: the target file, its complete new contents,

@@ -9,7 +9,7 @@ use crate::types::{Bump, CrateName, Version};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CrateBump {
     crate_name: CrateName,
-    current: Version,
+    current: Option<Version>,
     next: Version,
     bump: Bump,
     reasons: Vec<String>,
@@ -27,11 +27,28 @@ impl CrateBump {
     ) -> Self {
         Self {
             crate_name,
-            current,
+            current: Some(current),
             next,
             bump,
             reasons,
         }
+    }
+
+    /// The first release of a crate that has none: [`Bump::first_release`].
+    pub fn first_release(crate_name: CrateName, reasons: Vec<String>) -> Self {
+        Self {
+            crate_name,
+            current: None,
+            next: Bump::first_release(),
+            bump: Bump::First,
+            reasons,
+        }
+    }
+
+    /// This bump with `next` as release candidate `number`.
+    pub fn release_candidate(mut self, number: u32) -> Self {
+        self.next = self.next.release_candidate(number);
+        self
     }
 
     /// The crate this bump applies to.
@@ -39,9 +56,17 @@ impl CrateBump {
         &self.crate_name
     }
 
-    /// The crate's current (last-released) version.
-    pub fn current(&self) -> &Version {
-        &self.current
+    /// The crate's last released version; `None` when it has never been
+    /// released.
+    pub fn current(&self) -> Option<&Version> {
+        self.current.as_ref()
+    }
+
+    /// The last released version for display, `unreleased` when there is none.
+    pub fn current_label(&self) -> String {
+        self.current
+            .as_ref()
+            .map_or_else(|| "unreleased".to_owned(), Version::to_string)
     }
 
     /// The crate's next version after applying the bump.

@@ -32,6 +32,9 @@ pub struct ReleaseArtifactsService {
     /// the version service reads, so the PR body never re-lists a shipped
     /// changeset whose mark has not yet backported to `dev`.
     ledger: ConsumedLedger,
+    /// The targets `relman.toml` marks `publish = false`: versioned and tagged
+    /// like any other, but never in the publish plan.
+    unpublished: BTreeSet<CrateName>,
 }
 
 impl ReleaseArtifactsService {
@@ -40,12 +43,14 @@ impl ReleaseArtifactsService {
         changesets: Arc<dyn ChangesetStore>,
         workspace: Arc<dyn Workspace>,
         ledger: ConsumedLedger,
+        unpublished: BTreeSet<CrateName>,
     ) -> Self {
         Self {
             versions,
             changesets,
             workspace,
             ledger,
+            unpublished,
         }
     }
 
@@ -84,8 +89,8 @@ impl ReleaseArtifactsService {
                     .get(node)
                     .into_iter()
                     .flatten()
-                    .filter(|(dep, _)| bumping.contains(dep))
-                    .map(|(dep, _)| dep.clone())
+                    .filter(|dep| bumping.contains(*dep))
+                    .cloned()
                     .collect();
                 (node.clone(), deps)
             })
@@ -203,7 +208,12 @@ impl ReleaseArtifacts for ReleaseArtifactsService {
 
     fn publish_plan(&self) -> Result<PublishPlan, ArtifactError> {
         let table = self.versions.derive()?;
-        Ok(PublishPlan::new(self.topo_order(&table)?))
+        // Ordered among every releasing crate, then filtered: an unpublished
+        // crate holds no place in the plan, and the guards refuse a published
+        // crate that depends on one.
+        let mut order = self.topo_order(&table)?;
+        order.retain(|(name, _)| !self.unpublished.contains(name));
+        Ok(PublishPlan::new(order))
     }
 }
 
@@ -225,10 +235,6 @@ mod tests {
 
     fn version(raw: &str) -> Version {
         Version::parse(raw).expect("valid version")
-    }
-
-    fn req(raw: &str) -> semver::VersionReq {
-        semver::VersionReq::parse(raw).expect("valid version req")
     }
 
     fn cycle(raw: &str) -> CycleId {
@@ -254,6 +260,7 @@ mod tests {
             path("Cargo.toml"),
             path("CHANGELOG.md"),
             path(".release/consumed-ledger.toml"),
+            path(".release/released-versions.toml"),
         );
         ReleaseConfig::for_test(options, names.iter().map(|n| target(n)).collect())
     }
@@ -274,7 +281,7 @@ mod tests {
         store: Arc<MapChangesetStore>,
         workspace: MapWorkspace,
     ) -> ReleaseArtifactsService {
-        let versions: Arc<dyn Versions> = Arc::new(VersionService::new(
+        let versions: Arc<dyn Versions> = Arc::new(VersionService::released_as_manifests(
             config(names),
             store.clone(),
             Arc::new(workspace),
@@ -287,6 +294,7 @@ mod tests {
             store,
             Arc::new(MapWorkspace::default()),
             ConsumedLedger::default(),
+            BTreeSet::new(),
         )
     }
 
@@ -302,7 +310,7 @@ mod tests {
                 (name("zaino-state"), version("0.6.0")),
                 (name("zainod"), version("0.4.3")),
             ],
-            vec![(name("zainod"), name("zaino-state"), req("=0.6.0"))],
+            vec![(name("zainod"), name("zaino-state"))],
         );
         let svc = service(&["zaino-state", "zainod"], store, workspace);
 
@@ -357,12 +365,11 @@ kind=\"feature\"
 description=\"d\"
 ",
         )]);
-        // Requirements that all cross on any bump, so every edge forces order.
         let edges = vec![
-            (name("d"), name("b"), req("=0.1.0")),
-            (name("d"), name("c"), req("=0.1.0")),
-            (name("b"), name("a"), req("=0.1.0")),
-            (name("c"), name("a"), req("=0.1.0")),
+            (name("d"), name("b")),
+            (name("d"), name("c")),
+            (name("b"), name("a")),
+            (name("c"), name("a")),
         ];
         let workspace = MapWorkspace::new(
             vec![
@@ -375,7 +382,7 @@ description=\"d\"
         );
         // topo_order reads the workspace edges directly, so hand this service a
         // workspace that carries them (the derivation service gets its own copy).
-        let versions: Arc<dyn Versions> = Arc::new(VersionService::new(
+        let versions: Arc<dyn Versions> = Arc::new(VersionService::released_as_manifests(
             config(&["a", "b", "c", "d"]),
             store.clone(),
             Arc::new(MapWorkspace::new(
@@ -394,6 +401,7 @@ description=\"d\"
             store,
             Arc::new(workspace),
             ConsumedLedger::default(),
+            BTreeSet::new(),
         );
 
         let plan = svc.publish_plan().expect("plan");
@@ -414,7 +422,7 @@ description=\"d\"
             "pr-1",
             "[[changes]]\ncrate=\"zaino-state\"\nkind=\"feature\"\ndescription=\"x\"\n",
         )]);
-        let versions: Arc<dyn Versions> = Arc::new(VersionService::new(
+        let versions: Arc<dyn Versions> = Arc::new(VersionService::released_as_manifests(
             config(&["zaino-state", "zainod"]),
             store.clone(),
             Arc::new(MapWorkspace::new(
@@ -437,11 +445,73 @@ description=\"d\"
                 Vec::new(),
             )),
             ConsumedLedger::default(),
+            BTreeSet::new(),
         );
 
         let plan = svc.publish_plan().expect("plan");
         let order: Vec<&str> = plan.entries().iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(order, ["zaino-state"]);
+    }
+
+    /// A `publish = false` target is versioned and tagged, and its place in
+    /// the dependency order is kept for the crates around it, but it is not in
+    /// the plan: `cargo publish` would refuse it.
+    #[test]
+    fn publish_plan_omits_an_unpublished_target() {
+        let store = store_with(&[(
+            "pr-1",
+            "\
+[[changes]]
+crate=\"lib\"
+kind=\"feature\"
+description=\"lib\"
+
+[[changes]]
+crate=\"fake\"
+kind=\"feature\"
+description=\"fake\"
+
+[[changes]]
+crate=\"app\"
+kind=\"feature\"
+description=\"app\"
+",
+        )]);
+        let workspace = || {
+            MapWorkspace::new(
+                vec![
+                    (name("app"), version("0.4.0")),
+                    (name("fake"), version("0.2.0")),
+                    (name("lib"), version("0.3.0")),
+                ],
+                vec![(name("app"), name("lib")), (name("fake"), name("lib"))],
+            )
+        };
+        let versions: Arc<dyn Versions> = Arc::new(VersionService::released_as_manifests(
+            config(&["app", "fake", "lib"]),
+            store.clone(),
+            Arc::new(workspace()),
+            ConsumedLedger::default(),
+        ));
+        let svc = ReleaseArtifactsService::new(
+            versions,
+            store,
+            Arc::new(workspace()),
+            ConsumedLedger::default(),
+            BTreeSet::from([name("fake")]),
+        );
+
+        let plan = svc.publish_plan().expect("plan");
+        let order: Vec<String> = plan
+            .entries()
+            .iter()
+            .map(|(n, v)| format!("{n} {v}"))
+            .collect();
+        assert_eq!(order, ["lib 0.3.1", "app 0.4.1"]);
+
+        // still tagged: the tag plan is not the publish plan
+        let tags = svc.tags(&cycle("1"), None).expect("tags");
+        assert!(tags.tags().iter().any(|tag| tag.as_str() == "fake-0.2.1"));
     }
 
     #[test]
@@ -452,7 +522,7 @@ description=\"d\"
             "[[changes]]\ncrate=\"zaino-state\"\nkind=\"breaking\"\n\
              description=\"Replace the sync entrypoint.\"\n",
         )]);
-        let versions: Arc<dyn Versions> = Arc::new(VersionService::new(
+        let versions: Arc<dyn Versions> = Arc::new(VersionService::released_as_manifests(
             config(&["zaino-state", "zainod"]),
             store.clone(),
             Arc::new(MapWorkspace::new(
@@ -460,7 +530,7 @@ description=\"d\"
                     (name("zaino-state"), version("0.6.0")),
                     (name("zainod"), version("0.4.3")),
                 ],
-                vec![(name("zainod"), name("zaino-state"), req("=0.6.0"))],
+                vec![(name("zainod"), name("zaino-state"))],
             )),
             ConsumedLedger::default(),
         ));
@@ -469,6 +539,7 @@ description=\"d\"
             store,
             Arc::new(MapWorkspace::default()),
             ConsumedLedger::default(),
+            BTreeSet::new(),
         );
 
         let body = svc.pr_body(&cycle("2026-08-15"), None).expect("pr body");
@@ -499,7 +570,7 @@ description=\"d\"
             "[[changes]]\ncrate=\"zaino-state\"\nkind=\"breaking\"\n\
              description=\"Replace the sync entrypoint.\"\n",
         )]);
-        let versions: Arc<dyn Versions> = Arc::new(VersionService::new(
+        let versions: Arc<dyn Versions> = Arc::new(VersionService::released_as_manifests(
             config(&["zaino-state", "zainod"]),
             store.clone(),
             Arc::new(MapWorkspace::new(
@@ -507,7 +578,7 @@ description=\"d\"
                     (name("zaino-state"), version("0.6.0")),
                     (name("zainod"), version("0.4.3")),
                 ],
-                vec![(name("zainod"), name("zaino-state"), req("=0.6.0"))],
+                vec![(name("zainod"), name("zaino-state"))],
             )),
             ConsumedLedger::default(),
         ));
@@ -516,6 +587,7 @@ description=\"d\"
             store,
             Arc::new(MapWorkspace::default()),
             ConsumedLedger::default(),
+            BTreeSet::new(),
         );
 
         let status = CycleStatus::parse_toml(
