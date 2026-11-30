@@ -1,0 +1,17 @@
+[[changes]]
+crate = "zainod"
+kind = "breaking"
+description = """
+Upgrading from 0.10: with `[indexes].delete_stale = true` (the default) the first start deletes the 0.10 database directory, `<persistence.path>/<network>/v1`. Zaino no longer reads it; set `delete_stale = false` before that start to keep it. `docs/running.md` has an "Upgrading from 0.10" section."""
+
+[[changes]]
+crate = "zainod"
+kind = "internal"
+description = """
+`docs/running.md` gives the minimum zebrad as 7.1.0 and the network names as `Mainnet | PubTestnet | Regtest`. A rustdoc link to a private module is a code span."""
+
+[[changes]]
+crate = "zaino-chain-store-service"
+kind = "internal"
+description = """
+A rustdoc link to a private constant is a code span."""

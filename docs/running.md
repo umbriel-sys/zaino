@@ -1,6 +1,6 @@
 # Running Zaino
 
-`zainod` is the daemon. It connects to one validator (zebrad 7 or later),
+`zainod` is the daemon. It connects to one validator (zebrad 7.1.0 or later),
 builds its indexes from it, and serves the lightwalletd gRPC protocol and a
 zcash JSON-RPC subset. This page gets it running; the full configuration and
 serving reference is [`zainod`'s guide](../packages/zainod/usage.md).
@@ -39,7 +39,7 @@ server), optional ones are commented out. [`zainod-full.toml`](./example_configs
 builds every index and serves JSON-RPC as well. The settings to decide:
 
 ```toml
-network = "Mainnet"                 # Mainnet | Testnet | Regtest
+network = "Mainnet"                 # Mainnet | PubTestnet | Regtest ("Testnet" is accepted)
 
 [validator]
 kind = "zebra"                      # "zebra" | "zcash_rpc"
@@ -236,6 +236,32 @@ The repository is a flake:
 nix build .#zainod                       # ./result/bin/zainod
 nix develop                              # a shell with the pinned toolchain and build tools
 ```
+
+## Upgrading from 0.10
+
+- **The validator** must be zebrad 7.1.0 or later.
+- **The store is new.** 0.11 does not read the 0.10 database; it builds its
+  own store from the validator, and the validator answers reads until each
+  index is built.
+- **The old database is deleted.** With `[indexes].delete_stale = true` (the
+  default) the first start deletes the 0.10 database directory,
+  `<persistence.path>/<network>/v1`. Set `delete_stale = false` before that
+  start to keep it; it is then left in place and logged.
+- **The config layout changed.** A 0.10 file is refused at startup, naming
+  the first old key and its replacement. `zainod generate-config` writes the
+  new layout with every setting commented.
+
+| 0.10 key | 0.11 key |
+| --- | --- |
+| `backend` | `validator.kind` |
+| `validator_settings` | `validator` |
+| `zebra_db_path` | `validator.read_state.state_path` |
+| `storage` | `persistence` |
+| `ephemeral_finalised_state` | `indexes.set = "empty"` |
+| `grpc_settings` | `serve.grpc` |
+| `json_server_settings` | `serve.jsonrpc` |
+| `service` | `serve.stream_timeout_secs` and `serve.stream_channel_size` |
+| `metrics_endpoint` | `admin.listen_address` |
 
 ## As a library
 

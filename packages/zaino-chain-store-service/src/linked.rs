@@ -147,7 +147,7 @@ impl<St: Storage> LinkedChainStore<St> {
 
     /// Refreshes every `interval` on the runtime's blocking pool until the
     /// returned handle stops or drops; a failed refresh is logged, shown in
-    /// the status, and retried, [`MAX_REFRESH_FAILURES`] times in a row at
+    /// the status, and retried, `MAX_REFRESH_FAILURES` times in a row at
     /// most: then, as when the task dies, the store is critical.
     pub fn poll(&self, interval: Duration) -> Polling
     where
