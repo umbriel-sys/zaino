@@ -2,8 +2,13 @@
 name = "zaino-component"
 version = "0.2.0"
 edition = "2024"
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
 license.workspace = true
-publish = false
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
 description = "A supervised in-process subsystem (a Component): its health, lifecycle, management, and task supervision. Status is one facet, not the crate's identity."
 
 [dependencies]

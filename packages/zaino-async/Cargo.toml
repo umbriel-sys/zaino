@@ -2,8 +2,13 @@
 name = "zaino-async"
 version = "0.1.1"
 edition = "2024"
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
 license.workspace = true
-publish = false
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
 description = "Low-level async/tokio building blocks shared across Zaino: named, panic-rendering tasks and the concurrency primitives components are built on. Below the component/supervision layer, domain-free."
 
 [dependencies]

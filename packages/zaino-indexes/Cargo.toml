@@ -37,7 +37,7 @@ imbl.workspace = true
 
 [dev-dependencies]
 # The in-memory backend the index tests fold into.
-zaino-persistence = { path = "../zaino-persistence", features = ["testing"] }
+zaino-persistence = { workspace = true, features = ["testing"] }
 
 [lints.rust]
 unsafe_code = "forbid"

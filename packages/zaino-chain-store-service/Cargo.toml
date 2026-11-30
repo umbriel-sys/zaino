@@ -30,7 +30,7 @@ metrics.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "test-util"] }
 zaino-persistence = { workspace = true, features = ["testing"] }
-zaino-persistence-lsm-tree = { path = "../zaino-persistence-lsm-tree" }
+zaino-persistence-lsm-tree = { workspace = true }
 zaino-source-mock.workspace = true
 
 [lints.rust]

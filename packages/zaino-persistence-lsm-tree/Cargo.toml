@@ -1,7 +1,6 @@
 [package]
 name = "zaino-persistence-lsm-tree"
 version = "0.2.0"
-publish = false
 edition.workspace = true
 authors.workspace = true
 repository.workspace = true
@@ -43,7 +42,7 @@ libc.workspace = true
 metrics-util = "0.20"
 proptest.workspace = true
 tempfile.workspace = true
-zaino-persistence = { path = "../zaino-persistence", features = ["testing"] }
+zaino-persistence = { workspace = true, features = ["testing"] }
 
 [[bench]]
 name = "readback"

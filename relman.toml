@@ -71,7 +71,6 @@ path = "packages/zaino-mempool-service"
 [[target]]
 name = "zaino-component"
 path = "packages/zaino-component"
-publish = false
 
 [[target]]
 name = "zaino-source-macros"
@@ -112,22 +111,18 @@ path = "packages/zaino-service"
 [[target]]
 name = "zaino-persistence"
 path = "packages/zaino-persistence"
-publish = false
 
 [[target]]
 name = "zaino-persistence-lsm-tree"
 path = "packages/zaino-persistence-lsm-tree"
-publish = false
 
 [[target]]
 name = "zaino-logging"
 path = "packages/zaino-logging"
-publish = false
 
 [[target]]
 name = "zaino-async"
 path = "packages/zaino-async"
-publish = false
 
 [[target]]
 name = "zaino-source-mock"

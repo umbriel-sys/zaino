@@ -2,8 +2,13 @@
 name = "zaino-logging"
 version = "0.2.0"
 edition = "2024"
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
 license.workspace = true
-publish = false
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
 description = "Zaino's tracing/logging setup and panic hook: structured-log initialisation as its own cross-cutting crate, depending only on the tracing stack."
 
 [dependencies]

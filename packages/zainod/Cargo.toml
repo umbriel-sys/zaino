@@ -102,7 +102,7 @@ zaino-source-zebra = { workspace = true, features = ["tracing"] }
 zaino-source-zcash-rpc.workspace = true
 bytes.workspace = true
 zcash_address.workspace = true
-zaino-persistence-lsm-tree = { path = "../zaino-persistence-lsm-tree" }
+zaino-persistence-lsm-tree = { workspace = true }
 base64 = "0.22"
 subtle = "2.6"
 rand = "0.9"
@@ -113,7 +113,7 @@ zaino-encoding.workspace = true
 [dev-dependencies]
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["test-util", "macros"] }
-zaino-persistence-lsm-tree = { path = "../zaino-persistence-lsm-tree", features = ["testing"] }
+zaino-persistence-lsm-tree = { workspace = true, features = ["testing"] }
 zaino-source-mock.workspace = true
 zcash_address = { workspace = true }
 zcash_protocol = { workspace = true }

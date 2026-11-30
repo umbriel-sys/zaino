@@ -1,0 +1,59 @@
+[[changes]]
+crate = "zaino-async"
+kind = "feature"
+description = """
+The crate is published: published crates depend on it. The manifest carries the workspace's publish metadata."""
+
+[[changes]]
+crate = "zaino-component"
+kind = "feature"
+description = """
+The crate is published: published crates depend on it. The manifest carries the workspace's publish metadata."""
+
+[[changes]]
+crate = "zaino-logging"
+kind = "feature"
+description = """
+The crate is published: `zainod` depends on it. The manifest carries the workspace's publish metadata."""
+
+[[changes]]
+crate = "zaino-persistence"
+kind = "feature"
+description = """
+The crate is published: published crates depend on it. Its dependency on `zaino-primitives` carries a version."""
+
+[[changes]]
+crate = "zaino-persistence-lsm-tree"
+kind = "feature"
+description = """
+The crate is published: `zainod` and `zaino-chain-store-service` depend on it."""
+
+[[changes]]
+crate = "zainod"
+kind = "internal"
+description = """
+The dependency on `zaino-persistence-lsm-tree` is inherited from the workspace, so it carries a version and the crate can be published."""
+
+[[changes]]
+crate = "zaino-chain-store-service"
+kind = "internal"
+description = """
+The dependency on `zaino-persistence-lsm-tree` is inherited from the workspace, so it carries a version and the crate can be published."""
+
+[[changes]]
+crate = "zaino-chain"
+kind = "internal"
+description = """
+Dev-dependencies on workspace crates are inherited from the workspace."""
+
+[[changes]]
+crate = "zaino-indexes"
+kind = "internal"
+description = """
+Dev-dependencies on workspace crates are inherited from the workspace."""
+
+[[changes]]
+crate = "zaino-service"
+kind = "internal"
+description = """
+Dev-dependencies on workspace crates are inherited from the workspace."""
