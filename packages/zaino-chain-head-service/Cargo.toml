@@ -63,6 +63,7 @@ zaino-chain-head-service = { path = ".", features = [
     "transactions",
     "txout_set",
     "address_history",
+    "compact_blocks",
     "tree_state",
     "history_tree",
 ] }

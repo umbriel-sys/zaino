@@ -1,0 +1,17 @@
+[[changes]]
+crate = "zaino-chain-head-service"
+kind = "internal"
+description = """
+The crate's own tests turn on `compact_blocks` with the other extensions, so they compile under every feature combination."""
+
+[[changes]]
+crate = "zaino-persistence"
+kind = "internal"
+description = """
+The `overlay_conformance` test target requires the `testing` feature it uses."""
+
+[[changes]]
+crate = "zaino-mempool-service"
+kind = "internal"
+description = """
+A test import used only under `tip_aware_mempool` is gated on it."""
