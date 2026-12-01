@@ -1,6 +1,6 @@
 [package]
 name = "zaino-indexes"
-version = "0.2.0"
+version = "0.1.0-rc.3"
 description = "Zaino's index set: per-field record layouts, index schemas, and one pure fold per index."
 authors = { workspace = true }
 repository = { workspace = true }
