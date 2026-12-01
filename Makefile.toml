@@ -136,3 +136,66 @@ dependencies = [
 [tasks.pre-push]
 description = "`lint` plus the tool workspaces' own checks. The pre-push hook: `git config core.hooksPath .githooks`."
 dependencies = ["lint", "lint-tools"]
+
+[tasks.test-all-features]
+description = "The unit suite with every feature on."
+command = "cargo"
+args = ["nextest", "run", "--locked", "--workspace", "--all-features", "--no-fail-fast"]
+
+[tasks.feature-powerset]
+description = "Every combination of each crate's features compiles without warnings (cargo-hack)."
+command = "cargo"
+args = ["hack", "check", "--locked", "--workspace", "--feature-powerset", "--lib", "--bins", "--tests"]
+
+[tasks.feature-powerset.env]
+RUSTFLAGS = "-D warnings"
+
+[tasks.doc]
+description = "rustdoc builds for every crate, every feature on, without warnings."
+command = "cargo"
+args = ["doc", "--locked", "--workspace", "--no-deps", "--all-features"]
+
+[tasks.doc.env]
+RUSTDOCFLAGS = "-D warnings"
+
+[tasks.check-published-versions]
+description = "Fail if a publishable crate carries a version crates.io already holds with different content."
+command = "cargo"
+args = ["run", "-q", "--manifest-path", "tools/workbench/Cargo.toml", "--bin", "check-published-versions"]
+
+[tasks.live-lint]
+description = "Format-check and clippy the live-test workspace."
+script_runner = "bash"
+script = '''
+set -euo pipefail
+cargo fmt --manifest-path live-tests/Cargo.toml --all --check
+cargo clippy --manifest-path live-tests/Cargo.toml --all-targets --all-features --locked -- -D warnings
+'''
+
+[tasks.live-suite]
+description = "The live suite against the zebrad on PATH (or ZEBRAD_BIN), two tests at a time. See docs/testing.md."
+cwd = "live-tests"
+command = "cargo"
+args = ["nextest", "run", "--locked", "--workspace", "-j", "2"]
+
+[tasks.nix]
+description = "The flake's checks, then the zainod package."
+script_runner = "bash"
+script = '''
+set -euo pipefail
+nix flake check
+nix build .#zainod --no-link
+'''
+
+[tasks.pre-release]
+description = "Every check there is, the live suite included. Run on the release commit before the release pull request. See docs/release.md."
+dependencies = [
+    "pre-push",
+    "feature-powerset",
+    "test-all-features",
+    "doc",
+    "check-published-versions",
+    "live-lint",
+    "live-suite",
+    "nix",
+]

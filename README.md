@@ -50,7 +50,7 @@ docs/            repository documentation
 docker/          the container image: Dockerfile and entrypoint
 nix/             the Nix package (flake.nix is at the root)
 .changesets/     one file per change; changelogs are generated from them
-.release/        the ledger of changesets already released
+.release/        each crate's last released version; the ledger of released changesets
 .github/         CI workflows and issue templates
 .githooks/       the pre-push hook (`makers pre-push`)
 ```

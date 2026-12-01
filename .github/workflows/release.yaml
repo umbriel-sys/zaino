@@ -1,10 +1,17 @@
 name: Container image
 
-# Started by hand: builds the zainod images from docker/Dockerfile. Pushing
-# needs the DOCKERHUB_USERNAME and DOCKERHUB_ACCESS_TOKEN secrets; without
-# `push` the build only verifies the image.
+# Builds the zainod images from docker/Dockerfile. Started by hand, on the
+# release tag, to push: that needs the DOCKERHUB_USERNAME and
+# DOCKERHUB_ACCESS_TOKEN secrets. Called by `Release checks` without `push`,
+# which only verifies the image builds.
 on:
   workflow_dispatch:
+    inputs:
+      push:
+        description: Push the built images to Docker Hub
+        type: boolean
+        default: false
+  workflow_call:
     inputs:
       push:
         description: Push the built images to Docker Hub

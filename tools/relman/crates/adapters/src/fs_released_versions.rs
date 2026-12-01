@@ -3,6 +3,8 @@ use std::path::PathBuf;
 use relman_core::ports::{ReleasedVersionsStore, ReleasedVersionsStoreError};
 use relman_core::types::ReleasedVersions;
 
+use crate::fs_file::write_creating_parents;
+
 /// A [`ReleasedVersionsStore`] over a single real file (the resolved
 /// `released_versions` path).
 ///
@@ -45,10 +47,8 @@ impl ReleasedVersionsStore for FsReleasedVersionsStore {
     }
 
     fn write(&self, released: &ReleasedVersions) -> Result<(), ReleasedVersionsStoreError> {
-        if let Some(parent) = self.path.parent() {
-            std::fs::create_dir_all(parent).map_err(|source| self.io_err(source))?;
-        }
-        std::fs::write(&self.path, released.to_toml()).map_err(|source| self.io_err(source))
+        write_creating_parents(&self.path, &released.to_toml())
+            .map_err(|source| self.io_err(source))
     }
 }
 

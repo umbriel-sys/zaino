@@ -1,0 +1,66 @@
+name: Release checks
+
+# A release pull request (`dev` into `stable`): the full set except the live
+# suite, which `makers pre-release` runs locally. See docs/release.md.
+on:
+  pull_request:
+    branches: [stable]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+# No protoc: zaino-proto & zebra-rpc build.rs fall back to checked-in generated code
+
+jobs:
+  check:
+    name: Lint, all-feature tests, docs, versions
+    runs-on: ubuntu-latest
+    steps:
+      # Full history: the changeset check diffs against the base branch
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            tools/workbench
+            tools/relman
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-make,cargo-deny,cargo-nextest
+
+      # shellcheck is preinstalled on ubuntu-latest
+      - run: cargo make lint
+        env:
+          RELMAN_BASE: origin/${{ github.base_ref }}
+
+      - run: cargo make test-all-features
+
+      - run: cargo make doc
+
+      - run: cargo make check-published-versions
+
+  features:
+    name: Each feature compiles
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: taiki-e/install-action@cargo-hack
+
+      - run: cargo hack check --locked --workspace --each-feature --lib --bins --tests
+        env:
+          RUSTFLAGS: -D warnings
+
+  image:
+    name: Container image
+    uses: ./.github/workflows/release.yaml

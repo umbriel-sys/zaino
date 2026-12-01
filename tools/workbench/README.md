@@ -10,7 +10,8 @@ production workspace.
 | `check-crypto-provider` | rustls resolves with aws-lc-rs and post-quantum preference, and `ring` is not in the dependency graph | `makers lint-crypto-provider` |
 | `check-no-openssl-apt` | no Dockerfile installs an OpenSSL system package | `makers lint-no-openssl-apt` |
 | `check-zebra-boundary` | no crate outside the source layer depends on a zebra crate or a source adapter | `makers lint-zebra-boundary` |
-| `check-published-versions` | no publishable crate reuses an already-published version with different content | by hand, before publishing |
+| `check-published-versions` | no publishable crate reuses an already-published version with different content | `makers check-published-versions` |
 
-The four `makers` tasks are part of `makers lint`. A new guard is a new file
+The four `lint-` tasks are part of `makers lint`; `check-published-versions`
+is part of `makers pre-release` and of the `Release checks` workflow. A new guard is a new file
 under `src/bin/` using `workbench::run`, plus its task in `Makefile.toml`.

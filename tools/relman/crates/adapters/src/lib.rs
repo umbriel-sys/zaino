@@ -11,6 +11,7 @@ mod cargo_metadata_workspace;
 mod fs_changelog_store;
 mod fs_changeset_store;
 mod fs_consumed_ledger;
+mod fs_file;
 mod fs_released_versions;
 mod git_vcs;
 mod random_slug_source;

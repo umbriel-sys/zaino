@@ -1,0 +1,2 @@
+[empty]
+reason = "CI, tasks and docs only: a `Release checks` workflow on pull requests into `stable`, `makers pre-release` and its tasks, and docs/release.md rewritten around release candidates, the `stable` branch and the merge back into `dev`."

@@ -40,10 +40,18 @@ Signed commits are encouraged
 ### What CI runs
 
 One job on every pull request and on every push to `dev`: `makers lint`
-without the tool workspaces' checks, then the unit suite. The live suite, the
-per-feature compile check, the dispatch to `zcash/integration-tests` and the
-container image build are started by hand by a maintainer. A green check
-therefore does not mean the live suite passed.
+without the tool workspaces' checks, then the unit suite.
+
+A release pull request, from `dev` into `stable`, also runs `Release checks`:
+the unit suite with every feature on, rustdoc without warnings, the
+per-feature compile check, `check-published-versions` and the container image
+build.
+
+No workflow runs the live suite, the feature powerset or the Nix build on a
+pull request. A maintainer runs them with `makers pre-release` before a
+release ([release procedure](./docs/release.md)); the live suite and the
+dispatch to `zcash/integration-tests` can also be started by hand. A green
+check therefore does not mean the live suite passed.
 
 ### Served RPCs
 
