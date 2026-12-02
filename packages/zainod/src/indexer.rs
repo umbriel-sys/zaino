@@ -1,6 +1,7 @@
 //! The indexer: the service over the configured validator, and the servers
 //! over the service.
 
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -97,12 +98,76 @@ pub async fn spawn_indexer(
 }
 
 /// Launches the indexer the config describes, on `listeners` where given.
+/// SIGTERM or ctrl-c stops it from here on: before it serves, the launch
+/// ends with [`IndexerError::Interrupted`].
 pub async fn launch(config: ZainodConfig, listeners: Listeners) -> Result<Running, IndexerError> {
     config.check_config()?;
     if let Some(donation_address) = &config.donation_address {
         info!(%donation_address, "instance donation address");
     }
-    crate::source::launch(config, listeners).await
+    crate::source::launch(config, listeners, Shutdown::listen()).await
+}
+
+/// The request to stop (SIGTERM or ctrl-c), listened for from its creation;
+/// every clone sees it, however late it asks.
+#[derive(Clone)]
+pub(crate) struct Shutdown(tokio::sync::watch::Receiver<Option<Result<(), String>>>);
+
+impl Shutdown {
+    /// Starts listening. The listener ends with the request, or once every
+    /// clone is dropped.
+    pub(crate) fn listen() -> Self {
+        let (requests, requested) = tokio::sync::watch::channel(None);
+        tokio::spawn(async move {
+            tokio::select! {
+                signal = shutdown_signal() => {
+                    requests.send_replace(Some(signal.map_err(|error| error.to_string())));
+                }
+                () = requests.closed() => {}
+            }
+        });
+        Self(requested)
+    }
+
+    /// Resolves once shutdown is requested; an error if the signals cannot
+    /// be listened for, since Zaino could then not be stopped cleanly.
+    pub(crate) async fn requested(&mut self) -> Result<(), IndexerError> {
+        let cannot_listen = |error: &dyn std::fmt::Display| {
+            IndexerError::Critical(format!("cannot listen for shutdown signals: {error}"))
+        };
+        match self.0.wait_for(Option::is_some).await {
+            Ok(request) => match request.as_ref() {
+                Some(Err(error)) => Err(cannot_listen(error)),
+                Some(Ok(())) | None => Ok(()),
+            },
+            Err(stopped) => Err(cannot_listen(&stopped)),
+        }
+    }
+
+    /// `starting`'s result, unless shutdown is requested first: `starting`
+    /// is then dropped and the result is [`IndexerError::Interrupted`].
+    pub(crate) async fn interrupting<T>(
+        &self,
+        starting: impl Future<Output = Result<T, IndexerError>>,
+    ) -> Result<T, IndexerError> {
+        let mut shutdown = self.clone();
+        tokio::select! {
+            // a request already made wins over a step that is also done
+            biased;
+            requested = shutdown.requested() => {
+                requested?;
+                Err(IndexerError::Interrupted)
+            }
+            started = starting => started,
+        }
+    }
+
+    /// A shutdown the test requests through the sender.
+    #[cfg(test)]
+    fn manual() -> (tokio::sync::watch::Sender<Option<Result<(), String>>>, Self) {
+        let (requests, requested) = tokio::sync::watch::channel(None);
+        (requests, Self(requested))
+    }
 }
 
 impl<S: ServiceSource> Indexer<S> {
@@ -111,10 +176,15 @@ impl<S: ServiceSource> Indexer<S> {
         source: Arc<S>,
         config: ZainodConfig,
         listeners: Listeners,
+        mut shutdown: Shutdown,
     ) -> Result<Running, IndexerError> {
-        let node = zaino_source::OneShotGetNodeInfo::get_node_info(source.as_ref())
-            .await
-            .map_err(|error| IndexerError::Validator(error_chain(&error)))?;
+        let node = shutdown
+            .interrupting(async {
+                zaino_source::OneShotGetNodeInfo::get_node_info(source.as_ref())
+                    .await
+                    .map_err(|error| IndexerError::Validator(error_chain(&error)))
+            })
+            .await?;
         info!(build = %node.build, subversion = %node.subversion, "connected to the validator");
         info!(
             store = %config.persistence.path.display(),
@@ -123,13 +193,30 @@ impl<S: ServiceSource> Indexer<S> {
             "starting the store, the chain head and the mempool"
         );
         let starting = crate::source::Heartbeat::start("starting the services");
-        let service = Arc::new(Service::spawn(source, config.service_config()).await?);
+        let service_config = config.service_config();
+        let service = shutdown
+            .interrupting(async { Ok(Service::spawn(source, service_config).await?) })
+            .await?;
+        let service = Arc::new(service);
         drop(starting);
         info!(
             blocks = crate::config::NONFINALISED_DEPTH,
             "building the chain head: the most recent blocks, read from the validator"
         );
-        wait_for_head(&service).await?;
+        tokio::select! {
+            biased;
+            // the store is already building: the same flush as a close
+            requested = shutdown.requested() => {
+                let flushed = service
+                    .shutdown()
+                    .await
+                    .map_err(|error| IndexerError::Flush(error_chain(&error)));
+                requested?;
+                flushed?;
+                return Err(IndexerError::Interrupted);
+            }
+            built = wait_for_head(&service) => built?,
+        }
         info!("the chain head is at the validator's tip");
         let grpc_address = config.serve.grpc.listen_address;
         let jsonrpc_address = config.serve.jsonrpc.as_ref().map(|j| j.listen_address);
@@ -184,8 +271,6 @@ impl<S: ServiceSource> Indexer<S> {
         let task = tokio::task::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_millis(100));
             let mut last_log = Instant::now();
-            let shutdown = shutdown_signal();
-            tokio::pin!(shutdown);
             loop {
                 // every tick: the heartbeat `/livez` answers from
                 #[cfg(feature = "health")]
@@ -208,18 +293,11 @@ impl<S: ServiceSource> Indexer<S> {
                     _ = tick.tick() => {}
                     // pod teardown is SIGTERM: the same graceful close, so the
                     // store flushes
-                    signal = &mut shutdown => {
+                    requested = shutdown.requested() => {
                         let closed = indexer.close().await;
-                        return match signal {
-                            Ok(()) => {
-                                info!("received shutdown signal; closed Zaino gracefully");
-                                closed
-                            }
-                            // without its signals Zaino cannot be stopped cleanly
-                            Err(error) => Err(IndexerError::Critical(format!(
-                                "cannot listen for shutdown signals: {error}"
-                            ))),
-                        };
+                        requested?;
+                        info!("received shutdown signal; closed Zaino gracefully");
+                        return closed;
                     }
                 }
             }
@@ -480,7 +558,8 @@ mod tests {
     #[tokio::test]
     async fn the_indexer_launches_and_serves() {
         let (config, listeners, address) = config(Network::Regtest);
-        let running = Indexer::launch(validator(), config, listeners)
+        let (_requests, shutdown) = Shutdown::manual();
+        let running = Indexer::launch(validator(), config, listeners, shutdown)
             .await
             .expect("launches");
         running.service.wait_until_local().await.expect("local");
@@ -496,6 +575,47 @@ mod tests {
             .into_inner();
         assert_eq!(tip.height, 20);
         running.task.abort();
+    }
+
+    /// A launch asked to stop does not serve: it ends as interrupted.
+    #[tokio::test]
+    async fn a_launch_asked_to_stop_is_interrupted() {
+        let (config, listeners, _address) = config(Network::Regtest);
+        let (requests, shutdown) = Shutdown::manual();
+        requests.send_replace(Some(Ok(())));
+        let stopped = Indexer::launch(validator(), config, listeners, shutdown).await;
+        assert!(
+            matches!(stopped, Err(IndexerError::Interrupted)),
+            "{:?}",
+            stopped.map(drop)
+        );
+    }
+
+    /// A start-up step runs to its result until shutdown is requested, then
+    /// is dropped; a request made before anyone asked is still seen, and
+    /// signals that cannot be listened for are an error.
+    #[tokio::test]
+    async fn a_shutdown_request_interrupts_a_step() {
+        let (requests, mut shutdown) = Shutdown::manual();
+        let done = shutdown.interrupting(async { Ok(5) }).await;
+        assert!(matches!(done, Ok(5)), "{done:?}");
+
+        let step = shutdown.clone();
+        let waiting = step.interrupting(std::future::pending::<Result<(), IndexerError>>());
+        tokio::pin!(waiting);
+        assert!(futures::poll!(waiting.as_mut()).is_pending());
+        requests.send_replace(Some(Ok(())));
+        drop(requests);
+        assert!(matches!(waiting.await, Err(IndexerError::Interrupted)));
+        shutdown
+            .requested()
+            .await
+            .expect("requested, listener gone");
+
+        let (requests, mut deaf) = Shutdown::manual();
+        requests.send_replace(Some(Err("no signal handler".to_string())));
+        let refused = deaf.requested().await.expect_err("cannot listen");
+        assert!(matches!(refused, IndexerError::Critical(_)), "{refused}");
     }
 
     fn status(name: &'static str, lifecycle: Lifecycle, health: Health) -> ComponentStatus {

@@ -51,6 +51,10 @@ pub enum IndexerError {
     /// A component failed for a fault restarting cannot clear.
     #[error("Zaino failed: {0}")]
     Critical(String),
+    /// Shutdown was requested (SIGTERM or ctrl-c) before Zaino served: the
+    /// launch stopped, and a store already open was flushed.
+    #[error("shutdown was requested before Zaino finished starting")]
+    Interrupted,
     /// Zaino stopped, but its store did not flush.
     #[error("the store did not flush cleanly: {0}")]
     Flush(String),

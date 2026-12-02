@@ -127,6 +127,14 @@ The store then builds in the background, which takes hours on Mainnet:
 - `the store is built to the chain head's floor`, then `building the chain
   head's extensions`, end it.
 
+### Stop
+
+SIGTERM or ctrl-c stops zainod at any point and it exits 0. While serving it
+closes the servers and flushes the store. During start-up it stops the step
+it is on, flushes the store if that is already open, and logs `received
+shutdown signal while starting`. `docker stop` and a Kubernetes pod teardown
+send SIGTERM.
+
 ## Network exposure
 
 | Listener | Config | Rule |

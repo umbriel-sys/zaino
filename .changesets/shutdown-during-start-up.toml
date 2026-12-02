@@ -1,0 +1,13 @@
+[[changes]]
+crate = "zainod"
+kind = "fix"
+description = """
+SIGTERM and ctrl-c stop `zainod` while it is still starting: it stops the step it is on, flushes the store if that is already open, and exits 0. The signals were listened for only once it served, so a container (where `zainod` is process 1) ignored `docker stop` and a pod teardown throughout start-up, which includes the wait for zebrad to reach its tip, and was killed when the grace period ran out."""
+
+[[changes]]
+crate = "zainod"
+kind = "breaking"
+description = """
+`IndexerError::Interrupted`: what `zainodlib::indexer::launch`, `spawn_indexer` and `start_indexer` return when shutdown is requested before the indexer serves."""
+migration = """
+A caller matching `IndexerError` exhaustively adds the variant; treat it as a requested stop, not a failure."""

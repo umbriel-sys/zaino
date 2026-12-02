@@ -262,6 +262,11 @@ and returns its task and a `ServiceHandle` (`wait_until_local`, `store_tip`,
 `is_caught_up`). `Listeners` carries optional pre-bound sockets, so a caller
 can bind port 0 and hand the open socket over.
 
+`launch` listens for SIGTERM and ctrl-c from its first step. A request while
+it is still starting ends it with `IndexerError::Interrupted`, the store
+flushed if already open; once serving, the returned task closes the servers,
+flushes the store and resolves `Ok(())`.
+
 ## Failure: retry, restart or exit
 
 Zaino never waits without end and never serves through a failed component.

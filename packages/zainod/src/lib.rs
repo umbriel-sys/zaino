@@ -86,6 +86,8 @@ pub async fn run(config_path: PathBuf) -> Result<(), IndexerError> {
         );
     }
 
+    // Between launches: each launch listens for itself
+    let mut shutdown = crate::indexer::Shutdown::listen();
     let mut restarts = 0u32;
     let mut backoff = RESTART_FIRST;
     loop {
@@ -120,7 +122,14 @@ pub async fn run(config_path: PathBuf) -> Result<(), IndexerError> {
                             crate::metrics::record_restart();
                             #[cfg(feature = "health")]
                             crate::admin::clear_heartbeat();
-                            tokio::time::sleep(backoff).await;
+                            tokio::select! {
+                                () = tokio::time::sleep(backoff) => {}
+                                requested = shutdown.requested() => {
+                                    requested?;
+                                    info!("received shutdown signal before restarting; exiting Zaino");
+                                    return Ok(());
+                                }
+                            }
                             backoff = backoff.saturating_mul(2).min(RESTART_MAX);
                             continue;
                         }
@@ -134,6 +143,10 @@ pub async fn run(config_path: PathBuf) -> Result<(), IndexerError> {
                         return Err(e.into());
                     }
                 }
+            }
+            Err(IndexerError::Interrupted) => {
+                info!("received shutdown signal while starting; exiting Zaino");
+                return Ok(());
             }
             Err(e) => {
                 error!(cause = %error_chain(&e), "Zaino failed to start");
