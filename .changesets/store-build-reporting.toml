@@ -1,3 +1,4 @@
+consumed_in = "zainod-0-11-0"
 # A store building in the background says so, and the chain head waits for it
 # without reporting failures.
 

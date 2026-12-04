@@ -19,3 +19,13 @@ and this library adheres to Rust's notion of
   panic on a worker thread is not lost as a distant `JoinError`. It forces the
   `panic` target on so no filter drops the event, and chains to the existing hook
   so the default backtrace is unchanged.
+
+## [0.1.0] - 2026-12-04
+### Added
+- The crate is published: `zainod` depends on it. The manifest carries the workspace's publish metadata.
+### Changed
+- `init()` returns `Result<(), TryInitError>` instead of panicking when a global subscriber is already set. The crate denies panicking code in production.
+- `init` returns `LogInitError` and refuses a `RUST_LOG`, `ZAINOLOG_FORMAT`, `ZAINOLOG_COLOR` or `ZAINOLOG_LOCATION` value it does not take, instead of silently using the default.
+### Internal
+- The manifest declares the workspace licence.
+- The guide states the default filter, where each format writes, and that `init` returns an error when a subscriber is already set.

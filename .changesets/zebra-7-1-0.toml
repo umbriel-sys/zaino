@@ -1,3 +1,4 @@
+consumed_in = "zainod-0-11-0"
 # zebrad 7.1.0 (zebra-chain 16 / zebra-state 17 / zebra-rpc 20).
 
 [[changes]]

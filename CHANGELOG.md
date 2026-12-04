@@ -7,6 +7,659 @@ and this library adheres to Rust's notion of
 
 ## [Unreleased]
 
+## [2026-12-04]
+### zainod 0.11.0
+- `[serve] block_cache_mib` sets the memory for the encoded compact blocks every client shares (default 512, up from a fixed 64; 0 keeps none). `GetBlockRange` clients spread over more blocks than the cache holds each pay for their own read and encode, so a larger cache keeps throughput up when many wallets sync from different heights.
+- `zainod --version` names the commit built, as `0.11.0+git.1a2b3c4d5`.
+- `generate-config` writes a commented template instead of the serialised defaults: every setting with its meaning and values, optional ones commented out, and what to decide first. `docs/example_configs/zainod.toml` is that file and `zainod-full.toml` is it with the full set and JSON-RPC on; `zebrad.toml` is the Mainnet pair.
+- `GrpcServerConfig::limits` (AP-02): per-connection concurrency limit (32), HTTP/2 stream limit (64) and keep-alive (60 s, 20 s timeout), each configurable; an excess stream waits on its connection.
+- `[grpc_settings.limits]` reaches the gRPC server.
+- The admin listener's `/livez` and `/readyz` are in a new `health` feature, on by default: a default build answers them when `[admin]` is set. `prometheus` turns `health` on and adds `/metrics`; a build without it answers `/metrics` with 404. A library user with `default-features = false` compiles no listener.
+- `getstandardfee` is served over JSON-RPC, and `GetStandardFee` over gRPC (lightwallet-protocol v0.6.0), passed through from the validator.
+- The `getstandardfee` JSON-RPC method, in zebrad's wire shape (`standard_fee` in zatoshis per logical action, `version`), and the `GetStandardFee` gRPC method (lightwallet-protocol v0.6.0: `feeZat`, `estimatorVersion`; `UNIMPLEMENTED` when the validator lacks it).
+- An `[ingest]` table sets how hard the store's build works: `fetch_concurrency`, `resolve_concurrency`, `queue_bytes` and `writers`. Absent, the defaults apply as before. `zainodlib::config` re-exports `IngestConfig`.
+- JSON-RPC: `getblockhash`, `getblockhashes`, `getnetworkinfo` and `ping` are served; errors carry the legacy code per method instead of one collapsed code; `getblockchaininfo.chainwork` is the real cumulative work (absent when unknown, never `0`); parameters follow zebrad v7 (`getblockheader` by height, optional `getblocksubsidy` height, `getrawtransaction` block hash, `getaddressutxos` paging).
+- gRPC: `GetBlockRange` and `GetBlockRangeNullifiers` are served from encoded frames shared through the frame cache. Every stream ends at server shutdown, and shutdown is bounded by `serve.grpc.limits.shutdown_timeout_secs` (default 5) (AP-02).
+- Admin `/readyz`: `200` while the daemon answers requests (a store still building does not make it unready), `503` otherwise; the JSON body lists every component's lifecycle and health and how far every index serves.
+- gRPC `GetBlockHeaders`: a range of full block headers under `GetBlockRange`'s range rules, served from Zaino where it holds the header.
+- gRPC `GetHistoryProof`: the ZIP 221 proof that a block is in the chain a tip's header commits to, from the `history_tree` index.
+- The defaults are Mainnet and the `zebra` validator: `network = "Mainnet"`, `validator.kind = "zebra"`, `validator.rpc_address = "127.0.0.1:8232"`, and a `[validator.read_state]` of zebrad's default cache directory and `127.0.0.1:8230` (they were `PubTestnet`, `zcash_rpc`, `127.0.0.1:18232` and none). A `[validator]` table that names no `[validator.read_state]` has none, so it must set `kind = "zcash_rpc"` or carry the table.
+  _Migration:_ A config that relied on the defaults sets `network = "PubTestnet"`, `kind = "zcash_rpc"` and `rpc_address = "127.0.0.1:18232"` itself. A `[validator]` table without `kind` adds `kind = "zcash_rpc"`.
+- `TonicServer` and `JsonRpcServer` report `ComponentStatus` through a `StatusCell`; the JSON-RPC server stops on the closing transition instead of polling for it; `zaino-status` dropped.
+- `Indexer::statuses` replaces `status`; restart and shutdown decisions read `ComponentStatus` with the old precedence (closing first); `zaino-status` dropped.
+- The default index set is `lightclient` (compact blocks, headers, treestates, subtree roots) instead of `full`. Transparent address, spent-outpoint and UTXO-set reads are the validator's unless their indexes are enabled; `GetHistoryProof` is `UNIMPLEMENTED` without `history_tree`. `generate-config` says so in its header, and `docs/example_configs/zainod-full.toml` shows the full set with JSON-RPC.
+  _Migration:_ A config with no `[indexes]` table now builds `lightclient`, and with `delete_stale` (the default) deletes the indexes it no longer names at start. To keep them, set `set = "full"`, or name them in `enable` (for example `enable = ["history_tree"]`).
+- `TxOutSetInfoWire::Empty` and `EmptyTxOutSetInfo` are removed: `gettxoutsetinfo` answers the set or an error, never `{}`. `TxOutSetInfoWire::from_domain` takes a `TxOutSetInfo`.
+- The container image's health check asks `/livez` on the admin listener, where it ran `zainod --version`. The image turns the listener on at `ZAINO_ADMIN__LISTEN_ADDRESS`, default `127.0.0.1:9137`, and that variable takes precedence over `[admin]` in the config file.
+- JSON-RPC shapes follow zebrad 7. `getmininginfo` serves zebrad's key set: no null keys, no difficulty, errors or miner fields (#33). `getpeerinfo` serves zebrad's full entry (#35). `gettxout` gains `version` (#36). `z_validateaddress` is `isvalid`, `address`, `address_type` and `ismine: false`: the legacy `type` key and the Sapling `diversifier` and `diversifiedtransmissionkey` are gone (#41). A `getblocksubsidy` funding stream with no address omits the key (#56).
+- `getspentinfo` answers a spend still in the mempool, with height −1 as zcashd writes it; `SpentInfoWire::height` is `i64` and `from_domain` takes `zaino_state::Spend` (C4).
+- `UnixTime::as_system_time` returns `Option<SystemTime>`, `None` past what the platform holds. A server task ending with an error or panic is logged on close. The crate denies panicking code in production.
+- NU7 is recognised on Mainnet (height 3,543,405) and Testnet (height 4,465,026) with ZIP 259 consensus branch 0x77190ad9, from the zebrad 7.0.0 crates (zebra-chain 15, zebra-state 16, zebra-rpc 19). A zainod built on earlier zebra crates refuses to start against a zebrad 7.0.0 Mainnet validator, because the reported NU7 height is missing from its compiled schedule. Direct-reader deployments need zebrad 7.0.0, already run once so its state is in the v29 format.
+  _Migration:_ Upgrade zebrad to 7.0.0 before this zainod when the direct reader is in use, and let it migrate its state (v28 → v29) before starting zainod. RPC-only deployments need zebrad 7.0.0 before Mainnet NU7 activation. Startup now fails if the validator's active or next-block consensus branch is unknown to this build: that means zainod is behind the validator and must be upgraded.
+- Built against zebra-chain 15 and zebra-rpc 19 (zebrad 7.0.0); wire types expose their types.
+  _Migration:_ Upgrade `zebra-chain` to 15 and `zebra-rpc` to 19.
+- `IndexerError::Interrupted`: what `zainodlib::indexer::launch`, `spawn_indexer` and `start_indexer` return when shutdown is requested before the indexer serves.
+  _Migration:_ A caller matching `IndexerError` exhaustively adds the variant; treat it as a requested stop, not a failure.
+- **The daemon runs on `zaino-service`.** zainod no longer depends on `zaino-state` and names no zebra crate or type itself; zebra's code is linked only through the `zaino-source-zebra` adapter. It picks one validator source from config (`kind = "zebra"` with `[validator.read_state]`, or `kind = "zcash_rpc"`), spawns the service over it, and serves it. `zainodlib::indexer::launch` returns the task and a `ServiceHandle` (`wait_until_local`, `store_tip`, `is_caught_up`) and takes optional pre-bound listeners; `start_indexer` / `spawn_indexer` keep their roles.
+- **New config layout.** Sections `[validator]` (+ `[validator.read_state]`), `[indexes]`, `[persistence]`, `[mempool]`, `[serve]`, `[serve.grpc]`, `[serve.jsonrpc]` and `[admin]`, with top-level `network` and `donation_address`. A key from the old layout is refused with a typed error naming its replacement. No validator credentials are sent when none are configured. See `packages/zainod/usage.md`.
+- The served handlers are zainod's own: `serve::grpc::lightwallet` (the lightwalletd service and the indexed-tip service over `Backend<S>`) and `serve::jsonrpc::methods` (`methods(backend) -> jsonrpsee::Methods`). `JsonRpcServer::spawn` takes the method table. `GrpcClient`, `JsonRpcClient`, `grpc_routes` and the zebra-typed wire modules are removed; the JSON-RPC shapes are Zaino types pinned to JSON captured from zebra-rpc v7. The cargo feature `test_dependencies` is removed (serving on pre-bound listeners is part of the normal launch path); `fast-test-seam` stays and now sets the chain head's depth in zainod itself (1,001 blocks, or 100 with the feature).
+- `GetLightdInfo.vendor` is "Umbriel Systems ZainoD". The startup banner no longer names a donation address. The container image is built from `docker/Dockerfile`; its entrypoint reads `ZAINO_PERSISTENCE__PATH` and `ZAINO_SERVE__JSONRPC__COOKIE_DIR`, and the build takes `ZAINO_GIT_COMMIT_ID` / `ZAINO_GIT_BRANCH` as build arguments.
+  _Migration:_ A client that matched the old vendor string matches the new one. Build the image with `-f docker/Dockerfile` from the repository root; replace the old `ZAINO_STORAGE__DATABASE__PATH` and `ZAINO_JSON_SERVER_SETTINGS__COOKIE_DIR` variables with the new ones.
+- Metrics: the store's are `zaino.store.*` (fetch, resolve, queue and writer waits, fold, commit, read; watermark, index tip and build target heights; blocks built, build failures, panics). The old finalised database's `zaino.db.*` and `zaino.sync.*` store metrics are no longer registered; nothing emits them.
+- Upgrading from 0.10: with `[indexes].delete_stale = true` (the default) the first start deletes the 0.10 database directory, `<persistence.path>/<network>/v1`. Zaino no longer reads it; set `delete_stale = false` before that start to keep it. `docs/running.md` has an "Upgrading from 0.10" section.
+- The `zaino-chain-store-zainodb` crate is removed. The store is `zaino-chain-store-service`; an existing zainodb directory is not read.
+- The `experimental_features` and `transparent_address_history_experimental` features are removed; they gated nothing.
+- Built against the zebrad 7.1.0 crates (zebra-chain 16, zebra-state 17, zebra-rpc 20). The state format stays v29. The direct reader no longer reads a block whose body zebrad is still writing as a truncated block: it answers from zebrad's JSON-RPC until the body is complete.
+  _Migration:_ Upgrade zebrad to 7.1.0 before this zainod when the direct reader is in use.
+- dependency `zaino-address` 0.1.3→0.2.0 crossed the requirement `^0.1.3`
+- dependency `zaino-chain` 0.2.0→0.3.0 crossed the requirement `^0.2.0`
+- dependency `zaino-chain-head` 0.3.0→0.4.0 crossed the requirement `^0.3.0`
+- dependency `zaino-chain-head-service` 0.3.0→0.4.0 crossed the requirement `^0.3.0`
+- dependency `zaino-chain-store-service` is first released, at 0.1.0
+- dependency `zaino-component` 0.1.0→0.2.0 crossed the requirement `^0.1.0`
+- dependency `zaino-encoding` 0.1.2→0.2.0 crossed the requirement `^0.1.2`
+- dependency `zaino-indexes` is first released, at 0.1.0
+- dependency `zaino-logging` is first released, at 0.1.0
+- dependency `zaino-mempool` 0.2.3→0.3.0 crossed the requirement `^0.2.3`
+- dependency `zaino-mempool-service` 0.2.3→0.3.0 crossed the requirement `^0.2.3`
+- dependency `zaino-persistence-lsm-tree` is first released, at 0.1.0
+- dependency `zaino-primitives` 0.4.0→0.5.0 crossed the requirement `^0.4.0`
+- dependency `zaino-proto` 0.6.2→0.7.0 crossed the requirement `^0.6.2`
+- dependency `zaino-rpc` 0.4.0→0.5.0 crossed the requirement `^0.4.0`
+- dependency `zaino-service` is first released, at 0.1.0
+- dependency `zaino-source` 0.3.0→0.4.0 crossed the requirement `^0.3.0`
+- dependency `zaino-source-zcash-rpc` is first released, at 0.1.0
+- dependency `zaino-source-zebra` 0.2.3→0.3.0 crossed the requirement `^0.2.3`
+- With a zebrad validator read through its state, `getblockchaininfo` reported a lockbox pool and a chain supply short of the non-finalised blocks' amounts. It now reports zebrad's own.
+- `GetLightdInfo`'s `buildDate` is the time of the commit built, in seconds since the Unix epoch, where it was `unknown` unless the build set `SOURCE_DATE_EPOCH`. The container image takes it as the `ZAINO_GIT_COMMIT_DATE` build argument, and the Nix package from the flake.
+- A build with no git installed completes, reporting its commit and branch as `unknown`, where the build script panicked.
+- Start-up says what it is doing: each step (probing the validator, checking its network, opening zebra's state, waiting for it to reach the tip, building the chain head, serving) is logged as it begins and ends, and a step still running logs every 10 seconds. A start against a large zebrad no longer sits silent after `connecting to the validator`.
+- The gRPC server sets `TCP_NODELAY` on accepted connections. Without it every small response waited on the client's delayed ACK, about 40 ms per call.
+- `getblockheader` writes the nonce, `finalsaplingroot` (all zeros below Sapling) and `blockcommitments` as zebrad does; `getblockdeltas` writes the nonce reversed, as zcashd does, and gains `chainwork` (C1).
+- A JSON-RPC or gRPC server that fails to start (say, its port in use) is a startup error, not a panic. A failed ctrl-c listener and a failed admin connection are logged rather than ignored. The crate denies panicking code in production.
+- zainod no longer hangs or runs on through a failure. A component that fails for a fault of Zaino's own (a stopped zebra state syncer, a panicked task, a store failure, a stopped admin endpoint) ends zainod with an error naming each failed component and its cause. Where every failure was the validator not answering, zainod restarts after 5 seconds doubling to 60, five times in a row at most, instead of at once and without limit. Start-up waits on the validator and the chain head are bounded. A store that does not flush at shutdown, and shutdown signals that cannot be listened for, are errors, not a clean exit.
+- A request has 300 seconds to answer on gRPC and JSON-RPC. A gRPC stream cut by shutdown ends with `UNAVAILABLE` instead of ending as if complete. JSON-RPC shutdown waits 5 seconds for open requests instead of without limit, and its status is `Offline` once its task has ended. `getinfo` leaves `errorstimestamp` out when the validator sent none instead of sending 0. A store or zebra state path left to its default is refused when neither `XDG_CACHE_HOME` nor `HOME` is set, instead of falling under `/tmp`. The admin endpoint failing to start fails start-up. The status line shows the validator source and the store sync, and `not configured` for an unconfigured JSON-RPC server.
+- `getaddressbalance`, `getaddresstxids`, `getaddressutxos`, `getaddressdeltas` and `getstandardfee` serve the legacy error code their error carries (zebrad's `-5`/`-8`, `-32601`) instead of a generic one; an unreachable validator on these methods is `-32603`.
+- SIGTERM and ctrl-c stop `zainod` while it is still starting: it stops the step it is on, flushes the store if that is already open, and exits 0. The signals were listened for only once it served, so a container (where `zainod` is process 1) ignored `docker stop` and a pod teardown throughout start-up, which includes the wait for zebrad to reach its tip, and was killed when the grace period ran out.
+- Verbose `getrawtransaction` is the validator's object for every transaction Zaino's state knows: best chain, side chain (`height` −1, `confirmations` 0) and mempool. `getaddressdeltas` checks its addresses as the other address methods do.
+- The validator's activation schedule is verified against the configured `network` for the generic `zcash_rpc` source as it is for `zebra` (`IndexerError::Network`). A panicked gRPC stream task ends its stream with `INTERNAL` instead of as if it had finished. `getblockhash` past the tip answers zebrad's invalid-params error.
+- `GetLightdInfo` refuses (`INTERNAL`) a validator whose upgrade schedule has no Sapling activation instead of reporting activation height 0.
+- A start-up, exit or shutdown error is printed with its whole cause chain. `service error: index set` is now `service error: index set: headers is disabled but compact_block depends on it`.
+- An index set that cannot be built is refused when the configuration is loaded, before the validator is connected to. The error names the key, the indexes involved and what to change: an index in `indexes.disable` that an enabled index depends on, or a name in `indexes.enable` / `indexes.disable` that is not an index. The default configuration lists each index's dependencies.
+- The first `Zaino status check` line is logged as serving starts, not ten seconds later.
+- A block range passed to a busy validator no longer fails with `INTERNAL` "validator unreachable: http status 429". Zaino holds its own load under the validator's limit and retries a busy answer.
+- A validator read that got no answer is worded the same over gRPC and JSON-RPC: how it failed ("validator unreachable", "validator did not answer in time", "validator busy", "validator refused Zaino's credentials", "validator read failed"), then the cause. JSON-RPC answered −32603 with the bare cause. A busy validator is `UNAVAILABLE` over gRPC.
+- A failure inside a `GetBlockRange`, `GetBlockRangeNullifiers` or `GetBlockHeaders` stream carries its own gRPC code, as every other RPC does: `UNAVAILABLE` while the store is building or the validator is busy, `UNIMPLEMENTED` for a read this deployment does not serve, `INVALID_ARGUMENT` for a range the validator rejects. It was `INTERNAL` whatever the failure. The message is unchanged.
+- With a zebrad validator, block ranges passed to the validator make no JSON-RPC calls (about 100 `getblock` calls per request before, in a mainnet run on the `empty` index set), and a `getblockheader` no index covers is answered from zebrad's state.
+- zainod restarts when zebra's state syncer ends, which starts a new one, instead of exiting; the failure names why the syncer ended. At start-up a syncer that ends is started again for five minutes before zainod exits with the cause.
+- Dependencies are updated to their latest compatible versions, clearing sixteen RustSec advisories, among them four in rustls and one each in rustls-webpki, h2 and tokio. The four that remain have no patched version and come through the zebra crates.
+- Initialises logging through `zaino-logging`, resolves addresses through `zaino_rpc::net`, takes its configuration types from `zaino-primitives` and `zaino_state::legacy`, and owns `ValidatorConfig` (`zainod::config`).
+- Takes the rustls provider from `zaino-rpc` instead of `zaino-common`.
+- The example configurations and the guides use `127.0.0.1:9137` for the admin listener.
+- The dependency on `zaino-persistence-lsm-tree` is inherited from the workspace, so it carries a version and the crate can be published.
+- `docs/running.md` gives the minimum zebrad as 7.1.0 and the network names as `Mainnet | PubTestnet | Regtest`. A rustdoc link to a private module is a code span.
+### zaino-state 0.12.0
+- `legacy::status::component_status` maps a `ZcashService`'s legacy status to a `ComponentStatus`.
+- `get_standard_fee` on `ZcashIndexer`, `ChainIndex` and `BlockchainSource`, answered by the validator's `getstandardfee`.
+- `NodeBackedChainIndexSubscriber::finalised_tip_height` reports the finalised store's committed tip (`None` while empty or passed through), so an in-process consumer can gate on finalisation without a metrics scrape.
+- `getaddresstxids` and `getaddressdeltas` use zebrad's range rule; a start above the end is −32602 with zebrad's message (S-11). gRPC `GetTaddressTransactions` requires a start, reads an absent or zero end as the tip and refuses an inverted range instead of swapping it (#42); it and `GetSubtreeRoots` read one snapshot per request (#49). `GetAddressUtxos` and its stream page by the request's `startHeight` and `maxEntries` (#46). `GetTaddressBalanceStream` counts each address once, in one query over one snapshot, and refuses more than 10,000 addresses (Q-45).
+- `ChainIndexRpcExt::get_tx_out_set_info` and `ZcashIndexer::get_tx_out_set_info` return `TxOutSetInfo`, not `Option`: a set not built is `Unimplemented`, one building `Unavailable`. Service errors keep their cause as `source`; a capability not served is `Unimplemented`. `sendrawtransaction` keeps the validator's rejection code and message, and refuses invalid hex with −22. `GetTransaction` for an unknown txid is `NotFound`; GetBlock by hash keeps a failed lookup's cause; verbose `getrawtransaction` reports a transaction it cannot parse as a serialization error, not as missing.
+- `zaino_state::legacy` holds what the legacy stack keeps for its users: `legacy::config` (`ServiceConfig`, `StorageConfig`, `CacheConfig`, `DatabaseConfig`, re-exporting the store's budget types) and `legacy::xdg`, both from the removed `zaino-common`. The network kind is `zaino_primitives::types::Network`. Builds its validator through `zaino_source_zebra::rpc_adapter` and the `zaino_primitives::zebra` conversions.
+- gRPC parity with lightwalletd. `GetBlock` serves the whole block, every pool and every transaction, and `GetBlockNullifiers` every transaction with only its nullifiers (#18, #19). A `GetBlockRange` past the tip names the first height it could not serve (#17). `SendTransaction` returns the JSON-quoted txid, answers a rejection as an OK reply with the validator's code and message, and is `Unavailable` when the validator is unreachable (#38). `GetMempoolTx` reads `pool_types`, refuses an invalid pool and drops a transaction with nothing in the pools asked for (#44). `GetStandardFee` refuses a zero fee and is `Unavailable` when unreachable; `Ping` is `FailedPrecondition` (#59).
+- `get_spent_info` (`ZcashIndexer`, `ChainIndexRpcExt`) returns `zaino_service::Spend`, re-exported as `zaino_state::Spend`. `GetMempoolTx` serves each mempool entry's compact form instead of parsing every transaction with `zebra_chain` per request (C4).
+- `NodeBackedIndexerServiceSubscriber::read_state_service` (test_dependencies) returns `Option`, `None` over an RPC connection, instead of panicking.
+- `NodeBackedIndexerService::spawn` no longer waits for the store to build: it waits only for the chain head's blocks to reach the validator's tip, then serves from the validator where an index is building (S-04). `status()` reports serving health and folds the mempool's coherence layer; a store still building is serving, build progress is `finalised_state_mode()`, the manifest and the metrics.
+- Built against zebra-chain 15, zebra-state 16 and zebra-rpc 19 (zebrad 7.0.0); public traits use their types.
+  _Migration:_ Upgrade `zebra-chain` to 15, `zebra-state` to 16 and `zebra-rpc` to 19.
+- `LightWalletIndexer` gains `get_standard_fee`, returning the gRPC `StandardFee`; `ZcashIndexer` keeps its domain-typed method of the same name, so call sites with both traits in scope must name the trait. `GetLightdInfo` reports `lightwalletProtocolVersion` `v0.6.0`.
+  _Migration:_ Implement `LightWalletIndexer::get_standard_fee`, and disambiguate calls as `ZcashIndexer::get_standard_fee(..)` / `LightWalletIndexer::get_standard_fee(..)`.
+- Validator answers carry their kind to gRPC: a validator without the method is `ChainIndexErrorKind::Unimplemented` (gRPC `UNIMPLEMENTED`), and a rejected request is `InvalidArgument` (gRPC `INVALID_ARGUMENT`), where both were `InternalServerError`.
+  _Migration:_ Callers matching on `ChainIndexError::kind()` or the gRPC status must accept `Unimplemented` and `InvalidArgument` for validator rejections.
+- The entry points `IndexerService::spawn` and `NodeBackedChainIndex::new` are `#[deprecated]` (#52). `storage.database.delete_stale` (default true) reaches the store's stale-directory sweep (C6). The `ChainIndex` doctest compiles (S-05). Tests run on the current-thread runtime unless their body needs more (S-02).
+- `CommonBackendConfig::{validator_rpc_user, validator_rpc_password}` are `Option<String>`: no credentials are sent when none are configured. Network adoption moved to `zaino-source-zebra`.
+- `GetLightdInfo.vendor` is "Umbriel Systems ZainoD". `ChainIndexSourcePorts` and `FinalisedSourceCaps` no longer require `OneShotGetTransaction`, which nothing behind them called. `z_validate_address`'s deprecation note names `zaino_address::DEPRECATION_NOTICE`.
+  _Migration:_ Code that relied on either bound to imply `OneShotGetTransaction` names that port itself.
+- `ChainIndex`'s chain vocabulary (`BlockHash`, `TransactionHash`, `Height`, `Outpoint`, `BlockIndex`, `ChainScope`, `Best`/`NonBestChainLocation`, `ShieldedPool`) and `FinalisedStateMode` are defined in `zaino_state::legacy::chain` (still re-exported where they were), `ChannelStream` in `zaino_state`, and the deprecated store knobs (`DatabaseSize`, `SyncWriteBatchSize`, `AccumulatorRebuildMemorySize`, `DEFAULT_SYNC_CHECKPOINT_INTERVAL_SECS`) in `zaino_state::legacy::config`, none of them from zainodb any more (D6-09). They carry no disk encoding.
+- Removed, as nothing produces or calls them since the index runs on the service: `ChainIndex::get_indexed_block_by_hash` and `get_indexed_block_by_height` (and `IndexedBlock`), `FinalisedStateError`, `StatusError`, `SyncError`, `BlockCacheError` with `NodeBackedIndexerServiceError::BlockCacheError`, `MempoolError::StatusError`, `InitError::{MempoolInitialzationError, FinalisedStateInitialzationError, ChainHeadInitialisationError}`, `FinalisedStateMode::EphemeralMigrating`, `ChainIndexConfig::{chain_store_config, zainodb_config}`, and the `zaino_encoding::*` re-export.
+- `NodeBackedChainIndex` runs on `zaino_service::Service`. A persistent index builds every index but `history_tree` at `storage.database.path` (D6-13); an ephemeral one is validator-backed. The old store's tuning knobs (`storage.database.size`, `sync_write_batch_size`, `accumulator_rebuild_memory_size`, `sync_checkpoint_interval`, `storage.cache`) are no longer read and are warned when set (D6-14). `BlockchainSource` no longer requires the mempool ports nor declares `get_block_header`, `get_raw_block_header`, `get_block_deltas`, `get_spent_info` or `get_address_deltas`. `NodeBackedIndexerServiceSubscriber::mempool` (test_dependencies) returns the subscriber by value. `InitError::ServiceInitialisationError` is new.
+- `BlockchainSource` and the `WithChainHeadSource`, `WithChainStoreSource` and `WithChainViewSource` traits are deleted (S-06), with the `chain_index::chain_store` module. `NodeBackedChainIndex`, its subscriber, `NodeBackedIndexerService` and its subscriber are generic over the `zaino-source` validator `V` (default `ZebraValidator`); `NodeBackedChainIndex::new` takes a `ValidatorSource<V>`. Every legacy read goes through the service. `getblock` is the validator's answer at verbosity 0 to 3, by the hash the snapshot holds; another verbosity is −8. `InitError::InvalidNodeData` (S-07) and `ChainIndexConfig::db_version` (S-08) are removed.
+- The re-exported chain head snapshot type is `PersistentSnapshot` (was `MapBackedSnapshot`), following `zaino-chain-head-service`.
+- The `zaino-status` crate is removed. Components report `zaino_component::ComponentStatus`; the legacy `StatusType`, `Status`, `NamedAtomicStatus`, the probe traits and `component_status` are in `zaino_state::legacy::status`.
+- Removed: `MempoolError` with `NodeBackedIndexerServiceError::MempoolError` (never produced), the `experimental_features` and `transparent_address_history_experimental` features (they gated nothing), and twelve unused dependencies.
+- Built against zebra-chain 16, zebra-state 17 and zebra-rpc 20 (zebrad 7.1.0); public traits use their types.
+  _Migration:_ Upgrade `zebra-chain` to 16, `zebra-state` to 17 and `zebra-rpc` to 20.
+- dependency `zaino-address` 0.1.3→0.2.0 crossed the requirement `^0.1.3`
+- dependency `zaino-chain` 0.2.0→0.3.0 crossed the requirement `^0.2.0`
+- dependency `zaino-chain-head` 0.3.0→0.4.0 crossed the requirement `^0.3.0`
+- dependency `zaino-chain-head-service` 0.3.0→0.4.0 crossed the requirement `^0.3.0`
+- dependency `zaino-chain-store` 0.2.0→0.3.0 crossed the requirement `^0.2.0`
+- dependency `zaino-chain-store-service` is first released, at 0.1.0
+- dependency `zaino-component` 0.1.0→0.2.0 crossed the requirement `^0.1.0`
+- dependency `zaino-mempool` 0.2.3→0.3.0 crossed the requirement `^0.2.3`
+- dependency `zaino-mempool-service` 0.2.3→0.3.0 crossed the requirement `^0.2.3`
+- dependency `zaino-persistence-lsm-tree` is first released, at 0.1.0
+- dependency `zaino-primitives` 0.4.0→0.5.0 crossed the requirement `^0.4.0`
+- dependency `zaino-proto` 0.6.2→0.7.0 crossed the requirement `^0.6.2`
+- dependency `zaino-rpc` 0.4.0→0.5.0 crossed the requirement `^0.4.0`
+- dependency `zaino-service` is first released, at 0.1.0
+- dependency `zaino-source` 0.3.0→0.4.0 crossed the requirement `^0.3.0`
+- dependency `zaino-source-zcash-rpc` is first released, at 0.1.0
+- dependency `zaino-source-zebra` 0.2.3→0.3.0 crossed the requirement `^0.2.3`
+- `z_gettreestate` is ChainView's answer: the pre-check and the second validator call are gone, and a block it does not hold is −8 (S-03). `getblock` writes the header fields as zebrad does.
+- `getnetworksolps` passes a non-positive count as the difficulty averaging window (Q-34). Verbose `getrawtransaction` omits `confirmations` for a mempool transaction and names the block of one mined only on a side chain, both `in_active_chain: false` (#39).
+- Address-index requests (balance, txids, utxos, deltas) are checked as zebrad 7 checks them, whichever backend answers: more than 10,000 addresses is refused with `-8`, and a TEX or malformed address with `-5`, each with zebrad's message. TEX addresses previously answered empty on the direct reader.
+- Network adoption rejects a validator whose chain-tip or next-block consensus branch this build does not know, instead of silently indexing the chain under an older rule set. Scheduled future upgrades are still tolerated.
+- `GetLightdInfo` reports the latest *active* network upgrade; a scheduled-but-pending upgrade (NU7 before its activation height) no longer appears as the current one.
+- gRPC `GetTransaction` no longer reports height 0 for a transaction whose bytes are found but which nothing places: it is `Unavailable`. Height 0 is a mempool transaction only. `MapBackedSnapshot` is back as a deprecated alias of `PersistentSnapshot`.
+- Compact blocks go to the wire through `zaino_proto::compact`. The nullifier methods' docs now say what they return: Sapling, Orchard and Ironwood nullifiers, and zero tree sizes.
+- `get_lightd_info` returns an error for a validator whose upgrade schedule has no Sapling activation instead of reporting activation height 0.
+- `GetTransaction` for a just-mined transaction no longer fails with "mempool is not coherent with the requested snapshot" while zaino's mempool still lists it. A transaction mined in the requested snapshot is now served from the chain. (#1611)
+- getblockheader, getblockdeltas, getspentinfo, getaddressdeltas and gettxoutsetinfo read Zaino's indexes, the validator only where they do not reach (they always went to the validator). getblock by height asks the validator by the hash the snapshot holds. `NodeBackedIndexerService::spawn` waits until every built index answers locally, the head's half included, so window compact blocks carry their fees from the first request (D6-10).
+- GetLightdInfo: `upgradeName`/`upgradeHeight` are the next pending upgrade (empty and 0 when none), as the protocol defines them, not the latest active one; an unscheduled Sapling is 0, not 1 (K-02).
+- GetBlockNullifiers and GetBlockRangeNullifiers read only the nullifier columns (D6-18), with the same responses as before: shielded data only, outputs-only transactions served empty, tree sizes 0.
+- A store's `Unsupported` maps to `Unimplemented`.
+- The legacy `IndexedBlock` is built from the chain view's block with per-pool value balances `None`; the indexes no longer hold them (D-97).
+- The test chain is 300 blocks, so the mock's spends (from height 101) fall on both sides of the finalised seam.
+- Denies panicking code in production (feature `test_dependencies` helpers excepted). A failed shutdown is logged rather than ignored.
+- A store `TooManyRows` maps to an invalid argument.
+- Tests run on the shared mock validator (`zaino-source-mock`): `MockchainSource`, `ProptestMockchain` and the regtest vector files are gone, the index syncs its finalised state through the real ingest path, and the era walks build their chains per network-upgrade schedule.
+### zaino-proto 0.7.0
+- Feature `zaino-primitives`: `compact::{compact_block_to_wire, compact_tx_to_wire, pool_filter_from_wire}`, and `write_compact_block` / `compact_block_len`, a direct writer byte-equal to prost's encoding. Fees are served (saturated to `u32`, unset where unknown); tree sizes are zero only for nullifiers-only reads.
+- `proto/light_client.proto` (`zaino.lightclient.v1.LightClientService`): `GetBlockHeaders(BlockRange) returns (stream BlockHeader)`, Zaino's own service beside the lightwalletd protocol.
+- `LightClientService::GetHistoryProof(HistoryProofRequest) returns (HistoryProof)`, with `HistoryNode`.
+- A compact fee over `u32` is sent unset (0), no longer saturated (C5, D-60 (c)). New `compact::whole_compact_block_to_wire`: the block with every transaction kept, as a single-block read serves it.
+- The vendored lightwallet-protocol is pulled to upstream v0.6.0 (`299805c1`), adding `CompactTxStreamer.GetStandardFee` and `StandardFee`. The directory is re-added as a proper `git subtree`, so `git subtree pull` works again.
+  _Migration:_ Implementations of the generated `compact_tx_streamer_server::CompactTxStreamer` trait must add `get_standard_fee`.
+- The crate names no zebra type: `blockid_to_hashorheight` is removed and the `zebra-state` / `zebra-chain` dependencies are gone (the `heavy` feature now only finds `protoc`).
+- `compact_block_to_nullifiers` is removed: nullifier responses are read under `PoolFilter::nullifiers_only`. A transaction whose only data is unread Sapling outputs is served empty at its index.
+- `prune_compact_block` is removed: compact blocks are filtered as they are read (`PoolFilter`, `compact_block_to_wire`).
+- dependency `zaino-primitives` 0.4.0→0.5.0 crossed the requirement `^0.4.0`
+- `proto::utils::prune_compact_block` is restored unchanged (R-1): it was removed with zainodb but is part of the released public API.
+- The checked-in generated sources are regenerated with prost 0.14.6: each item gains `#[allow(clippy::all)]`, nothing else changes.
+- Denies panicking code in production.
+- The crate README is folded into the guide: the vendored protocol, how to adopt an upstream release, when the generated code is rebuilt.
+### zaino-primitives 0.5.0
+- `TransparentAddress::is_for(network)`: whether a node on that network accepts the address (testnet and regtest share an encoding).
+- `PoolFilter` is `Hash`.
+- `NoteFrontier` and `PoolFrontier` move here from `zaino-indexes`, which re-exports them. `CompactBlock` and `PreIndexCompactTx` derive `PartialEq` and `Eq`.
+- `frontier_from_legacy_tree` moves here from `zaino-indexes`, with its inverse `legacy_tree_from_frontier`, which writes the legacy tree encoding as zebrad does (all 31 parent slots). `TransparentAddress::key()`: the key an index holds the address under.
+- `PreIndexCompactBlock::into_compact(chain_metadata, pools)` makes the complete `CompactBlock`; `ChainMetadata: From<BlockTreeSizes>`.
+- Feature `zebra` adds the `zebra` module, the `zebra_chain` → domain conversions (`block_from_zebra`, `header_from_zebra`, `transaction_from_zebra`, `ConvertError`) that were the `zaino-convert-zebra` crate, with its consensus and difficulty agreement tests. `Network` (the network kind) and `ActivationHeights` (a regtest schedule) move here from `zaino-common`, serialisable under the new `serde` feature and, under `zebra`, convertible through `Network::from_zebra`, `ActivationHeights::to_zebra` and `to_regtest_network`. Both features are off by default; the crate's footprint is unchanged without them. `zaino-convert-zebra` and `zaino-common` are removed.
+- `PreIndexCompactTx::filtered(pools)` clears the pools a filter leaves out and `has_pool_data` says whether anything is left to serve.
+- `types::branch_at(schedule, height)`: the consensus branch a height was mined under, from the validator's reported upgrade schedule.
+- `Transaction::pool_balances` and `PoolBalances`: each shielded pool's value balance, `None` where the transaction does not use the pool.
+- `MerkleRoot::of(txids)` and `Block::merkle_root_matches`: the transaction merkle root, and a block's header checked against it.
+- `types::rpc::StandardFee`, the `getstandardfee` response in domain terms.
+- `Block`, `Transaction`, `TransparentData`, `SaplingData` and `OrchardData` derive `PartialEq` and `Eq`.
+- `rpc::{NetworkInfo, NetworkEntry, LocalAddress}`.
+- `TransparentAddress::from_standard_script(script, network)`.
+- `TreeRoots` derives `PartialEq` and `Eq`.
+- `TransparentAddressKey::from_standard_script`: the address of an exact 25-byte P2PKH or 23-byte P2SH script, `None` otherwise, without `classify_script`'s legacy 21-byte arm.
+- Feature `txout-commitment`: the UTXO-set commitment (`txout_commitment`: canonical entry, BLAKE2b-256 entry digest, `TxOutSetAccumulator`), moved here from `zaino-chain-store` so every store and the chain head share one definition. The functions take `(value, address)` instead of a `StoredTxOut`; the digest is unchanged.
+- `Block` carries its serialized size: `Block::try_new(header, transactions, size)` and `Block::size()`. `block_from_zebra` sets it from zebra's serialized size.
+- `Block` no longer carries `chain_metadata`; `Block::try_new(header, transactions)` and `block_from_zebra(&block)` lose the parameter. The field documented the cumulative tree sizes but both adapters filled it with `ChainMetadata::ZERO` ("a placeholder, not a measurement") because a block's bytes hold no tree sizes; those are indexed state, answered by the tree-roots ports and the chain-metadata index, which every consumer already used. `ChainMetadata` stays as the compact block's indexed output.
+- `PreIndexCompactTx` carries its `fee: Option<Zatoshis>`: zero for the coinbase, `None` from a parsed block, which lacks the outputs its inputs spend.
+- `rpc::BlockDeltas` gains `chainwork`. New `rpc::HeaderDisplay`: a header's `blockcommitments`, `finalsaplingroot` and nonce as zebrad writes them.
+- `rpc::PeerInfo` carries zebrad's entry (services, last received, ban score, user agent, version, connection state, ping time and wait) and is no longer `Eq` (#35). `rpc::TxOut` gains `version` (#36). `rpc::NodeInfo::errors_timestamp` is the validator's value whenever sent (#30).
+- Built against zcash_address 0.14 and zcash_protocol 0.11, the librustzcash release zebra 7.0.0 links.
+  _Migration:_ Upgrade the `zcash_*` crates to the same versions.
+- `PoolFilter` moves here from `zaino-chain-store` and gains `nullifiers_only()` / `includes_outputs()`. Compact transactions carry actions as `CompactAction { nullifier, output: Option<ActionOutput> }`, `None` where a nullifiers-only read left the output unread.
+- `Transaction` gains `sprout: SproutData { joinsplits, value_balance }`: the JoinSplits' count and net value (`vpub_new - vpub_old`, zebra's sign). `PoolBalances` gains `sprout`. Without it a Sprout unshielding's fee went negative (mainnet block 407).
+- `PreIndexCompactTx::sapling_outputs_unread`: the Sapling outputs a nullifiers-only read of an included pool left out.
+- `BlockVerbose` carries the validator's whole verbose `getblock` answer: header fields, size, roots, transactions (`BlockTransactions::Ids` or `Objects`), value pools and links. New `BlockVerbosity` and `rpc::TransactionVerbose` with its input, output, shielded and Orchard parts.
+- The UTXO set follows zcashd: `txout_commitment::is_unspendable(script)` excludes only `OP_RETURN` and scripts past `MAX_SCRIPT_SIZE` (10 000 bytes), so `txouts`, `transactions` and `total_amount` match zcashd's `gettxoutsetinfo` (on mainnet, 97 P2PK/multisig outputs holding 798 ZEC were left out). `commitment_address(script)` keys an output strictly.
+- The `zebra` feature's conversions are built against zebra-chain 16 (zebrad 7.1.0).
+  _Migration:_ Upgrade `zebra-chain` to 16.
+- The crate denies panicking code in production, as the other crates do. Its 11 remaining panic sites are fixed: unchecked arithmetic in the difficulty and 256-bit code, the zatoshi flow negation, a slice in the zebra conversion, and two `expect`s in chain-work decoding.
+- `BlockTxPosition`'s doc no longer suggests merging it with the chain head's position type.
+- Documentation and comments only: rustdoc builds without warnings.
+### zaino-address 0.2.0
+- Built against zcash_address 0.14, zcash_keys 0.17 and zcash_protocol 0.11, the librustzcash release zebra 7.0.0 links.
+  _Migration:_ Upgrade the `zcash_*` crates to the same versions.
+- A TEX address (ZIP 320) is valid: a transparent key hash to `validateaddress` and `z_validateaddress`, as zebrad classifies it (#41).
+- `z_validateaddress` echoes a unified address as the caller sent it instead of re-encoding it, which could change its ZIP 316 revision and prefix.
+- Denies panicking code in production.
+- Documentation and comments only.
+### zaino-source 0.4.0
+- `GetChainTipsError::Unsupported`: the validator does not answer `getchaintips`.
+- `first_chain_tip` waits for a fresh validator's first block for five minutes at most and fails at once on a validator that cannot be reached or authenticated to. `SourceLifecycle::failure()` reports a source whose own background work has stopped.
+- `OneShotGetStandardFee` and its resilient port `GetStandardFee`, mapping to `getstandardfee`; `GetStandardFeeError::Unsupported` for a validator without it.
+- `OneShotGetNetworkInfo` and `OneShotPing` (with their resilient twins), implemented by the zcash-rpc adapter, the zebra composite and the mock.
+- `OneShotGetPreIndexCompactBlock::get_pre_index_compact_block(height)` becomes `OneShotGetCompactBlock::get_compact_block(height, pools)` and answers the complete `CompactBlock`: the block's compact data and its cumulative tree sizes, as one answer about one block, with the pool filter applied by the source. Its one consumer had to pair every answer with a verbose-block read for the tree sizes.
+  _Migration:_ Call `get_compact_block(height, pools)` in place of `get_pre_index_compact_block(height)` plus `get_block_verbose(height, ..)`; pass `PoolFilter::all()` for an unfiltered block. An implementer builds the answer with `PreIndexCompactBlock::into_compact(chain_metadata, pools)`.
+- `SendRawTransactionError` gains `RejectedByPolicy` (−26) and `AlreadyInChain` (−27) beside `Malformed` (−22) and `Rejected` (−25), with `legacy_code()` and `message()`; the zcash RPC adapter maps each code to its variant.
+- `GetNetworkSolPs` takes a `SolutionRateWindow` (`Default`, `DifficultyAveraging`, `Blocks`) in place of `Option<u32>`: a non-positive `getnetworksolps` count is the difficulty averaging window, not the default (Q-34).
+- `MAX_ADDRESS_QUERY_RESULTS` (100,000, zebrad 7's cap), and `TooManyResults { limit }` on `GetAddressTxidsError`, `GetAddressUtxosError` and `GetAddressDeltasError`; `GetStandardFeeError` gains `Unsupported`.
+  _Migration:_ Exhaustive matches on these error enums must handle the new variants.
+- `get_address_utxos` takes a `UtxoPage` (zebrad's `startHeight` and `maxEntries`); `UtxoPage::select` applies it the same way in every implementor.
+- `FailureMode::InvalidSourceData`: the source's data decoded but broke its own contract (an in-process state answering off-shape). Non-retryable, like `Parse`, which it was reported as before.
+- The `testing` feature and `mock::MockChain` are removed: `zaino-source-mock` is the one fake validator. This crate's tests run on a scripted test-only source: every generated resilient port is tested through `ValidatorClient`, and `PolledChainTip`'s tests, which a feature gate had kept from ever running, run deterministically on paused time.
+- `get_transaction(txid, verbosity)` answers `TransactionAnswer` (`Raw` bytes or the validator's `Object`); `TransactionResponse` is removed.
+- `OneShotGetBlockVerbose::get_block_verbose` and `OneShotGetBlockVerboseByHash::get_block_verbose_by_hash` take a `BlockVerbosity` and return the validator's whole `getblock` answer.
+- `FailureMode::Busy`: the validator is up but would not take the request (HTTP 429 or 503), after the transport's own retries. `ValidatorClient` retries it. It no longer retries the error code `-1`, which is not a busy signal.
+  _Migration:_ An exhaustive match on `FailureMode` handles `Busy`.
+- dependency `zaino-primitives` 0.4.0→0.5.0 crossed the requirement `^0.4.0`
+- `GetSubtreeRootsError::PoolUnavailable` documents what validators do: the node does not support the pool (zcashd: Ironwood). An inactive pool is answered empty, never refused.
+- Denies panicking code in production.
+- Documentation and comments only: rustdoc builds without warnings.
+### zaino-rpc 0.5.0
+- Home of the network utilities every endpoint needs: `net` (address resolution: `resolve_socket_addr`, `try_resolve_address`, `AddressResolution`) and `ensure_default_crypto_provider` (the process-level rustls provider), both moved from `zaino-common`. No longer depends on `zaino-common`.
+- `auth_from_parts` sends no credentials when none are configured and refuses a user without a password or the reverse (`ProbeError::IncompleteCredentials`); the `"xxxxxx"` stand-in pair is gone.
+- `RpcClient` keeps at most `RpcClientConfig::max_in_flight` requests in flight (new field, default `DEFAULT_MAX_IN_FLIGHT` = 64); the rest wait their turn for no longer than the request timeout, then fail with the new `RpcError::Saturated`. zebrad and zakura serve 100 requests at once and answer the rest HTTP 429, which failed the read. A busy validator (HTTP 429 or 503) is asked again up to `max_retries` times, then the call fails with the new `RpcError::Busy`. `RpcError::WorkQueueExhausted`, which was never returned, is removed. The errors metric has `busy` and `saturated` outcomes.
+  _Migration:_ A `RpcClientConfig` literal names `max_in_flight` or ends with `..RpcClientConfig::default()`. An exhaustive match on `RpcError` handles `Busy` and `Saturated` and drops `WorkQueueExhausted`.
+- dependency `zaino-source` 0.3.0→0.4.0 crossed the requirement `^0.3.0`
+- An error code `-1` is no longer retried as "work queue full". zebrad and zakura answer `-1` for any failed request, invalid parameters among them, so each one cost five retries and 2.5 seconds before the same error came back. No error object is asked again.
+- An error object is read whatever HTTP status carried it (zebrad and zakura answer a request they cannot read with a 400 or 413 and the error in the body); it was reduced to `http status 400`. A 401 or 403 stays an auth failure.
+- A connection error no longer carries the validator's URL. Its text reaches Zaino's own clients.
+- Denies panicking code in production: address validation splits strings instead of indexing them, and counters saturate.
+- Documentation and comments only.
+### zaino-source-zcash-rpc 0.1.0
+- `Quirks::unchecked_address_network`: the adapter refuses another network's address as `InvalidAddress` itself, reading the node's network once from `getblockchaininfo`.
+- Answers `getstandardfee` by calling the validator and parsing zebrad's response; `-32601` is `GetStandardFeeError::Unsupported`.
+- Raw blocks from `getblock` are parsed by zaino's own parser rather than `zebra-chain`'s deserializer: structure is checked as upstream checks it, but no curve point is decompressed, and txids are computed directly (SHA-256d to v4, ZIP 244 / ZIP 229 from v5, including v6 with Ironwood). The domain block is unchanged; about 29x faster on zebra's shielded block vectors.
+- `ZcashRpcAdapter::with_block_verification(BlockVerification)`: `Light` also checks the header's merkle root and canonical field elements (~13% over the default), `Full` also requires zebra's parse to give the same block. Default `Off`, unchanged behaviour.
+- The raw block parser is public: `parse_block`, `RawBlockError`, `merkle_root` and `GENESIS_COINBASE_SCRIPT_SIG`.
+- The adapter reads `getblock` at verbosity 1 to 3 in full; `parse_transaction_object` reads one transaction object as the adapter does.
+- `parse_block_header_object` reads a verbose `getblockheader` object exactly as the adapter does, beside `parse_transaction_object`.
+- `parse_block(bytes, verification)`: the parsed block carries no chain metadata (see `zaino-primitives`).
+- Renamed from `zaino-source-zebra-rpc`, and `ZebraRpcAdapter` to `ZcashRpcAdapter`: the adapter speaks the zcash JSON-RPC interface and names no validator. What the spec leaves to the node is read through a `Quirks` table (`ZcashRpcAdapter::with_quirks`); `new` reads every reply as the spec says, so a node's result cap is a failure unless its table reads it.
+- `merkle_root` is removed: use `zaino_primitives::types::MerkleRoot::of`.
+- `getinfo` carries `errorstimestamp` with a healthy reply (#30); `getpeerinfo` and `gettxout` read zebrad's full shapes (#35, #36); `getnetworksolps` sends −1 for the difficulty averaging window (Q-34). New `parse_script_pub_key_object`.
+- Built against zebra-chain 15 and the zebra 7.0.0 librustzcash release.
+  _Migration:_ Upgrade `zebra-chain` to 15 and the `zcash_*` crates to the same versions.
+- The raw block decoder moved to `zaino-encoding`. `parse_block` and `BlockVerification` are unchanged; `RawBlockError` is now `Decode` (the decoder's `DecodeError`), `Upstream` and `UpstreamMismatch` (C4).
+- Built against zebra-chain 16 (zebrad 7.1.0).
+  _Migration:_ Upgrade `zebra-chain` to 16.
+- A parsed block's size is the length of the bytes it was parsed from.
+- The JSON-RPC adapter answers the compact block with `getblock` verbosity 0 and 1 issued together, and refuses replies that name different blocks. The two were issued by the consumer before and never compared.
+- `getchaintips` answered with −32601 is `GetChainTipsError::Unsupported`.
+- Header fields are read by zebrad's rules into the header's own bytes (F2, #8, #16): the nonce and `finalsaplingroot` reversed, an all-zero root (below Sapling) absent, `blockcommitments` raw below Sapling and reversed from it, in `getblockheader`, `getblock` and `getblockdeltas`. `chainwork` is read where sent; absent or zebrad's `0` is `None` (CW-6). A `z_gettreestate` pool with no `finalState` is absent, not an empty tree (F4).
+- Fields the validator always sends are required instead of defaulted when absent: `branchlen` (`getchaintips`), `solution` (`getblockheader`), `chain` and `testnet` (`getmininginfo`), `coinbase` (`gettxout`), `pruned`, `size_on_disk`, `commitments`, each pool's `monitored` and each upgrade's `name` (`getblockchaininfo`).
+- zebrad 7's address-query result cap (`-8 more than {cap} … match`) is classified as `TooManyResults` on txids and utxos, rather than as an unreachable validator.
+- The raw-block parser reads each JoinSplit's `vpub_old` and `vpub_new` into the transaction's Sprout value balance instead of skipping them.
+- `z_getsubtreesbyindex`'s `-8` (zcashd refusing a pool it lacks) is `PoolUnavailable`, not a fault.
+- The commitment-tree root ports read Sapling and Orchard roots and sizes from the verbose `getblock` reply instead of hashing every pool's frontier from `z_gettreestate`; only Ironwood, which the block reply lacks, is still hashed, and that hash now runs on the blocking pool so fetches in flight hash in parallel. A root cost about 3 ms per pool per height on the async thread, which left the chain head's window build and the store's sync CPU-bound at startup. `tokio` (`rt`) becomes a regular dependency.
+- Denies panicking code in production.
+- Documentation and comments only; the examples name the right package.
+### zaino-source-zebra 0.3.0
+- Routes `getstandardfee` to the JSON-RPC transport in both deployment modes, as `getblocksubsidy` is.
+- `ZebraValidator::connect` builds the source from plain settings (an RPC client config, the network kind, `ReadStateSettings`), so a caller names no zebra type. `adopt_network` and `AdoptError` (moved from zaino-state).
+- Absorbs `zaino-source-zebra-readstate`: `ZebraReadStateAdapter` and the `tracing` and `test_dependencies` features are this crate's. `rpc_adapter` builds the zcash RPC adapter with zebrad's quirk table (its `-8 more than {cap} … match` result cap), the one place that table lives. `ZebraValidator` takes a `ZcashRpcAdapter`.
+- Built against zebra-chain 15 and zebra-state 16 (zebrad 7.0.0): opens the v29 state format, so the primary zebrad must be 7.0.0 and already migrated.
+  _Migration:_ Upgrade `zebra-chain` to 15 and `zebra-state` to 16. Run zebrad 7.0.0 once before pointing the adapter at its state directory.
+- The temp directory zebra's read-only state leaves behind (`zebra-secondary_state-…`) is removed when the read-state adapter drops. `ZebraReadStateAdapter::from_service` takes the `SecondaryStateDirs` an `Opening` around the launch returns; `open` tracks its own.
+- Built against zebra-chain 16, zebra-state 17 and zebra-rpc 20 (zebrad 7.1.0): still the v29 state format, so the primary zebrad must be 7.1.0.
+  _Migration:_ Upgrade `zebra-chain` to 16 and `zebra-state` to 17. Run zebrad 7.1.0 as the primary.
+- `Opening` and `SecondaryStateDirs` are removed and `ZebraReadStateAdapter::from_service` no longer takes the secondary directories: zebra-state 17 removes its own `zebra-secondary_state-…` temp directory when the database drops.
+  _Migration:_ Drop the `Opening` around the launch and the fourth argument to `from_service`.
+- zebra's state syncer is watched. If it ends before the state is synced, `ZebraValidator::connect` starts it again for five minutes (waits of 5 seconds doubling to 60), then fails with the new `ConnectError::SyncerKeepsEnding`: how often it ended, why (its panic message) and what to check. An ended syncer is reported through `SourceLifecycle::failure()` with why it ended. The syncer is stopped when the adapter drops and when a `connect` fails. `ZebraReadStateAdapter::from_service` takes the syncer's `JoinHandle<()>`, not an `Arc` of it. `ConnectError` also gains `SyncerEnded`.
+  _Migration:_ Pass `Some(handle)` to `from_service` in place of `Some(Arc::new(handle))`. An exhaustive match on `ConnectError` handles `SyncerEnded` and `SyncerKeepsEnding`.
+- dependency `zaino-primitives` 0.4.0→0.5.0 crossed the requirement `^0.4.0`
+- dependency `zaino-rpc` 0.4.0→0.5.0 crossed the requirement `^0.4.0`
+- dependency `zaino-source` 0.3.0→0.4.0 crossed the requirement `^0.3.0`
+- dependency `zaino-source-zcash-rpc` is first released, at 0.1.0
+- An address for another network is `InvalidAddress` on every address port, through read-state and through the RPC adapter, as zcashd answers it. zebrad answered such queries empty.
+- `get_block` / `get_block_by_hash` no longer answer a zeroed `chain_metadata`; the block type has none.
+- The zebra source answers `get_blockchain_info` over JSON-RPC. Read from the read-only state, the lockbox pool and the chain supply stopped at the finalised tip's values: zebra's syncer commits non-finalised blocks without their deferred (lockbox) amounts.
+- With the `tracing` feature, `ZebraValidator::connect` logs each step it takes, how long opening zebra's state took, and both heights while the state is behind the validator's tip (every 10 seconds, not every second).
+- The read-state adapter answers the compact block whole from zebra's state: the block and its three tree counts, read by that block's own hash. A block range passed to zebrad made one JSON-RPC `getblock` call per block for the tree sizes; it now makes none.
+- `get_chain_tips` answers `Unsupported` without a round trip: zebrad has no `getchaintips`.
+- The read-state `getblockdeltas` states no chainwork: zebra tracks none.
+- The read-state `getblockchaininfo` reports `verificationprogress` 1.0 on regtest and asks the tip difficulty as zebrad's own does (#54).
+- `ZebraValidator::connect` no longer waits without end: it fails when zebra serves no tip within five minutes, when the state syncer stops, or when the state sits behind zebra's tip for five minutes without advancing. A syncer that stops later is reported through `SourceLifecycle::failure()`. Every read of zebra's state has a 120-second timeout (`ReadStateError::TimedOut`).
+- Address txids, utxos and deltas enforce zebrad 7's 100,000-row cap (`TooManyResults`) instead of answering without bound, and TEX addresses are refused rather than answered empty.
+- The read-state adapter's `getaddressdeltas` reports spends as well as receives: each input's funding output is resolved and, where it paid a requested address, debited under the input's index, as zcashd documents. Zebra has no `getaddressdeltas`, so this is the only answer a zebrad-backed deployment has, and it previously omitted every debit.
+- The read-state adapter keeps the source contract the RPC adapter keeps: `get_commitment_tree_roots` answers a side-chain block's roots (any-chain reads) and refuses an unknown hash as `BlockNotFound` rather than empty roots; an invalid or TEX address is the port's `InvalidAddress` rather than a fault.
+- The read-state adapter answers no tree root for a pool whose upgrade is not active at the block (D-68: absent before activation, never an empty tree), the gate its treestate already applied. The store's chain-metadata index recorded the seeded empty trees as size 0, so `pool_frontier` answered `Empty` below Sapling, NU5 and NU6.3 where the validator answers absent.
+- Read-state treestates keep the source contract: by hash, a side-chain block's treestate is answered (any-chain reads; best-chain blocks still read only their header) and an unknown hash is `BlockNotFound`; by height, a height past the tip is `HeightNotFound`. Both were faults before.
+- The read-state adapter answers no treestate for a pool whose upgrade is not active at the block, the gate zebra's `z_gettreestate` applies. Zebra's state seeds every tree at genesis, so the state backend served an encoded empty tree below activation where the fetch backend served nothing, and `GetTreeState` differed by transport.
+- The read-state `getblockdeltas` difficulty is zcashd's `GetDifficulty` (as zebrad reports a header's), not the 128-bit ratio, which differed in the eighth digit.
+- The read-state adapter's `InvalidData` and `OffContract` faults map to `FailureMode::InvalidSourceData` instead of `Parse`.
+- The read-state adapter implements the verbose block header, and the zebra source reads it from the state first, falling back to JSON-RPC for a block the state has not replayed or that is off the best chain. It was sent to JSON-RPC only. The answer is assembled from the state requests and rules of zebrad's own `getblockheader` handler, as zebrad's response object, and read back as the JSON-RPC adapter reads zebrad's reply. The verbose block stays on JSON-RPC: the read-only state lacks the lockbox pool's amounts for non-finalised blocks.
+- `GetBlock` and `GetRawBlock` by height fall back to JSON-RPC on a read-state miss. zebra-state 17's read-only state answers "no block" until it has replayed a new block's whole body, where zebra-state 16 returned the block with its transaction list truncated.
+- The read-state `getblockdeltas` takes its `mediantime` from `zaino_consensus::median_time_past` instead of its own copy.
+- Denies panicking code in production: the median block time of no blocks is an error, and the next block hash at the maximum height is none. Arithmetic is checked or saturating.
+- Documentation only.
+### zaino-consensus 0.2.2
+- `branch_id`: the consensus branch ids from Overwinter to NU7, checked against zebra's.
+- `median_time_past` and `MEDIAN_TIME_SPAN`: protocol §7.7.3's `MedianTime` over the last eleven block times, the one definition of a block's `mediantime`.
+- `BLOCK_MAX_TIME_SINCE_MEDIAN` and `TESTNET_MAX_TIME_START_HEIGHT`, checked against zebra.
+- `difficulty(bits, pow_limit_bits)` and the Mainnet, Testnet and Regtest proof-of-work limits, checked against zebra.
+- Denies panicking code in production.
+### zaino-mempool 0.3.0
+- `MempoolSnapshot::memory_bytes()` and `MempoolEntry::memory_bytes()`: the memory the set occupies (each entry's allocation and serialized bytes, and the tables indexing them), derived whenever the set is built or re-tagged (C3).
+- `MempoolEntry` carries its compact form (`compact: PreIndexCompactTx`), built once at ingest; `MempoolSnapshot::spender(&outpoint)` names the transaction in the set spending a transparent output and which input does; `memory_bytes` counts both. New `MempoolCompleteness::IncompleteUndecodable` (short, not wrong) (C4).
+- dependency `zaino-primitives` 0.4.0→0.5.0 crossed the requirement `^0.4.0`
+- dependency `zaino-source` 0.3.0→0.4.0 crossed the requirement `^0.3.0`
+- Denies panicking code in production.
+- Documentation only: a broken link fixed, a stale design note removed.
+### zaino-mempool-service 0.3.0
+- Each mempool transaction is decoded once at ingest with `zaino-encoding`. One whose bytes do not decode to its txid is not admitted: logged, listed in `unadmitted`, fetched once rather than every poll (C4).
+- `MempoolService`, `MempoolSubscriber`, `CoherenceService` and `CoherentSubscriber` report `ComponentStatus`; `zaino-status` dropped.
+- dependency `zaino-component` 0.1.0→0.2.0 crossed the requirement `^0.1.0`
+- dependency `zaino-encoding` 0.1.2→0.2.0 crossed the requirement `^0.1.2`
+- dependency `zaino-mempool` 0.2.3→0.3.0 crossed the requirement `^0.2.3`
+- dependency `zaino-primitives` 0.4.0→0.5.0 crossed the requirement `^0.4.0`
+- dependency `zaino-source` 0.3.0→0.4.0 crossed the requirement `^0.3.0`
+- `getmempoolinfo`'s `usage` is the memory zaino's mempool set occupies, not the ZIP-401 cost total (C3).
+- A block or epoch wake whose sender is gone no longer spins its loop (a closed watch fires at once forever): the loop falls back to its interval. Poisoned locks keep their value instead of panicking. The crate denies panicking code in production.
+- The mempool and coherence tasks are supervised: a panic or an unexpected stop is `Critical` with the cause. A validator mempool that cannot be read for five minutes stops the mempool as `Critical` and `retryable` instead of leaving it degraded forever.
+- A failing source makes the mempool `Recoverable` with its cause (was `Healthy`); no transition after `close` overwrites `Closing`.
+- A test import used only under `tip_aware_mempool` is gated on it.
+### zaino-component 0.2.0
+- `CpuBudget` splits the process's cores between components by `Share` (chain store 8/16, chain head 4/16, mempool 2/16, chain view 2/16, each with a floor and a cap), so no two components both size themselves from the core count.
+- `StatusCell` (a shared status a runtime sets and handles read and watch) and `ComponentStatus::{is_live, is_ready}`.
+- A component status now carries the cause of its condition: the failing error's full source chain when unhealthy, cleared on any clean transition. Adds `RunLoop` for a supervised run body, `Progress` for bring-up progress, and `ReachabilityProbe` for asking whether a dependency is reachable.
+- The crate is published: published crates depend on it. The manifest carries the workspace's publish metadata.
+- `supervised(cancel, run, failed)` runs a long-lived task and hands a panic, or a return before cancellation, to `failed` with its cause. `ComponentStatus::fail` and `StatusCell::{fail_unless_closing, exhausted_unless_closing}` fail a component (`Offline`, `Critical`, with a reason; the first cause stays), and the new `ComponentStatus::retryable` says whether the cause was something outside Zaino not answering.
+- `StatusCell::degraded_unless_closing`: `Recoverable` with a reason, unless closing.
+- `Task`, `TaskName` and `TaskError` move to zaino-async: a component runs on a task rather than defining one. `CancellationToken` is re-exported from this crate so an implementor needs to name only one.
+  _Migration:_ Import `Task`, `TaskName` and `TaskError` from `zaino_async` instead of `zaino_component`. `ComponentStatus` is now `Clone` and no longer `Copy`, so read it out of a watch with `.clone()`.
+- dependency `zaino-async` is first released, at 0.1.0
+- `error_chain` does not repeat a cause whose text an outer error already carries in its own message.
+- The manifest declares the workspace licence.
+- Denies panicking code in production.
+### zaino-source-macros 0.1.3
+- Denies panicking code in production.
+- A usage guide (`usage.md`); doc links that rustdoc could not resolve are plain names.
+### zaino-chain-head 0.4.0
+- The ports the head's extensions drive below the root (D-50), one question each: `PrevoutSource`, `RemainingOutputs`, `TxOutSetSeed`, `TreeStateSeed`, `HistoryTreeSeed`. New capability traits `ChainHeadTreeStateService` and `ChainHeadHistoryTreeService`; `ChainHeadTxOutSetService::txout_set` (the set at the tip where the head folds it).
+- `HeadCapabilities` and `ChainHeadSnapshot::capabilities` (D-56): what a snapshot's extensions build. `ChainHeadError::NotBuilt` for a capability the snapshot does not build. The transparent effect types are constructible by a runtime (no longer `#[non_exhaustive]`).
+- `ChainHeadConfig::fetch_concurrency` (and `set_fetch_concurrency`): how many heights the window build fetches ahead of the link. Defaults to the chain head's `CpuBudget` share.
+- `extension::StoreTip`: the store's tip, the block the extensions start from.
+- `ChainHeadError::Failed { capability, reason }`: an extension that failed and is not yet rebuilt; `NotBuilt` now means not enabled.
+- `HeadCapability::CompactBlocks` and `ChainHeadCompactBlockService::compact_transactions(hash, pools)`: a window block's compact transactions, fees included, branches answered from their own fold.
+- The `transparent_address_history_experimental` feature is gone: `ChainHeadTransparentHistoryService` and the `transparent` types are always declared, like every other head port; the `address_history` extension in the service implements them behind its own feature.
+- `ChainHeadFreezeEvents` is removed: the chain head hands off no blocks. A consumer following the seam watches `subscribe_updates` and reads the window's floor from the snapshot.
+- `ChainHeadBlockSource` requires `OneShotGetChainTips`.
+- Every capability method (`ChainHeadTransactionService`, `ChainHeadTxOutSetService`, `ChainHeadTreeStateService`, `ChainHeadHistoryTreeService`, `ChainHeadTransparentHistoryService`) returns a `Result` whose default body is `ChainHeadError::NotBuilt` (D-56), so a runtime implements only what it builds and a consumer tells "not built" from "nothing in the window". `txout_delta`, `ChainHeadTxOutDelta`, `CreatedTxOut`, the `txout` module and `ChainHeadError::BelowWindow` are removed (D-51). `LocatedTransparentSpend` gains `input_index`.
+- `ChainHeadAddressEffects::local_spends` is renamed `spends` (every spend inside the window, as the store's half names it). `ChainHeadError::ReadFailed` for a built capability whose read failed.
+- `TransparentHistoryQuery` gains `limit`; past it `address_effects` refuses with the new `ChainHeadError::TooManyRows`.
+- `SpenderLocation` carries the spending `input_index`.
+- dependency `zaino-component` 0.1.0→0.2.0 crossed the requirement `^0.1.0`
+- dependency `zaino-primitives` 0.4.0→0.5.0 crossed the requirement `^0.4.0`
+- dependency `zaino-source` 0.3.0→0.4.0 crossed the requirement `^0.3.0`
+- Denies panicking code in production.
+- Documentation only: rustdoc builds without warnings.
+### zaino-chain-head-service 0.4.0
+- The extensions (D-50): `transactions`, `txout_set`, `address_history`, `tree_state` and `history_tree`, each a cargo feature enabled through `ChainHeadService::builder(..).extensions(schedule, root)`. Each folds one `zaino-indexes` index over the window above the store watermark; every retained block carries the index after it, a reorg needs no refold, the views rebase onto the watermark every 32 blocks, and a failing extension darkens its slot alone (`extension_failures`, `zaino.chain_head.extension_failures_total`). A head with no extension pulls in neither the indexes nor the persistence port.
+- The window build prefetches `fetch_concurrency` heights at a time instead of one height per round trip; a 1,001-block window at startup takes about a second instead of fifteen. Linking stays sequential and a reorg mid-build drops the reads in flight.
+- The `compact_blocks` extension (cargo feature, `with_compact_blocks`) folds I-05 over the window with every prevout resolved, so window fees equal the store's.
+- The `transparent_address_history_experimental` forwarding feature is gone.
+- `PersistentSnapshot` replaces `MapBackedSnapshot` (D-49): the canonical chain as an `imbl` trunk, the retained side chains as a table of at most nine branches (a tenth tip evicts the lowest by tip work, then height, then hash), every retained block once in an `imbl` directory. Publishes share what did not change instead of cloning every block per tick; a reorg splits and pushes; chain tips and fork points are reads. The port and every consumer are unchanged beyond the type's name.
+- `ChainHeadBuilder::extensions(schedule, store_tip)` takes the store's tip as a `StoreTip` port instead of a watch. A tick with no new block advances the extensions when the store's tip moved since they last ran, so a store catching up builds them within one poll.
+- Status held in a `StatusCell`; `zaino-status` dropped.
+- The heaviest retained chain is the best chain (HEAD-1): a strictly heavier retained branch is followed, even a shorter one; on equal work the validator's tip stays. A validator tip lighter than a retained branch makes the status `Ready | Recoverable`, naming both tips, and counts `zaino.chain_head.tip_disagreements_total`. Once after its first advance the head seeds the validator's fully validated side-chain tips inside the window from `GetChainTips` (HEAD-2).
+- Each capability is implemented only under its extension's feature; without it the trait default answers `NotBuilt`. Transaction locations and spenders keep the window scan when the `transactions` extension is not built.
+- dependency `zaino-chain-head` 0.3.0→0.4.0 crossed the requirement `^0.3.0`
+- dependency `zaino-component` 0.1.0→0.2.0 crossed the requirement `^0.1.0`
+- dependency `zaino-indexes` is first released, at 0.1.0
+- dependency `zaino-persistence` is first released, at 0.1.0
+- dependency `zaino-primitives` 0.4.0→0.5.0 crossed the requirement `^0.4.0`
+- dependency `zaino-source` 0.3.0→0.4.0 crossed the requirement `^0.3.0`
+- The extensions start from a store tip that is the floor's parent (the store built to the floor, then the floor moved), and keep their views while the floor descends from their starting block. Before, every seeded extension failed on each new block under `ChainViewSync`, which builds the store exactly to the floor.
+- `capabilities()` always includes transactions: they are answered by a window scan where the extension is not built.
+- A block spending an output created in a block the window trimmed since the `transactions` view was last rebased no longer fails `compact_blocks`, `address_history` and `txout_set` with `which holds no such output` until the next rebase (up to 32 blocks). The view still lists such an output; it is now read from the store, as of the store's tip, not sought in the window. `txout_set` also fetches the unspent count of a transaction the view lists at or below its own root.
+- An extension that is built is no longer darkened when the store falls behind the window's floor: only one with nothing built waits for the store.
+- An extension whose layouts cannot be declared fails to seed (`Failure`) instead of panicking.
+- A writer task that panics or stops is `Critical` with the cause instead of leaving the status at its last value. Giving up on the validator records the error as the reason, `retryable` only when the validator was unreachable.
+- The first tick publishes the block window, `Ready`, before the extensions' first fold, then publishes again with them: readiness never waits on an extension.
+- The window's `address_effects` stops at the query's row limit, reported as `TooManyRows` rather than a read failure.
+- Every extension answer that read its own rows turned a failed read or an inconsistency into a plausible answer: a transaction 'not in the window', an outpoint 'not spent', no subtree roots, no history root or entry, address events skipped, a missing view answered as nothing. Each now fails as `ChainHeadError::ReadFailed`, and in-window prevout resolution during a fold fails the extension for the tick instead of asking below the root. The oracle test covers branch views (D-52).
+- A store that has not built to the window's floor is a wait, not a failure: the extensions seeded from it ask no port, carry `waiting for the store to reach height N` as their reason, and are logged once when the wait starts and once when the store arrives. Before, each was tried every tick, logged at error level and counted in `zaino.chain_head.extension_failures_total` for the whole of an initial build.
+- The freeze broadcast and its per-publication collection are removed.
+- The internal `_extensions` feature is removed: `transactions`, `tree_state` and `history_tree` each pull in `zaino-indexes` and `zaino-persistence` themselves, so no feature combination builds the shared extension code with nothing to run. Each port wrapper and graph accessor is compiled only with the extensions that use it. A built extension that fails to read answers `ReadFailed`, not `NotBuilt`.
+- Denies panicking code in production: poisoned task locks keep their handle, and backoff and counters saturate.
+- Documentation only: rustdoc builds without warnings.
+- The crate's own tests turn on `compact_blocks` with the other extensions, so they compile under every feature combination.
+### zaino-chain-store 0.3.0
+- `HistoryTreeIndex::history_peaks(height)`: the epoch's MMR peaks, which a fold continuing the history tree above the store appends onto.
+- `ChainStoreReader::network()`: the network the store indexes.
+- `SpentOutputIndex::outputs_by_outpoint(outpoints)`: the outputs as the chain holds them (value and script), for folds above the store resolving inputs that spend below it. `TxOutSetIndex::remaining_outputs(txids)`: each transaction's counted outputs still unspent at the watermark (D-69), so a fold extending the set knows when a transaction leaves it.
+- `StoredHeader` gains `size`, the block's serialized size.
+- New ports `TreeStateIndex` (pool frontiers, subtree roots) and `HistoryTreeIndex` (ZIP 221 roots, epochs, MMR entries), with capabilities `TreeState` and `HistoryTree`. `StoreCapabilities` widens to `u16`. `ChainStoreError::Unsupported` names an operation a store never performs. `TransparentHistoryIndex` is no longer behind `transparent_address_history_experimental`, which is removed.
+- `ChainStoreSource` also requires `OneShotGetTreestate` and `OneShotGetSubtreeRoots`: the note frontiers and completed subtrees an index fold takes beside each block.
+- The store serves no whole blocks and takes none (D-72, D-81): `StoredBlock`, `StoredTx`, `StoredBlockRead`, `StoredBlocks`, `FrozenBlock`, `ChainStoreFreezeSink` and `ChainStoreError::FreezeGap` are removed. `ChainStoreReader` gains `headers_chunk` (each header with its absolute chainwork, `StoredHeader`) and `chainwork(height)`. New port `TreeRootsIndex::tree_roots_chunk` with capability `TreeRoots`, over the chain-metadata index alone. An indexed block is composed from the three. `build_to` is the only write path.
+- `TransparentHistoryQuery` gains `limit`, the most rows `address_effects` reads; past it the read is refused with the new `ChainStoreError::TooManyRows`.
+- `SpenderRef` carries the spending `input_index` (I-09 stores it, D-62).
+- `ChainStoreSource` no longer requires `OneShotGetTransaction`.
+- `StoredTxOut` retired (D-51), with `SpentOutputIndex::previous_outputs`, `unspent_output` and `transparent_outputs`; `outputs_by_outpoint` answers outputs as the chain holds them. `LocatedOutput` carries the queried `address` and the full `TransparentOutput`; `LocatedSpend` carries the `address`, the `value` it removed and the spending `input_index`.
+- `ChainStoreSource` requires `OneShotGetCommitmentTreeRootsByHeight` in place of `OneShotGetCommitmentTreeRoots`.
+  _Migration:_ A `ChainStoreSource` implements `OneShotGetCommitmentTreeRootsByHeight`; every source adapter and the mock already do.
+- `txout_set` re-exports the commitment from `zaino_primitives::txout_commitment`. `is_unspendable`, `canonical_entry`, `entry_digest` and `TxOutSetAccumulator::apply_{added,removed}_output` take an output's value and address rather than a `StoredTxOut`.
+- Re-exports the new rule; `is_legacy_unspendable(address)` keeps the P2PKH/P2SH-only rule for the address-key-only zainodb path until Stage 6.
+- Removed with zainodb: `ChainStoreConfig`, `ChainStoreReader::schema` with `SchemaVersion`, `MigrationState` and `StoreSchema`, and `is_legacy_unspendable`.
+- dependency `zaino-component` 0.1.0→0.2.0 crossed the requirement `^0.1.0`
+- dependency `zaino-primitives` 0.4.0→0.5.0 crossed the requirement `^0.4.0`
+- dependency `zaino-source` 0.3.0→0.4.0 crossed the requirement `^0.3.0`
+- Denies panicking code in production.
+- `PoolFilter` is re-exported from `zaino-primitives`.
+- Documentation only: rustdoc builds without warnings.
+### zaino-chain 0.3.0
+- Feature `frames`: `CompactFrameRead::{compact_frame, stream_compact_frames}` serve compact blocks as encoded wire frames, chunked by their exact bytes, from a byte-bounded LRU keyed by (height, filter) and shared by every snapshot (`ChainViewConfig::frame_cache_bytes`, default 64 MiB). Only final frames are kept: the store's, and the head's folded ones for their epoch.
+- `StoreIndexes` answers `StoreTip` from the store's watermark.
+- `StoreIndexes<Store>` (D-50): the chain head's five seed ports answered from a store's reader, each implemented where the reader has the index port it needs. No validator fill: every store index an extension seeds from is built from I-03 and I-04.
+- The ChainView rework (D-51, D-56). The head snapshot is taken before the store reader. Treestates and subtree roots, and the four address reads, are answered from the store (at or below its tip) and the chain head (above it) where both build them with nothing between, equal to the validator's answers and refusals; else the validator answers. New `HistoryTreeRead` (store + head, no validator) with `ChainCapability::HistoryTree` and `serving_history_tree`. The serviceability manifest reads the head's `HeadCapabilities`, so the UTXO set is advertised only once the head has built it (it was advertised from the store's indexes while the read needed the head).
+- Compact blocks from the window and the validator honour the nullifiers-only filter, so every provider answers it alike.
+- `PrevoutRead::previous_outputs`: the output each outpoint names, from the window's blocks else the store's I-03 + I-04; local only, refused across a hole. Reported by the new `ChainCapability::Prevouts` and offered by `ChainViewComposerBuilder::serving_prevouts`.
+- `ChainBlock` gains `size`, the block's serialized size, from every provider: I-01 for the store, the parsed block for the head and the validator.
+- The `transparent_address_history_experimental` feature is gone; `serving_address_history` is always available.
+- `transparent_address_history_experimental` forwards only to `zaino-chain-head`: the store's address history is always built.
+- The `testing` feature and its fakes (`FakeStore`, `FakeHead`, `FakeSource`, `MinimalStore`) are removed (D-90). The suite runs the real composer over `zaino-source-mock`, `zaino-chain-store-service` on in-memory storage and `zaino-chain-head-service`, mostly at the fast seam depth on a 300-block chain, with `tests/real_seam.rs` at the chain head's default depth on a 1 200-block chain. New coverage: `raw_transaction`, `transaction_locations` (store, head, competing branch), `chain_tips`, spend status across the seam, successful address and subtree-root passthroughs, `block_header`, and the same indexed block from every provider.
+- A compact block read from the validator is one port call, with the caller's pool filter passed to the source as it is to the store and the chain head. `ChainViewSource` requires `OneShotGetCompactBlock` and no longer requires `OneShotGetBlockVerbose`.
+  _Migration:_ A `ChainViewSource` implements `OneShotGetCompactBlock` in place of `OneShotGetPreIndexCompactBlock`.
+- `ChainBlock.transactions` is `Vec<PreIndexCompactTx>`. For a store-covered height the composer joins the store's headers, compact transactions and tree roots (checking they agree), so `ChainView` requires `Store::Reader: TreeRootsIndex + CompactBlockRead + TransactionIndex`; `block_header` reads only the headers index; the anchor chainwork is read with `chainwork`. The `Blocks` capability needs the store's `CompactBlocks` and `TreeRoots`. `spawn_sync` keeps the store built to the chain head's floor with `build_to` on every head update; it exists where `Store: ChainStoreIngest`. The fakes follow (`FakeHead::freeze` removed).
+- `ChainViewError::NotServiceable` is split: `NotServed(ChainCapability)`, `NotBuilt`, `Building { what, store_tip }` (retryable) and `ValidatorDisabled`. Address reads refuse a range as `ChainViewError::InvalidRange { start, end }` on the local and the validator path alike; block ranges still run descending when inverted. A failed head extension is `Fatal`; the txout set is `Building` while the store has not reached the window.
+- `TxOutSetRead::txout_set` is a lookup of the chain head's `txout_set` extension (D-51); the store-plus-delta merge is removed. A capability the head does not build is `NotServiceable`.
+- `AddressRead::address_utxos` takes a `UtxoPage`; the start height filter runs before the cap.
+- `SpendStatus::SpentBy` carries the spending txid, input index and height, what `getspentinfo` answers. A transaction the store places at a height it holds no hash for is `Fatal`, not 'not found'.
+- `raw_transaction(txid, verbosity)` answers `TransactionAnswer` only for a transaction the view places; `RawTransaction` is removed.
+- `BlockRead::stream_headers(start, end)`: the headers of a range, the store's from its headers index alone (a new required method of the port).
+- dependency `zaino-chain-head` 0.3.0→0.4.0 crossed the requirement `^0.3.0`
+- dependency `zaino-chain-store` 0.2.0→0.3.0 crossed the requirement `^0.2.0`
+- dependency `zaino-component` 0.1.0→0.2.0 crossed the requirement `^0.1.0`
+- dependency `zaino-primitives` 0.4.0→0.5.0 crossed the requirement `^0.4.0`
+- dependency `zaino-proto` 0.6.2→0.7.0 crossed the requirement `^0.6.2`
+- dependency `zaino-source` 0.3.0→0.4.0 crossed the requirement `^0.3.0`
+- `address_txids` reads its range as zebrad does on the local path too (#42): bounds clamp to the tip and an end of 0 is the tip, where it refused a bound past the tip.
+- A range read from the validator that fails on its connection is asked again, at most twice more, 250 ms apart: one dropped connection no longer fails a client's whole block range. A timeout, a busy validator and anything the validator answered are not asked again.
+- Window blocks and compact blocks carry I-05 fees when the head's `compact_blocks` extension is built. A best-chain hash in the head's window resolves through its height, so a store-covered block keeps its fees.
+- A chain-head `ReadFailed` is `ChainViewError::Fatal`.
+- `transaction_locations` asks the validator for a transaction mined in a hole between the store and the chain head (no store, or one still building); it answered "nowhere", which gRPC `GetTransaction` served as height 0.
+- `spawn_sync` retries a failed store build on its own timer (1 second doubling to 30) instead of only when the chain head next moves, at most 20 times in a row without the store advancing; then, and at once for a failure that is not the validator's, the loop is `Critical` with the cause. The loop's task is supervised. A chain head that answers fewer blocks than coverage routed to it is an error, not a short answer.
+- K-01: the local address reads bound their scan. The store and the window share one budget of `ChainViewConfig::max_address_scan_rows` rows (default 400,000, `with_max_address_scan_rows`); past it the query is `Rejected` before more is held, where it was materialised whole and counted after.
+- Compact blocks projected from the validator or the window's parsed blocks report unread Sapling outputs under a nullifiers-only filter, as the store's do.
+- `ChainViewConfig::passthrough_permits` defaults to 24 (was 512). 512 block fetches are up to 1,024 requests, ten times what zebrad serves at once; 24 are at most 48, under the 64 the validator's JSON-RPC client keeps in flight, so range fills alone cannot fill it. Single reads take no permit and wait their turn in the client.
+- Clone the component status out of its watch, which no longer yields a `Copy` value.
+- Dev-dependencies on workspace crates are inherited from the workspace.
+- Denies panicking code in production (the feature `testing` module excepted).
+- A manifest comment only.
+### zaino-chain-store-service 0.1.0
+- `headers_chunk` answers each block's size from I-01.
+- `history_peaks` served from C6 through `history_tree::Reader::epoch_with_peaks`, the read `history_root` was already making.
+- The store serves reads (D-97). `ChainStore` is cheap to clone and implements `ChainStoreService`, `ChainStoreIngest` and `StatusSource`. `reader()` returns a `StoreReader`: a snapshot of every enabled index and the watermark, taken without waiting on a build. It implements every read port the store's indexes back: compact blocks, transactions, spent outputs, the txout set, address history, tree state and the history tree. Every answer is bounded by its watermark. `rewind_to` is refused (`Unsupported`), since the store is append-only. `shutdown` flushes and refuses later builds. `LinkedChainStore` is cloneable and serves the same reader and status.
+- New crate: the chain store runtime over any `Storage`. `ChainStore::boot` locks the store, resolves the configured index set (named sets, enable, disable, closed over `READS` and `BUILDS_FROM`), deletes stale index directories (`delete_stale`), opens one directory per index (a schema mismatch is rebuilt, corruption per `on_corruption`), checks each tip against the validator (another chain is rebuilt; a tip the validator has not reached is held, unserved, until it has) and records `METADATA`. `build_to` is the only write path; watermark, per-index serviceability and store capabilities are published. Sets needing prevouts are refused until the ingest resolves them.
+- Readers answer `network()` from the store's configuration.
+- `StoreReader` answers `headers_chunk`, `chainwork` and `TreeRootsIndex`. Each capability's index set is derived from its ports' indexes and their declared reads (D-83) instead of a hand-written table.
+- A panic in the build pipeline is caught, logged, returned as an error naming the stage or index, and recorded as `Failed`. An index whose writer panicked is reopened from disk; until that succeeds it stays enabled but not served, and is retried at every build.
+- The primary `ChainStore` keeps a record for linked readers: its `PrimaryState` (booting, rebuilding, building, ready, stalled, failed, halted, stopped, failures with their causes), its target and each verified index's durable tip. `LinkedChainStore` follows it read-only: `refresh()`, `poll(interval)`, the watermark, serviceability, capabilities and a `PrimaryStatus`.
+- The stale sweep also deletes the old zainodb database directory (`<root>/<network>/v1`); `delete_stale = false` keeps it (C6).
+- A nullifiers-only compact read reads only I-05's nullifier columns.
+- `outpoint_spenders` reports each spender's input index from I-09.
+- The store emits metrics (`metric_names`, `zaino.store.*`): per-block fetch, resolve, queue-wait, writer-wait, fold and commit histograms (per index where it applies), per-operation read histograms, watermark / index-tip / target gauges, and blocks-built / build-failure / panic counters. zainod registers them when it adopts the store (Stage 7).
+- Both new reads served from I-03 + I-04 and I-11; `previous_outputs` is the same lookup projected to value and address key.
+- `indexes_of(capability)` is public (roots first), and `StoreReader::empty(network, status)` reads over no store.
+- `build_to` runs a staged pipeline (D-67, D-96). Heights are fetched concurrently, each block checked against its merkle root. Prevouts are resolved in height order: from the block itself, from the outputs of blocks in flight, or from I-03 and I-04 in one sorted batch. One writer per index runs behind a byte-bounded queue. Sets needing prevouts (I-05, I-10, I-11) now build, so `BootError::PrevoutsUnsupported` is removed. New `[ingest]` config (`IngestConfig`): `fetch_concurrency`, `queue_bytes`, `writers` (default: the store's CpuBudget share).
+- Prevout resolution no longer runs one block at a time. Blocks are claimed in height order in memory (the in-flight map), then their remaining prevouts are read from I-03 and I-04, and the block validated, for up to `resolve_concurrency` blocks at once; blocks still reach the writers in height order. `IngestConfig` gains `resolve_concurrency` (default 16).
+  _Migration:_ Code building an `IngestConfig` by its fields names `resolve_concurrency`. `zaino.store.resolve_seconds` now times one block's store reads and validation, not a serial step.
+- Address effects read each received output from I-04 at the event's position and report each spend's input index; the three retired reads are removed.
+- Compact reads answer each transaction's fee from I-05, where it was decoded and dropped.
+- `outputs_by_outpoint` needs only I-03 and I-04; a store without the spent index no longer refuses it.
+- An index whose layouts this build cannot declare fails its open (`OpenError::Unavailable`) instead of panicking.
+- A linked store's poller is supervised, and 20 failed refreshes in a row make the store `Critical`. A linked index whose reader does not open is logged instead of dropped silently. Five failed writes of the primary record in a row fail the store. A build that ends early stops its in-flight fetch tasks.
+- `Polling::stop` ends a linked store's refresh; a failed refresh makes the linked store's status `Recoverable` with its reason until one succeeds.
+- `address_effects` stops at the query's row limit instead of reading every row.
+- The store logs what it is doing: at boot, each index and the height it holds; for a build of more than 100 blocks, its range, then progress every 30 seconds (height, percent, blocks per second, time remaining, the slowest index), then that it is built and how long it took, or a warning that it stopped short. A build was silent before.
+- An index whose writer failed (a commit or flush error) is reopened from disk at the end of the build, as one whose writer panicked already was. Before, the index was kept with its poisoned writer, so every later build failed until the process restarted.
+- The store build asks for each block's tree roots by height, which it already knows, and checks the answer names its block. The by-hash read made the source look the height up first: on zebra's state that lookup cost about twice the tree reads themselves. A best chain that moves between the two reads is asked again (`NotReady`).
+- The fold-block assembly derives frontiers and completed subtrees through `zaino_indexes::assemble`; only the two validator calls remain here.
+- The dependency on `zaino-persistence-lsm-tree` is inherited from the workspace, so it carries a version and the crate can be published.
+- `ChainStore::boot` announces the resolved set's size to the storage (`Storage::shared_by`) before opening the indexes.
+- A rustdoc link to a private constant is a code span.
+### zaino-indexes 0.1.0
+- `history_tree::root_of(epoch)`: the epoch's history root from its peaks, for a runtime that carries the fold state without the stored nodes.
+- `history_tree::Reader::epoch_with_peaks(height)`: the epoch after a block with its peaks read; `root` is now derived from it.
+- `compact_block::Reader::transactions` assembles a block's compact transactions from its layout, shared by the store and the head.
+- `IndexId` and `IndexState`: every index as a runtime value, with its schema, dependencies, `resume` and `fold`.
+- `assemble`: the pure half of turning a validator's answers into fold input (`changed_pools`, `frontier_of`, `completed_range`, `completed_subtree`), so every service folding the tree-state index derives frontiers and completed subtrees the same way. `tx_out_set::Reader::remaining(txids)` reads each transaction's remaining counted outputs.
+- I-05 `compact_block`: Sapling, Orchard and Ironwood nullifiers and outputs as fixed-width element columns, and a per-height `layout` of column starts, per-transaction element counts and fee (a negative fee is refused).
+- C6 `history_tree`: the ZIP 221 chain history tree on `zcash_history`, every epoch's MMR nodes in one sequence with a per-height epoch record, Heartwood and Canopy header commitments checked, unknown branches refused. `FoldBlock` is built from `FoldBlockParts` and carries the block's consensus branch, per-pool frontiers and completed subtrees, all checked against its tree sizes.
+- New crate, the index set's home. This first cut is the schema machinery: `Layout` (per-field record layouts, fixed fields at constant offsets, variable fields located by a `u32` end-offset directory, `encode` and one slice per field), `NamespaceLayout` (namespace specs derived from layouts) and `Schema` (an index's name, hand-set format and namespaces, with the BLAKE2b-256 digest a directory is stamped with).
+- `NoteFrontier::from_legacy_tree`: a frontier from zcashd's legacy `CommitmentTree` encoding, the form both source backends answer treestates in; checked against zebra's own Sapling and Orchard trees.
+- I-03 `txid_location` (txid → height and tx index, batched reads through `get_batch`) and I-04 `transparent` (per height, `t_layout`, `t_in` and `t_out` in wire form; one output read by position without loading a record). Shared field codecs, including a variable-element list readable item by item.
+- I-08 `chain_metadata` (per-pool tree root and size by height, absent before activation), I-09 `spent` (outpoint → spending input, batched reads) and I-10 `address_history` (receives and spends per P2PKH/P2SH address in chain order, streamed in bounded chunks over a height range).
+- The `Index` trait and I-01 `headers`. An index is a `Schema`, a `State` and a pure `fold(state, &FoldBlock)` returning the block's ops and the next state; `resume` rebuilds the state from a directory. `FoldBlock` is the crate's own validated fold input (at least a coinbase, which spends nothing, and one prevout per transparent input), so folds read nothing and the crate no longer depends on `zaino-chain-store`. I-01 holds header and cumulative chain work by height and height by hash, with field reads through `get_bytes`.
+- C2 `tree_state`: Sapling, Orchard and Ironwood note commitment trees at every height from the validator's per-block frontiers and subtree roots, with no hashing; frontiers read in at most 33 lookups, subtree roots by index; the source's frontiers and subtrees are cross-checked against the block's notes and tree sizes.
+- I-11 `tx_out_set`: `gettxoutsetinfo` totals and commitment at every height over zcashd's UTXO set, maintained per block in O(1) per output; each transaction's remaining counted outputs are fold state, persisted as insert-once rows and cross-checked on resume. Checked at every height against a from-scratch oracle on a randomised chain.
+- I-02 `txids`: height → transaction count and txids in block order. `Reader::txid(height, index)` reads two fields, never the record, through the new `Layout::element_range` (element *i* of a list held in a record's single variable field). Continuity checks are shared by every index.
+- `FoldTx::with_prevouts`: a transaction's prevouts resolved after it was built. `transparent::Reader::outputs`: many outputs in one batch, each height's records read once, in place, in height order.
+- `history_tree::peaks(length)` and `history_tree::inclusion_path(leaf, length)`: the MMR positions of a tree's peaks and of the siblings proving a leaf.
+- `compact_block::Reader::transactions` reports each transaction's unread Sapling outputs under a nullifiers-only filter, from the layout.
+- `NamespaceLayout::unique_map`; `address_history`, `spent`, `txid_location` and the headers' by-hash map are declared unique (their keys are distinct by construction), each declaration saying why. Schema digests are unchanged.
+- I-01 stores each block's serialized size: header layout v2, schema `headers_2` (rebuilt on boot), `FoldBlockParts::size`, `FoldBlock::size()` and `headers::Reader::size(height)`.
+- `frontier_from_legacy_tree` is a free function. `NoteFrontier` and `PoolFrontier` are re-exported from `zaino-primitives`.
+- `frontier_from_legacy_tree` and `LegacyTreeError` moved to `zaino-primitives`.
+- `tree_state` and `chain_metadata` are schema version 2 (`tree_state_2`, `chain_metadata_2`): stores built through the RPC adapter held an empty tree for a pool below its activation (F4) and are rebuilt.
+- `Index::DEPENDENCIES` is split into `READS` (the indexes an answer joins) and `BUILDS_FROM` (the indexes the ingest reads to build it: I-03 and I-04 for I-05, I-10 and I-11).
+- Layout declarations are `Declared<T>` consts (`Result<T, LayoutError>`), applied with `?` where used; the panicking `declared!` macro is gone (D6-15). `NamespaceLayout` constructors take `&Declared<Layout>` (`sequence` is now fallible), `fixed_range(&LAYOUT, field)` gives a declared layout's range, `Schema` holds declared namespaces, and `Schema::specs`, `Schema::digest` and the new `Schema::layouts` return the first invalid declaration. Every index tests its declarations; digests are unchanged.
+- `FoldTx` prevouts are optional (`None` = not resolved), so a set with no index building from I-03 + I-04 resolves nothing; I-05, I-10 and I-11 refuse an unresolved block as `FoldError::Unresolved`.
+- I-05's `Reader::actions` takes `outputs`: with `false` it reads only the nullifier column. `FoldTx` refuses an action without its output (`FoldBlockError::ActionWithoutOutput`).
+- Stored tx and input indexes are `u16` (I-03, I-09, I-10), checked, with `LayoutError::OutOfRange` past the width. I-10 depends on I-03 for the store's prevout resolution.
+- I-10 skips the genesis block's coinbase outputs, which consensus makes unspendable and which zebra's address index also leaves out.
+- Address history declares the indexes its read joins: txids and transparent (the spent input's prevout), not spent.
+- No panics: `Layout::new`, `Layout::fixed_range` and `NamespaceLayout::map` return `LayoutError` (new variants `Empty`, `ZeroWidth`, `FixedAfterVar`, `NotFixedWidth`, `NotFixed`), constant layouts are checked at compile time, and a stored field of the wrong width is an error instead of zeros.
+- The compact-block fee counts the Sprout value balance beside Sapling, Orchard and Ironwood, so a Sprout unshielding folds instead of being refused.
+- I-10 keys only exact P2PKH and P2SH scripts: a raw 21-byte script starting `0x00` or `0x01` was read as standard and filed under an address nobody controls.
+- Dev-dependencies on workspace crates are inherited from the workspace.
+- Index readers decode point reads through `with_value`.
+- The guide names `frontier_from_legacy_tree` where it lives, in `zaino-primitives`.
+### zaino-encoding 0.2.0
+- `encode_header`: a block header back to its consensus bytes, for serving headers Zaino holds.
+- **Breaking: the crate name is reused for different code.** The old `zaino-encoding` (versioned serde traits and byte helpers, removed with zainodb) is gone and none of its API remains. The crate is now the non-validating decoder from Zcash consensus bytes to the domain `Block` and `Transaction`, moved out of `zaino-source-zcash-rpc` so a crate above the source layer can decode without an adapter or a node library. `parse_block(bytes, light)`, `parse_transaction(bytes)`, `DecodeError`, `GENESIS_COINBASE_SCRIPT_SIG` (C4).
+- dependency `zaino-primitives` 0.4.0→0.5.0 crossed the requirement `^0.4.0`
+### zaino-service 0.1.0
+- `block_hash(index)` (getblockhash, from Zaino's headers, negative from the tip), `block_hashes(low, high)` (getblockhashes over a median-time search, selected by nTime), `network_info` and `ping`.
+- Mempool reads on `ServiceSnapshot`: txids, info and filtered entries from the tip-agnostic set; the coherent stream; `transaction` and `transaction_status` placed against the snapshot through the coherent view, `ServiceError::Stale` where it has not caught up.
+- `Service::snapshot` and `ServiceSnapshot`: ChainView's reads, plus getblockheader and getblockdeltas composed locally, getspentinfo from the spend index, gettxoutsetinfo refused without I-11, raw transactions pinned to a block, paged address UTXOs with the tip, and the validator's controls by the snapshot's hash.
+- `Service::wait_until_local()` resolves once nothing is still building (the store built and the chain head's extensions folded over it); `is_local()` asks now. `spawn` never waits for either.
+- `Service::index_states()`: how far each index of the store serves.
+- `ServiceSnapshot::history_proof(block, tip)` with `HistoryProof` and `HistoryNode`: the leaf, its inclusion path and the tree's peaks.
+- `Statuses` (store, head, mempool, coherence, sync), `chain_snapshot`, `with_chain`, `subscribe_tip`, `store_tip`, `mempool_frozen_for`, `caught_up`/`is_caught_up`, `stop`, the snapshot-free mempool reads (`mempool_txids`, `mempool_info`, `mempool_entries`, `mempool_stream`), `ServiceSnapshot::address_deltas`, and `schedule_at` for an upgrade schedule read against a tip.
+- New crate: `Service::spawn` over a `ServiceSource` runs the store (validator-backed, primary or linked), the chain head with an extension per built index, ChainView with its background sync, and the coherent mempool, without waiting for the store to catch up. `Service::manifest` reports each `Capability` as `Local(index)`, `Validator`, `Building { index, height }` or `Unavailable(index)`; `require` checks it. `ServiceError` is the one error type.
+- New `ServiceSnapshot::address_txids(addresses, start, end)`. It and `address_deltas` read the height range as zebrad's `build_height_range` (S-11): an absent start is genesis, an absent or zero end the tip, both clamp to the tip; a start above the end is `ServiceError::InvalidRange`, which now carries zebrad's message.
+- `ServiceError::Inconsistent` and `Stale` are replaced by one variant per cause: `InvalidRange`, `MissingBlock`, `MissingPrevout`, `AmountOutOfRange`, `HeightOverflow`, `SpendCountMismatch`, `MinedAndInMempool`, `MempoolIncoherent`, `MempoolStreamLagged`, `SyncStopped`. `getspentinfo` refuses a spend answer of the wrong shape instead of asking the validator.
+- `network_sol_ps` takes a `SolutionRateWindow`.
+- `ServiceSnapshot::spent_info` returns `Spend`: `Mined(SpentInfo)`, or `Mempool { txid, index }` for a spend in the mempool coherent with the snapshot, found before the validator is asked; a spender held only by a mempool for another tip is `MempoolIncoherent` (C4).
+- `ServiceSnapshot::transaction(txid, verbosity, block)` replaces `transaction(txid)` and `raw_transaction(txid, block)`; `ServedTransaction` is removed.
+- `ServiceSnapshot::raw_block_header` is served from the header Zaino holds, encoded, instead of always asking the validator; `ServiceSource` no longer requires `OneShotGetRawBlockHeader`.
+- `ServiceSnapshot::block_verbose` takes a `BlockVerbosity`; new `ServiceSnapshot::raw_block`.
+- `block_header` names genesis's all-zero parent, as zebrad does; `block_deltas` carries chainwork from the local path (C1).
+- `Statuses` gains `source`, the validator source's status, `Critical` once its background work has stopped. `caught_up` and `wait_until_local` fail with the new `ServiceError::ComponentFailed` when a component fails instead of waiting without end. The chain head's epoch relay is supervised.
+- `Service::stop` stops a linked store's refresh.
+- `transaction_status` places a mempool not coherent with the snapshot at the successor of the mempool's tip as the chain holds it now, as zaino-state did, not as the older snapshot holds it.
+- A failed `validator source` (zebra's state syncer ended) is a failure a restart may clear, not one that ends the service for good.
+- Dev-dependencies on workspace crates are inherited from the workspace.
+- Engine tests cover the `zcash_rpc` and `empty` index sets' manifests.
+- Documentation only: rustdoc builds without warnings.
+### zaino-persistence 0.1.0
+- `Storage` and `Identity`: everything a multi-index store touches on disk, through one port: open, list and remove one backend directory per index, the store lock, and atomic, durable store files. `in_memory::InMemoryStorage` for tests.
+- The crate is published: published crates depend on it. Its dependency on `zaino-primitives` carries a version.
+- `BackendReader::durable_tip` names the newest commit of a snapshot that survives a crash, and `BackendReader::get_batch` reads a batch of keys with the answers of one `get` per key (a backend may serve the batch at once). `Verification` carries the checked commit's tip and bytes, and the `serde` feature derives `Serialize` on the verify and footprint reports.
+- `BackendReader::get_bytes` reads one byte range of a value, with a default that slices `get` and a shared `ranged` check so a range past the value is `ReadError::RangeOutOfBounds` on every backend. `SchemaDigest` carries the index layer's digest of a directory's namespace layouts for backends to store and check at open. The conformance suite covers both.
+- The `testing` feature ships `conformance`: the contract and proptest history suite every backend runs through the port alone, run here against the in-memory backend.
+- `check_commit` is split into `check_shape`, every rule that needs no key lookup, and `check_keys`, map keys against their state, both exported, so a backend can run the cheap rules before reading any key. `check_commit` runs both. `is_empty_range` tells every backend's `scan_range` alike when no key satisfies both bounds.
+- The conformance suite also checks: every read of an undeclared namespace, over any range, is `NamespaceNotFound`; a `scan_range` filter sees each entry once in order, chunk budgets count visited entries, and a chunk ends only where the next entry would not fit; chunks keep coming after the reader handle is dropped; a lower tip is refused and a higher one with any hash accepted; `footprint` is zero when fresh and non-zero once a namespace holds flushed data, one entry per namespace in declaration order. `Subject::settle` is optional.
+- The conformance suite gains `Subject::writes_on_its_own`: a backend that writes without `flush` must recover exactly a prefix of its commits after a power loss. It also checks scan bounds shorter and longer than the key in every bound kind and direction, a scan held across flush, settle and reopen, every namespace scanned, a tip jumping several heights, and an empty batch.
+- `Overlay`: commits above a durable root kept in persistent maps and read through `BackendReader`, with `with` (check and apply a block, sharing data with the parent) and `rebase`. `imbl` is now a required dependency.
+- `BackendReader::with_value` decodes a value in place through a closure; the in-memory and LSM backends serve it without copying the value.
+- `Storage::shared_by(backends)`: the opener announces how many backends it opens in the process, before any open, so a storage with per-backend resources can share them out (nothing by default).
+- `NamespaceSpec::unique_map` (`NamespaceKind::Map { unique: true, .. }`): a map whose keys the writer guarantees distinct. A backend refuses a repeat it sees in its buffer, may skip the durable `KeyExists` lookup for a `Put`, and reports a repeat found later (merge, scan) as `Corrupted`. The conformance suite's `probed` map is declared unique and pins both behaviours.
+- `BackendReader::get_range` is now `get_bytes` and `get_many` is now `get_batch`; behaviour is unchanged.
+- Linked read-only stores (§5.2a, D-95): `Storage` gains `open_read_only` (returning the new `ReadOnlyBackend`: a reader and `refresh(durable)`, no writer), `primary_running`, and `write_record` / `read_record` for the primary's record. `lock` now holds the store as its primary. `RefreshError` names a state the writer moved past (`Superseded`) and a missing index (`Absent`). The conformance suite adds `LinkedSubject`, `linked_history` and `linked_beside_a_writer`.
+- Namespaces are declared with a shape: a `NamespaceSpec` is a sequence (records by position, keyed by `sequence_key`, fixed or variable `Width`, append-only) or a map (fixed-width keys and values, each key inserted once, optionally removable once). `InMemoryBackend::new` takes specs and refuses a namespace declared twice (`OpenError::DuplicateNamespace`).
+- `BackendWriter::commit` takes the block tip it commits at, and `BackendReader::tip` returns the last committed tip. Every batch is checked by the shared `check_commit` against the backend's `CommitState`: tips strictly increase, sequences append at the next position, maps hold each key once, and each broken rule fails with its own `CommitError` variant, applying nothing. `WriteOp::Put` no longer overwrites.
+- `Backend` gains `verify`, an integrity check returning a per-unit `Verification`, and `footprint`, bytes stored (and cached) per namespace. A reader handle is a snapshot: every read through it, its tip included, sees the state as of `Backend::reader`, and every `scan_range` chunk reads that snapshot. A commit is visible to readers opened after it and durable after `flush`. A `get` with a key off its namespace's key width fails with `ReadError::WidthMismatch` (shared `check_key`). New errors: `ReadError::Corrupted`, `ReadError::WidthMismatch`, `FlushError::Write`, `VerifyError`, `FootprintError`.
+- `scan` moves from `BackendReader` to the new `MaintenanceReader` trait: a whole-namespace read for maintenance, tests and tooling, never for serving clients (its memory grows with the namespace). Client paths use `scan_range`.
+- `CommitError` gains `MergeFailed`, a backend's background merge that failed or failed to start (nothing of the commit applied, the backend stays usable: retry), and `Corrupted`, stored bytes that failed their integrity check while writing (the backend refuses writes: stop, verify, resync).
+  _Migration:_ Match the two new `CommitError` variants wherever `CommitError` is matched exhaustively.
+- `scan_range`'s `chunk_bytes` bounds the bytes of the entries a chunk visits, kept or skipped by the filter, so the work per chunk is bounded too. A chunk whose entries were all skipped is empty (`Some(Ok(vec![]))`); `None` still means the range is exhausted. One oversized entry still gets a chunk of its own.
+  _Migration:_ Keep pulling past an empty chunk; stop only at `None` or an `Err`.
+- `CommitError::OutOfSpace` carries its cause (`OutOfSpace(source)`). `OpenError` gains `Mismatch` (the store was committed under another name, format or namespaces) and `Corrupted` (open found committed data lost or corrupt). New `CommitError::from_check` maps a read error met while checking a commit, `Corrupted` kept as `Corrupted`. A failed `commit` or `flush` may still have reached the disk, and an empty batch is a valid commit; both are documented.
+  _Migration:_ Match `OutOfSpace(_)` and the two new `OpenError` variants wherever they are matched exhaustively.
+- Removed from the `testing` feature: `SlowBackend`, `SlowWriter`, `InMemoryBackend::get_value` and `InMemoryBackend::entries`; `conformance::NODES` is private.
+  _Migration:_ Read through `BackendReader::get` or `MaintenanceReader::scan` instead of `get_value` / `entries`.
+- `BackendReader::scan_range` reads a key range of a namespace, forward or reverse, as a lazy iterator of byte-budgeted chunks, so memory is bounded by the chunk budget rather than the range. A filter runs on the borrowed bytes of each entry and maps it to the caller's type or skips it; `raw_entry` keeps owned bytes. New `ScanRange` and `ScanDirection` describe the walk. Implementors must add the method.
+- A namespace the backend was not constructed with is an error rather than an empty namespace. Reads fail with `ReadError::NamespaceNotFound`, and a commit naming one fails with `CommitError::NamespaceNotFound` and applies nothing, where it previously created the namespace or ignored a delete. `InMemoryBackend::new` takes the namespaces to declare, and `Default` is removed.
+- The in-memory backend's `scan_range` over an empty or inverted range of an undeclared namespace fails with `NamespaceNotFound` instead of returning nothing.
+- The in-memory backend keeps each namespace in key order, so `scan` returns entries sorted by key.
+- The crate denies discarded results, as every other crate does (#53).
+- The in-memory backend's footprint sums saturate; its lint allowances are gone.
+- A manifest comment only.
+- The `overlay_conformance` test target requires the `testing` feature it uses.
+### zaino-persistence-lsm-tree 0.1.0
+- `LsmTreeStorage` implements `Storage`. `remove_dir_all` deletes an index directory crash-safely behind a `REMOVING` marker, refused while open; an open finishes an interrupted removal. `Fs` gains `remove_dir` and `is_dir`; `REMOVING` is a reserved name.
+- `LsmTreeReadOnly`: a directory another process writes, mapped read-only at the writer's announced durable tip. It takes no lock and never truncates or removes anything; a segment a merge retired is `Superseded`. `LsmTreeStorage::lock` returns `StoreLock`: the store `LOCK`, a `PRIMARY.lock` marker readers probe, and the `PRIMARY` record (two slots, rewritten in place).
+- `zaino.lsm.commit_check_seconds` and `commit_buffer_seconds` time each buffered commit's checks (shapes, insert-once key lookups) and buffer insertion, by index.
+- The crate is published: `zainod` and `zaino-chain-store-service` depend on it.
+- Manifest layout 5: an index directory records the chain its data belongs to (`LsmTreeConfig::chain`, refused on mismatch, also by `verify_dir`) and each listed segment its tombstone count, so `zaino.lsm.live_rows` reports the keys a map holds. `LsmConfig::verify_writes` (default on) keeps the sealed-segment read-back, metered by `zaino.lsm.readback_seconds` and pinned by `benches/readback.rs`. A manifest readable only through the page cache no longer refuses the open: it is warned at open, reported by `LsmTreeBackend::manifest_read` and `zaino.store.manifest_read_cached`, and refused by `LsmTreeConfig::strict_manifest_read`. `get_batch` looks a map's keys up in one prefetched batch, and the bandwidth pacer's debt is a pure function of the clock.
+- New crate: the on-disk backend for the `zaino-persistence` port. Sequence namespaces are positional files, map namespaces a size-tiered LSM of immutable, filtered, read-only segments merged in the background, and one two-slot checksummed manifest per index directory is the atomic commit point. Every page is checksummed, readers are lock-free snapshots over memory maps, commits are buffered in RAM up to `write_buffer` and visible at once, and no production code panics: every failure is a typed port error. `verify_dir` scrubs a directory offline beside a live backend, and `describe_metrics` registers the `zaino.store.*` and `zaino.lsm.*` metrics, every one labelled `index` (`zaino.lsm.*` also `set`, per-tier ones `tier`).
+
+A `TAILS` doublewrite file keeps each sequence file's committed tail page, restored at open if a crash tore it. A failed background merge is classed: retryable I/O is `MergeFailed` within `LsmConfig::max_merge_failures` (default 3) failures in a row on one tier, then `OutOfSpace` or `WriteFailed`; a corrupt input is `Corrupted`; a failed sync, read-back or bug is `WriteFailed`. `LsmConfig::spill_bytes` sets merge memory against scratch I/O, and an open with any `LsmConfig` value out of range is refused. Each backend runs its parallel work on its own thread pool of `LsmTreeConfig::threads` threads (default: the machine's available parallelism). A scratch file a write cannot remove never fails it: it is retried with the leftovers. The manifest is read past the page cache; where the filesystem refuses direct I/O it is read through the cache and the open says so (`LsmTreeConfig::strict_manifest_read` refuses instead).
+- `DEFAULT_WRITE_BUFFER` / `DEFAULT_WRITE_BUFFER_MIB`: the one default write buffer (E8). The crate denies discarded results (`let_underscore_must_use`, `let_underscore_drop`); advisory results are dropped explicitly and a compaction thread that panicked at close is logged (#53).
+- The engine's `zaino.store.*` metrics (`commit_seconds`, `commit_bytes_total`, `snapshots_live`, `snapshot_heap_bytes`, `manifest_read_cached`) are renamed `zaino.lsm.*`: `zaino.store.*` belongs to the chain-store service, whose per-block `commit_seconds` collided with the engine's per-flush one.
+- Manifest layout 6: the slot header carries the `SchemaDigest` the directory was written with, and an open under another digest is refused with `ManifestError::Schema`. `LsmTreeConfig` and `verify_dir` take the digest. A directory written under layout 5 is refused at open (resync). `get_bytes` slices the mapped bytes and copies only the range out.
+- A directory stamped with another chain or schema digest is `OpenError::Mismatch`, as the port promises (it was `Unavailable`), so a store rebuilds it instead of failing to boot.
+- A batched point lookup's readahead runs one rayon task per candidate segment instead of one per key × segment (the filter is consulted once, not per round), and its probes split in batches of 64: the scheduling around the insert-once key checks was 70 % of a block's commit on the address-history index.
+- `LsmTreeStorage { threads: None }` shares the machine's parallelism over the backends `shared_by` announced, at least `MIN_SHARED_THREADS` (2) each, instead of a full-size pool per backend. Measured on a 100 000-block mainnet build: the pool size does not move the build rate; 2 threads per index cut the process's CPU time 31 %.
+- A `Put` into a `unique` map is checked against the write buffer only: no durable filter probe per key. The manifest does not record `unique`, so existing directories open unchanged. A map key buffered twice is an internal error.
+### zaino-logging 0.1.0
+- The crate is published: `zainod` depends on it. The manifest carries the workspace's publish metadata.
+- `init()` returns `Result<(), TryInitError>` instead of panicking when a global subscriber is already set. The crate denies panicking code in production.
+- `init` returns `LogInitError` and refuses a `RUST_LOG`, `ZAINOLOG_FORMAT`, `ZAINOLOG_COLOR` or `ZAINOLOG_LOCATION` value it does not take, instead of silently using the default.
+- The manifest declares the workspace licence.
+- The guide states the default filter, where each format writes, and that `init` returns an error when a subscriber is already set.
+### zaino-async 0.1.0
+- The crate is published: published crates depend on it. The manifest carries the workspace's publish metadata.
+- The manifest declares the workspace licence.
+- Denies panicking code in production.
+### zaino-source-mock 0.1.0
+- `MockChain::forget(hash)`: a side-chain block the validator no longer serves, as once it leaves the non-finalized state.
+- `MockChain::fee_at(height, index)`: a transaction's fee from the chain alone, the oracle for served fees.
+- `getnetworkinfo` as zebrad 7 answers it, `ping`, and the `node_status` contract.
+- New dev-only crate: `MockChain`, one deterministic fake validator implementing every `zaino-source` port as real validators answer; `ChainBuilder` for synthetic chains (spends, shielded notes with consistent roots, treestates and subtrees, branches); controls for serving, mining, reorgs, mempools, faults and call counts; and `contract`, the source contract checked through the ports, for the mock and live validators alike.
+- `MockChain::call_log` records every call with its arguments (`Call`, `CallArg`), and `calls` counts from it (now `usize`). `peak_in_flight` reports the most concurrent calls; each call yields once so concurrent calls overlap. `know(block)` adds a side block. `NodeFacts::chainwork` (default true) set false answers no chain work, as zebra does.
+- Every built block is real consensus bytes, in the format its height's upgrade requires (v1, v3, v4, v5, v6), with its domain block parsed from them: txids, merkle roots and hashes are real. `Activations` is now one network-upgrade schedule (`Upgrade`, `through`, `at`) setting formats, branch ids, active pools and `NodeFacts.upgrades`; the default is every upgrade through NU6.2 at height 1. `ChainBuilder::notes` spreads notes across blocks; a spec over a block's bytes or before its pool activates panics.
+- Built chains have real note commitment trees: roots, treestates (zcashd's legacy encoding) and completed subtree roots are hashed from the notes (Sapling: Pedersen; Orchard and Ironwood: Sinsemilla), and Orchard-shaped bundles anchor to their tree's root after the parent. A block without notes reuses its parent's tree. A completed subtree costs ~3–4 s of CPU to build.
+- Verbose `getblock` at verbosity 2 and 3 is rendered by zebra-rpc's `TransactionObject` builder over the served best chain and read through the adapter's parser; the `chain_info` contract checks every verbosity.
+- `Activations::activation_heights()`: the schedule as a regtest node is configured with it, so code under test takes the chain's own network.
+- `NodeFacts::subtree_pools` (default all three, as zebra): a pool left out is refused as `PoolUnavailable`, as zcashd refuses Ironwood. `contract::subtrees` checks all three pools, Ironwood answered or refused.
+- `MockBlock::size` is removed: the block's own `Block::size()` is the one size, and the mock's `getblockdeltas` answers it.
+- `MockChain` implements `OneShotGetCompactBlock` (call log name `get_compact_block`) in place of `OneShotGetPreIndexCompactBlock`; `contract::compact_blocks` checks a compact block against its block and its verbose form under three filters.
+  _Migration:_ Call logs and `fail_ports` name `get_compact_block`.
+- `get_chain_tips` is refused as zebra refuses it unless `NodeFacts::chain_tips` is set (zcashd); the contract accepts both.
+- Spends follow consensus: a block spends its parent's ordinary outputs, then the coinbase maturing at its height (`COINBASE_MATURITY`, 100), and never the genesis coinbase, so no block spends before height 101. `ChainBuilder::matured()` fills blocks through height 100. `BlockSpec::chained(n)` spends outputs from earlier in the same block. Coinbase output `n` pays `COINBASE_OUTPUT + n`, so every output is distinct. `MockBlock` gains `spendable`.
+- `NodeFacts::network_sol_ps` is removed: `get_network_sol_ps` computes zebrad's solution rate for the window and height asked, and `get_mining_info` answers as zebrad (the last block's size and count, no difficulty, `blocks` 0 with no tip). `get_node_info` always carries `errors_timestamp`; `get_tx_out` carries the transaction's version and zebra-rpc's `scriptPubKey`.
+- Mock parity with zebrad (#55). `get_difficulty` is the next block's expected difficulty by zebrad's division. `NodeFacts::standard_fee` is a switch (`bool`): `get_standard_fee` computes ZIP 317's marginal fee for the block after the tip, or is `Unsupported`. `get_block_subsidy` answers at any height, from NU7 only up to the block after the tip. `get_mempool_txids` is sorted as displayed and `get_mempool_metadata` carries an entry time. `get_transaction` on a transaction without bytes is a fault, not empty bytes.
+- The mock refuses another network's address as `InvalidAddress`, and `contract::address_index` takes such an address and checks every port refuses it.
+- `get_address_txids` reads its range as zebrad does (clamped to the tip, an end of 0 the tip) instead of refusing a bound past the tip (#42).
+- Mock blocks no longer carry tree sizes the real adapters never supplied; the sizes stay on the mock's tree roots, where both adapters answer them.
+- Matches zebrad where it did not: treestates carry all 31 parent slots, and genesis outputs are in no address's history and not in `get_tx_out` (never spendable, so in no UTXO set or address index). The contract checks both.
+- `get_block_header` names genesis's all-zero parent, as zebrad does; `get_block_deltas` carries chainwork under `NodeFacts::chainwork` (#12).
+- The crate denies discarded results (#53).
+- The source contract's `tree_roots` check asserts a pool has a root exactly from its activation.
+- Difficulty uses the public Testnet's own proof-of-work limit (it used Mainnet's) and zcashd's computation.
+- The mock's `getblockdeltas` `mediantime` uses `zaino_consensus::median_time_past`.
+
 ## [2026-10-09]
 ### zaino-common 0.5.4
 - The packaged crate carries the workspace README, whose crate-guide index now lists zaino-chain. No code change: the crate is otherwise byte-identical, and a published version cannot be reused with different content.
