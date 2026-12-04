@@ -1,0 +1,2 @@
+[empty]
+reason = "Release tooling only (tools/relman): versions are derived from a committed release baseline, never-released crates take 0.1.0, `relman bump --rc N` cuts release candidates, the release rules are checked by `versions` and `changeset check`, and `publish-plan` omits unpublished crates. No crate changes."

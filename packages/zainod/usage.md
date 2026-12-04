@@ -15,7 +15,11 @@ blocks below the tip. The test-only cargo feature `fast-test-seam` makes it
 ```text
 zainod generate-config [--output FILE]   # write the commented default config: every setting
 zainod start [--config FILE]             # start the daemon
+zainod --version                         # zainod 0.11.0+git.1a2b3c4d5
 ```
+
+The version carries the first nine characters of the commit built. A build
+with no repository and no `ZAINO_GIT_COMMIT_ID` prints the version alone.
 
 Without `--config` / `--output` the path is
 `$XDG_CONFIG_HOME/zaino/zainod.toml`, else `$HOME/.config/zaino/zainod.toml`.
@@ -67,6 +71,7 @@ queue_bytes = 67108864              # bytes queued ahead of each index's writer
 [serve]
 stream_timeout_secs = 30            # the bound on every gRPC stream
 stream_channel_size = 32
+block_cache_mib = 512               # memory for the compact blocks clients share; 0 keeps none
 
 [serve.grpc]
 listen_address = "127.0.0.1:8137"
@@ -77,7 +82,7 @@ listen_address = "127.0.0.1:8237"
 # cookie_dir = "/run/zaino"         # enables cookie authentication
 
 [admin]                             # absent: no admin listener
-listen_address = "127.0.0.1:9998"
+listen_address = "127.0.0.1:9137"
 ```
 
 The two validator kinds:
@@ -134,7 +139,12 @@ client opening many streams slows itself, not the server.
   `CANCELLED` past it, JSON-RPC an internal error.
 - `GetBlockRange` and `GetBlockRangeNullifiers` are served from encoded
   frames: each block is encoded once and the bytes are shared by every
-  client through `zaino-chain`'s frame cache.
+  client through `zaino-chain`'s frame cache. `[serve] block_cache_mib`
+  bounds the cache's memory (default 512, least recently used evicted first).
+  Clients reading the same blocks share them; once they are spread over more
+  blocks than the cache holds, each range is read and encoded for its own
+  client, so a server with many wallets syncing from different heights
+  serves more with a larger cache.
 
 ### GetLightdInfo
 
@@ -142,6 +152,12 @@ client opening many streams slows itself, not the server.
 schedule has no Sapling activation is refused with `INTERNAL`; the height is
 never reported as 0. `upgradeName` and `upgradeHeight` are empty and 0 when
 no upgrade is pending, as the protocol defines.
+
+`version`, `gitCommit`, `branch`, `buildDate` and `buildUser` describe this
+build. `buildDate` is in seconds since the Unix epoch: `SOURCE_DATE_EPOCH`
+when the build sets it, else `ZAINO_GIT_COMMIT_DATE`, else the time of the
+commit built. It is not the time of compilation, so the same commit always
+reports the same date.
 
 ### Block headers
 
@@ -252,6 +268,11 @@ and returns its task and a `ServiceHandle` (`wait_until_local`, `store_tip`,
 `is_caught_up`). `Listeners` carries optional pre-bound sockets, so a caller
 can bind port 0 and hand the open socket over.
 
+`launch` listens for SIGTERM and ctrl-c from its first step. A request while
+it is still starting ends it with `IndexerError::Interrupted`, the store
+flushed if already open; once serving, the returned task closes the servers,
+flushes the store and resolves `Ok(())`.
+
 ## Failure: retry, restart or exit
 
 Zaino never waits without end and never serves through a failed component.
@@ -278,15 +299,22 @@ last log line names every failed component and its cause.
 ## The admin listener
 
 Own thread + current-thread runtime (a probe on the saturated serving runtime measures its queue; a
-timed-out liveness probe kills the pod). Feature `prometheus`.
+timed-out liveness probe kills the pod). It starts when `[admin]` is set.
 
-| Path       | Answers                                | `503` when                   |
-| ---------- | -------------------------------------- | ---------------------------- |
-| `/metrics` | Prometheus exposition: quantities only | never (render panic → `500`) |
-| `/livez`   | indexer loop still running             | no heartbeat for 30s         |
-| `/readyz`  | every component and index, as JSON     | the daemon is not answering requests |
+| Path       | Feature      | Answers                                | `503` when                   |
+| ---------- | ------------ | -------------------------------------- | ---------------------------- |
+| `/livez`   | `health`     | indexer loop still running             | no heartbeat for 30s         |
+| `/readyz`  | `health`     | every component and index, as JSON     | the daemon is not answering requests |
+| `/metrics` | `prometheus` | Prometheus exposition: quantities only | never (render panic → `500`) |
 
+- `health` is a default feature; `prometheus` is not, and turns `health` on.
+  A build without `prometheus` answers `/metrics` with `404`.
+- A library user who sets `default-features = false` compiles no listener;
+  a configured `[admin]` is then logged as a warning and ignored.
 - Heartbeat and readiness republished by the indexer loop every 100ms
+- `/livez` answers `200` from the moment the listener starts until the loop
+  has gone 30 seconds without a heartbeat: it finds a daemon that is stuck,
+  not one that is still starting. A daemon that cannot start exits.
 
 ### `/readyz`
 

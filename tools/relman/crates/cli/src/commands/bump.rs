@@ -1,14 +1,25 @@
 use clap::Args as ClapArgs;
 
 use relman_core::ports::{ApplyError, DeriveError};
+use relman_core::types::BumpTable;
 
 use crate::context::Ctx;
 use crate::format;
 
-/// `relman bump [--dry-run]` — derive the per-crate bump table and apply it to
-/// the workspace manifests.
+/// `relman bump [--rc <N>] [--dry-run]` — derive each crate's next version
+/// from the release baseline and write it to the workspace manifests.
+///
+/// Every target's manifest is written: a releasing crate takes its next
+/// version, any other the version it was last released at. Nothing is counted
+/// from what a manifest already carries, so running it twice, or after a
+/// release candidate, gives the same versions.
 #[derive(ClapArgs)]
 pub struct Args {
+    /// Cut release candidate <N>: write each next version as `<next>-rc.<N>`.
+    /// Consumes no changeset and is repeated, with a higher number, for each
+    /// further candidate. Without it the final versions are written.
+    #[arg(long, value_name = "N")]
+    rc: Option<u32>,
     /// Print the derived bump table without editing any files.
     #[arg(long)]
     dry_run: bool,
@@ -29,30 +40,43 @@ pub enum BumpCommandError {
 pub fn run(args: &Args, ctx: &Ctx) -> Result<(), BumpCommandError> {
     crate::warn::unfilled_templates(ctx);
     let table = ctx.versions.derive()?;
-
-    // Nothing to do, and nothing to render beyond the "nothing bumps" note —
-    // the same whether or not `--dry-run` was passed.
-    if table.is_empty() {
-        print!("{}", format::bump_table(&table));
-        return Ok(());
-    }
-
-    // The derived table is the summary in both modes; the header distinguishes
-    // "would apply" (dry run, no writes) from "applied" (edits performed).
+    let table = match args.rc {
+        Some(number) => BumpTable::new(
+            table
+                .bumps()
+                .iter()
+                .cloned()
+                .map(|bump| bump.release_candidate(number))
+                .collect(),
+        ),
+        None => table,
+    };
     print!("{}", format::bump_table(&table));
+
+    // Every target, releasing or not: the manifests are written from the
+    // baseline, so one left at a candidate or behind a release is put right.
+    let versions = ctx.versions.release_versions(&table)?;
+    let kind = match args.rc {
+        Some(number) => format!("release candidate {number}"),
+        None => "the final release".to_owned(),
+    };
 
     if args.dry_run {
         println!(
-            "\ndry run: would bump {} crate(s) and update pins in {} — no files changed",
+            "\ndry run: would write {} crate version(s) for {kind}, {} of them released, \
+             and their pins in {} — no files changed",
+            versions.len(),
             table.len(),
             ctx.root_manifest.display(),
         );
         return Ok(());
     }
 
-    ctx.apply_bump.apply(&table)?;
+    ctx.apply_bump.apply(&versions)?;
     println!(
-        "\napplied: bumped {} crate(s) and updated matching pins in {}",
+        "\napplied: wrote {} crate version(s) for {kind}, {} of them released, and their \
+         pins in {}",
+        versions.len(),
         table.len(),
         ctx.root_manifest.display(),
     );

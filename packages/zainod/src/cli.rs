@@ -18,7 +18,7 @@ pub fn default_config_path() -> PathBuf {
 #[derive(Parser, Debug)]
 #[command(
     name = "zainod",
-    version,
+    version = env!("ZAINOD_VERSION"),
     about = "Zaino - The Zcash Indexing Service",
     long_about = None
 )]
@@ -74,5 +74,25 @@ impl Command {
         }
 
         eprintln!("Generated config file: {}", path.display());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::CommandFactory;
+
+    use super::Cli;
+
+    /// `--version` is the crate version, then the first nine characters of
+    /// the commit built.
+    #[test]
+    fn version_names_the_commit_built() {
+        let commit = env!("GIT_COMMIT");
+        let short = commit.get(..9).expect("a commit is at least nine long");
+        assert!(short.chars().all(|c| c.is_ascii_hexdigit()), "{commit}");
+        assert_eq!(
+            Cli::command().get_version(),
+            Some(format!("{}+git.{short}", env!("CARGO_PKG_VERSION")).as_str())
+        );
     }
 }

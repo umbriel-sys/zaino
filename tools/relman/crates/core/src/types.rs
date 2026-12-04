@@ -13,6 +13,7 @@ mod cycle_status;
 mod description;
 mod publish_plan;
 mod release_options;
+mod released_versions;
 mod section;
 mod slug;
 mod tag;
@@ -38,6 +39,7 @@ pub use cycle_status::{
 pub use description::{Description, EmptyDescription};
 pub use publish_plan::PublishPlan;
 pub use release_options::ReleaseOptions;
+pub use released_versions::{ReleasedVersions, ReleasedVersionsError};
 pub use section::{InvalidSection, Section};
 pub use slug::{InvalidSlug, Slug};
 pub use tag::{InvalidTag, Tag};

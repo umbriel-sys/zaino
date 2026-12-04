@@ -13,7 +13,7 @@ use zaino_source_zebra::{ReadStateSettings, ZebraValidator};
 
 use crate::config::{resolve, ValidatorKind, ZainodConfig};
 use crate::error::IndexerError;
-use crate::indexer::{Indexer, Listeners, Running};
+use crate::indexer::{Indexer, Listeners, Running, Shutdown};
 
 /// How often a start-up step still running says so.
 const HEARTBEAT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -67,17 +67,22 @@ where
 pub(crate) async fn launch(
     config: ZainodConfig,
     listeners: Listeners,
+    shutdown: Shutdown,
 ) -> Result<Running, IndexerError> {
     let validator = &config.validator;
     info!(address = %validator.rpc_address, kind = ?validator.kind, "connecting to the validator");
     let heartbeat = Heartbeat::start("connecting to the validator");
-    let url = probe_node(
-        &validator.rpc_address,
-        validator.cookie_path.as_deref(),
-        validator.user.clone(),
-        validator.password.clone(),
-    )
-    .await?;
+    let url = shutdown
+        .interrupting(async {
+            Ok(probe_node(
+                &validator.rpc_address,
+                validator.cookie_path.as_deref(),
+                validator.user.clone(),
+                validator.password.clone(),
+            )
+            .await?)
+        })
+        .await?;
     info!(%url, "the validator answers JSON-RPC");
     let auth = auth_from_parts(
         validator.cookie_path.as_deref(),
@@ -99,38 +104,48 @@ pub(crate) async fn launch(
                     "validator.read_state.grpc_address",
                 )?,
             };
-            let source = ZebraValidator::connect(rpc, config.network, settings)
-                .await
-                .map_err(|error| IndexerError::Validator(error_chain(&error)))?;
+            let source = shutdown
+                .interrupting(async {
+                    ZebraValidator::connect(rpc, config.network, settings)
+                        .await
+                        .map_err(|error| IndexerError::Validator(error_chain(&error)))
+                })
+                .await?;
             drop(heartbeat);
-            Indexer::launch(Arc::new(source), config, listeners).await
+            Indexer::launch(Arc::new(source), config, listeners, shutdown).await
         }
         (ValidatorKind::ZcashRpc, None) => {
             let client = RpcClient::new(rpc())
                 .map_err(|error| IndexerError::Validator(error_chain(&error)))?;
             let source = ZcashRpcAdapter::new(client);
             // a fresh validator answers RPC before its first block
-            zaino_source::first_chain_tip(&source, |error| {
-                info!(%error, "waiting for the validator to serve its first block");
-            })
-            .await
-            .map_err(|error| {
-                IndexerError::Validator(format!(
-                    "the validator serves no chain tip: {}",
-                    error_chain(&error)
-                ))
-            })?;
+            shutdown
+                .interrupting(async {
+                    zaino_source::first_chain_tip(&source, |error| {
+                        info!(%error, "waiting for the validator to serve its first block");
+                    })
+                    .await
+                    .map(drop)
+                    .map_err(|error| {
+                        IndexerError::Validator(format!(
+                            "the validator serves no chain tip: {}",
+                            error_chain(&error)
+                        ))
+                    })
+                })
+                .await?;
             let adopting = RpcClient::new(rpc())
                 .map_err(|error| IndexerError::Validator(error_chain(&error)))?;
             info!("checking the validator's network and activation heights");
-            verify_network(
-                config.network,
-                &validator.rpc_address,
-                ZcashRpcAdapter::new(adopting),
-            )
-            .await?;
+            shutdown
+                .interrupting(verify_network(
+                    config.network,
+                    &validator.rpc_address,
+                    ZcashRpcAdapter::new(adopting),
+                ))
+                .await?;
             drop(heartbeat);
-            Indexer::launch(Arc::new(source), config, listeners).await
+            Indexer::launch(Arc::new(source), config, listeners, shutdown).await
         }
         (ValidatorKind::Zebra, None) | (ValidatorKind::ZcashRpc, Some(_)) => {
             Err(IndexerError::ConfigError(

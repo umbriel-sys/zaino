@@ -1,4 +1,5 @@
-//! Admin surface: `/metrics`, `/livez`, `/readyz`, on a runtime of its own.
+//! Admin surface: `/livez`, `/readyz` and, with `prometheus`, `/metrics`, on
+//! a runtime of its own.
 //!
 //! - Own thread + current-thread runtime: a probe answered from the saturated serving runtime
 //!   measures its queue, and a timed-out liveness probe gets the pod killed
@@ -13,6 +14,7 @@ use std::{
 use http_body_util::Full;
 use hyper::{body::Bytes, server::conn::http1, service::service_fn, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
+#[cfg(feature = "prometheus")]
 use metrics_exporter_prometheus::PrometheusHandle;
 use tracing::{error, info, warn};
 use zaino_chain_store_service::Serviceability;
@@ -22,7 +24,36 @@ use zaino_indexes::IndexId;
 use crate::error::IndexerError;
 
 /// Bounds `AtomicBucket` growth between scrapes (`render` drains itself; this covers no scraper)
+#[cfg(feature = "prometheus")]
 const UPKEEP_INTERVAL: Duration = Duration::from_secs(5);
+
+/// What the listener serves.
+#[cfg(feature = "prometheus")]
+const PATHS: &str = "/metrics, /livez, /readyz";
+#[cfg(not(feature = "prometheus"))]
+const PATHS: &str = "/livez, /readyz";
+
+/// What `/metrics` renders: the installed recorder. A build without
+/// `prometheus` has none, and answers `/metrics` with 404.
+#[derive(Clone)]
+pub(crate) struct Scrape {
+    #[cfg(feature = "prometheus")]
+    handle: PrometheusHandle,
+}
+
+impl Scrape {
+    /// The scrape of this recorder.
+    #[cfg(feature = "prometheus")]
+    pub(crate) fn of(handle: PrometheusHandle) -> Self {
+        Self { handle }
+    }
+
+    /// No recorder: this build serves the probes alone.
+    #[cfg(not(feature = "prometheus"))]
+    pub(crate) fn absent() -> Self {
+        Self {}
+    }
+}
 
 /// Concurrent admin connections; the rest wait in the accept backlog
 ///
@@ -126,7 +157,8 @@ fn is_fresh(heartbeat: Option<Instant>) -> bool {
     heartbeat.is_none_or(|at| at.elapsed() < HEARTBEAT_MAX_AGE)
 }
 
-/// Binds the admin endpoint, which `metrics::init` calls before it installs the recorder so that no sample is ever recorded without a listener to drain it.
+/// Binds the admin endpoint. `metrics::init` calls it before it installs the
+/// recorder, so no sample is ever recorded without a listener to drain it.
 pub(crate) fn bind(endpoint: SocketAddr) -> Result<std::net::TcpListener, IndexerError> {
     let listener = std::net::TcpListener::bind(endpoint).map_err(|e| {
         IndexerError::MetricsError(format!("admin endpoint {endpoint} failed to bind: {e}"))
@@ -138,10 +170,7 @@ pub(crate) fn bind(endpoint: SocketAddr) -> Result<std::net::TcpListener, Indexe
 }
 
 /// Serves a bound admin listener on a thread and runtime of its own.
-pub(crate) fn spawn(
-    listener: std::net::TcpListener,
-    handle: PrometheusHandle,
-) -> Result<(), IndexerError> {
+pub(crate) fn spawn(listener: std::net::TcpListener, scrape: Scrape) -> Result<(), IndexerError> {
     // the thread's start-up outcome: a failure fails zainod's start-up
     let (started, starting) = std::sync::mpsc::channel::<Result<(), String>>();
     std::thread::Builder::new()
@@ -162,7 +191,7 @@ pub(crate) fn spawn(
                     Err(e) => return report(&started, Err(format!("admin listener: {e}"))),
                 };
                 report(&started, Ok(()));
-                serve(listener, handle).await;
+                serve(listener, scrape).await;
             });
         })
         .map_err(|e| IndexerError::MetricsError(format!("failed to spawn admin thread: {e}")))?;
@@ -195,32 +224,35 @@ impl Drop for Stopped {
 }
 
 /// Whether the admin endpoint, once started, has stopped: zainod then runs
-/// with no `/metrics` or probes, which the indexer treats as a failure.
+/// with no probes or `/metrics`, which the indexer treats as a failure.
 pub(crate) fn stopped() -> bool {
     STOPPED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-async fn serve(listener: tokio::net::TcpListener, handle: PrometheusHandle) {
+async fn serve(listener: tokio::net::TcpListener, scrape: Scrape) {
     // The listener was bound before the recorder was installed (`metrics::init`),
     // so every sample recorded from here on has this loop, or a scrape, to drain it
-    let upkeep = handle.clone();
-    tokio::spawn(zaino_component::supervised(
-        zaino_component::CancellationToken::new(),
-        async move {
-            let mut tick = tokio::time::interval(UPKEEP_INTERVAL);
-            loop {
-                tick.tick().await;
-                upkeep.run_upkeep();
-            }
-        },
-        |reason| {
-            error!(%reason, "the metrics upkeep task ended");
-            STOPPED.store(true, std::sync::atomic::Ordering::Relaxed);
-        },
-    ));
+    #[cfg(feature = "prometheus")]
+    {
+        let upkeep = scrape.handle.clone();
+        tokio::spawn(zaino_component::supervised(
+            zaino_component::CancellationToken::new(),
+            async move {
+                let mut tick = tokio::time::interval(UPKEEP_INTERVAL);
+                loop {
+                    tick.tick().await;
+                    upkeep.run_upkeep();
+                }
+            },
+            |reason| {
+                error!(%reason, "the metrics upkeep task ended");
+                STOPPED.store(true, std::sync::atomic::Ordering::Relaxed);
+            },
+        ));
+    }
 
     let endpoint = listener.local_addr();
-    info!(endpoint = ?endpoint, "admin endpoint started: /metrics, /livez, /readyz");
+    info!(endpoint = ?endpoint, "admin endpoint started: {PATHS}");
 
     let connections = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
     loop {
@@ -237,12 +269,12 @@ async fn serve(listener: tokio::net::TcpListener, handle: PrometheusHandle) {
                 continue;
             }
         };
-        let handle = handle.clone();
+        let scrape = scrape.clone();
         tokio::spawn(async move {
             let _permit = permit;
             let service = service_fn(move |request| {
-                let handle = handle.clone();
-                async move { Ok::<_, Infallible>(route(&handle, &request).await) }
+                let scrape = scrape.clone();
+                async move { Ok::<_, Infallible>(route(&scrape, &request).await) }
             });
             // `timer` load-bearing: without it hyper drops its header-read timeout (slowloris)
             if let Err(error) = http1::Builder::new()
@@ -257,31 +289,36 @@ async fn serve(listener: tokio::net::TcpListener, handle: PrometheusHandle) {
     }
 }
 
+/// The scrape, rendered off the admin runtime: `render` walks every handle,
+/// and this thread answers probes.
+#[cfg(feature = "prometheus")]
+async fn metrics(scrape: &Scrape) -> Response<Full<Bytes>> {
+    let handle = scrape.handle.clone();
+    match tokio::task::spawn_blocking(move || {
+        crate::metrics::collect_process_metrics();
+        handle.render()
+    })
+    .await
+    {
+        Ok(scrape) => body(StatusCode::OK, EXPOSITION_CONTENT_TYPE, scrape),
+        Err(e) => {
+            error!(%e, "rendering the scrape panicked");
+            body(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                PLAIN_CONTENT_TYPE,
+                String::new(),
+            )
+        }
+    }
+}
+
 async fn route(
-    handle: &PrometheusHandle,
+    #[cfg_attr(not(feature = "prometheus"), expect(unused_variables))] scrape: &Scrape,
     request: &Request<hyper::body::Incoming>,
 ) -> Response<Full<Bytes>> {
     match request.uri().path() {
-        // Off the admin runtime: `render` walks every handle, and this thread answers probes
-        "/metrics" => {
-            let handle = handle.clone();
-            match tokio::task::spawn_blocking(move || {
-                crate::metrics::collect_process_metrics();
-                handle.render()
-            })
-            .await
-            {
-                Ok(scrape) => body(StatusCode::OK, EXPOSITION_CONTENT_TYPE, scrape),
-                Err(e) => {
-                    error!(%e, "rendering the scrape panicked");
-                    body(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        PLAIN_CONTENT_TYPE,
-                        String::new(),
-                    )
-                }
-            }
-        }
+        #[cfg(feature = "prometheus")]
+        "/metrics" => metrics(scrape).await,
         "/livez" => match is_fresh(last_heartbeat()) {
             true => body(StatusCode::OK, PLAIN_CONTENT_TYPE, "ok".to_string()),
             false => body(
@@ -317,6 +354,7 @@ const JSON_CONTENT_TYPE: &str = "application/json";
 /// Prometheus text exposition format
 ///
 /// - Load-bearing: Prometheus >= 3.0 drops a scrape with a blank `Content-Type`
+#[cfg(feature = "prometheus")]
 const EXPOSITION_CONTENT_TYPE: &str = "text/plain; version=0.0.4; charset=utf-8";
 
 const PLAIN_CONTENT_TYPE: &str = "text/plain; charset=utf-8";
@@ -341,15 +379,8 @@ mod tests {
     use zaino_component::{ComponentName, Health};
     use zaino_primitives::types::Height;
 
-    /// End-to-end over a real socket: bind, accept loop, hyper wiring, routing
-    #[tokio::test]
-    async fn the_admin_surface_answers_metrics_and_livez() {
-        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
-        let handle = recorder.handle();
-        metrics::with_local_recorder(&recorder, || {
-            metrics::counter!("zaino.test.total").increment(7);
-        });
-
+    /// The admin surface on a real socket: bind, accept loop, hyper wiring.
+    fn serving(scrape: Scrape) -> SocketAddr {
         let listener = bind(
             "127.0.0.1:0"
                 .parse()
@@ -360,26 +391,46 @@ mod tests {
             .local_addr()
             .expect("a bound listener has an address");
         let listener = tokio::net::TcpListener::from_std(listener).expect("the listener registers");
-        tokio::spawn(serve(listener, handle));
+        tokio::spawn(serve(listener, scrape));
+        endpoint
+    }
 
-        // The accept loop races the connect; retry rather than sleep a fixed guess
-        let get = |path: &'static str| async move {
-            for _ in 0..50 {
-                if let Ok(mut stream) = tokio::net::TcpStream::connect(endpoint).await {
-                    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-                    let request =
-                        format!("GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
-                    stream.write_all(request.as_bytes()).await.unwrap();
-                    let mut response = String::new();
-                    stream.read_to_string(&mut response).await.unwrap();
-                    return response;
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
+    /// The accept loop races the connect; retry rather than sleep a fixed guess
+    async fn get(endpoint: SocketAddr, path: &str) -> String {
+        for _ in 0..50 {
+            if let Ok(mut stream) = tokio::net::TcpStream::connect(endpoint).await {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                let request =
+                    format!("GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
+                stream.write_all(request.as_bytes()).await.unwrap();
+                let mut response = String::new();
+                stream.read_to_string(&mut response).await.unwrap();
+                return response;
             }
-            panic!("admin endpoint never accepted a connection on {endpoint}");
-        };
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("admin endpoint never accepted a connection on {endpoint}");
+    }
 
-        let metrics = get("/metrics").await;
+    /// The probes answer over a real socket, with or without a recorder.
+    async fn assert_probes_answer(endpoint: SocketAddr) {
+        assert!(get(endpoint, "/livez").await.starts_with("HTTP/1.1 200"));
+        let starting = get(endpoint, "/readyz").await;
+        assert!(starting.starts_with("HTTP/1.1 503"), "{starting}");
+        assert!(get(endpoint, "/nope").await.starts_with("HTTP/1.1 404"));
+    }
+
+    #[cfg(feature = "prometheus")]
+    #[tokio::test]
+    async fn the_admin_surface_answers_metrics_and_the_probes() {
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        metrics::with_local_recorder(&recorder, || {
+            metrics::counter!("zaino.test.total").increment(7);
+        });
+        let endpoint = serving(Scrape::of(handle));
+
+        let metrics = get(endpoint, "/metrics").await;
         assert!(metrics.starts_with("HTTP/1.1 200"), "{metrics}");
         assert!(metrics.contains("zaino_test_total 7"), "{metrics}");
         assert!(
@@ -388,10 +439,17 @@ mod tests {
                 .contains("content-type: text/plain; version=0.0.4"),
             "{metrics}"
         );
-        assert!(get("/livez").await.starts_with("HTTP/1.1 200"));
-        let starting = get("/readyz").await;
-        assert!(starting.starts_with("HTTP/1.1 503"), "{starting}");
-        assert!(get("/nope").await.starts_with("HTTP/1.1 404"));
+        assert_probes_answer(endpoint).await;
+    }
+
+    /// A build without `prometheus` answers the probes and has no `/metrics`.
+    #[cfg(not(feature = "prometheus"))]
+    #[tokio::test]
+    async fn the_admin_surface_answers_the_probes_without_metrics() {
+        let endpoint = serving(Scrape::absent());
+        assert_probes_answer(endpoint).await;
+        let metrics = get(endpoint, "/metrics").await;
+        assert!(metrics.starts_with("HTTP/1.1 404"), "{metrics}");
     }
 
     fn status(name: &'static str, lifecycle: Lifecycle, health: Health) -> ComponentStatus {

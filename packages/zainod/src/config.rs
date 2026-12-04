@@ -250,6 +250,9 @@ pub struct ServeConfig {
     pub stream_timeout_secs: u32,
     /// Items a stream buffers ahead of its client.
     pub stream_channel_size: u32,
+    /// MiB of encoded compact blocks kept in memory for every client to
+    /// share; 0 keeps none.
+    pub block_cache_mib: usize,
     /// The gRPC server.
     pub grpc: GrpcServerConfig,
     /// The JSON-RPC server; absent = not served.
@@ -261,6 +264,7 @@ impl Default for ServeConfig {
         Self {
             stream_timeout_secs: 30,
             stream_channel_size: 32,
+            block_cache_mib: 512,
             grpc: GrpcServerConfig {
                 listen_address: SocketAddr::from(([127, 0, 0, 1], 8137)),
                 tls: None,
@@ -315,7 +319,8 @@ impl ZainodConfig {
         };
         ServiceConfig {
             store,
-            chain_view: zaino_chain::ChainViewConfig::default(),
+            chain_view: zaino_chain::ChainViewConfig::default()
+                .with_frame_cache_bytes(self.serve.block_cache_mib.saturating_mul(1 << 20)),
             chain_head: zaino_chain_head::ChainHeadConfig::with_max_depth(
                 std::num::NonZeroU32::new(NONFINALISED_DEPTH).unwrap_or(std::num::NonZeroU32::MIN),
             ),

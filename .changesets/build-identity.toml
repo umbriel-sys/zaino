@@ -1,0 +1,17 @@
+[[changes]]
+crate = "zainod"
+kind = "feature"
+description = """
+`zainod --version` names the commit built, as `0.11.0+git.1a2b3c4d5`."""
+
+[[changes]]
+crate = "zainod"
+kind = "fix"
+description = """
+`GetLightdInfo`'s `buildDate` is the time of the commit built, in seconds since the Unix epoch, where it was `unknown` unless the build set `SOURCE_DATE_EPOCH`. The container image takes it as the `ZAINO_GIT_COMMIT_DATE` build argument, and the Nix package from the flake."""
+
+[[changes]]
+crate = "zainod"
+kind = "fix"
+description = """
+A build with no git installed completes, reporting its commit and branch as `unknown`, where the build script panicked."""

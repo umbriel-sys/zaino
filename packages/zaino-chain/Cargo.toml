@@ -9,7 +9,7 @@ license = { workspace = true }
 readme = { workspace = true }
 keywords = { workspace = true }
 categories = { workspace = true }
-version = "0.2.0"
+version = "0.3.0-rc.3"
 
 [features]
 default = []
@@ -61,10 +61,10 @@ futures = { workspace = true }
 zaino-source-mock = { workspace = true }
 zaino-chain-store-service = { workspace = true }
 zaino-chain-head-service = { workspace = true, features = ["address_history", "compact_blocks", "history_tree", "testing", "transactions", "tree_state", "txout_set"] }
-zaino-persistence = { path = "../zaino-persistence", features = ["testing"] }
+zaino-persistence = { workspace = true, features = ["testing"] }
 zaino-consensus = { workspace = true }
 tokio-util = { workspace = true }
-zaino-indexes = { path = "../zaino-indexes" }
+zaino-indexes = { workspace = true }
 prost.workspace = true
 
 [lints.rust]

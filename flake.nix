@@ -47,6 +47,7 @@
         # self.rev is set on clean trees; self.dirtyRev (with a "-dirty" suffix) on dirty trees.
         zainod = pkgs.zainod.override {
           gitCommit = self.rev or self.dirtyRev;
+          gitCommitDate = self.lastModified;
         };
 
         # Build env defined once in nix/package.nix; devShell reuses it via passthru

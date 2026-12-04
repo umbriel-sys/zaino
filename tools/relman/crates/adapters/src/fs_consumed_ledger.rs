@@ -3,6 +3,8 @@ use std::path::PathBuf;
 use relman_core::ports::{ConsumedLedgerStore, ConsumedLedgerStoreError};
 use relman_core::types::ConsumedLedger;
 
+use crate::fs_file::write_creating_parents;
+
 /// A [`ConsumedLedgerStore`] over a single real file (the resolved
 /// `consumed_ledger` path).
 ///
@@ -46,10 +48,7 @@ impl ConsumedLedgerStore for FsConsumedLedgerStore {
     }
 
     fn write(&self, ledger: &ConsumedLedger) -> Result<(), ConsumedLedgerStoreError> {
-        if let Some(parent) = self.path.parent() {
-            std::fs::create_dir_all(parent).map_err(|source| self.io_err(source))?;
-        }
-        std::fs::write(&self.path, ledger.to_toml()).map_err(|source| self.io_err(source))
+        write_creating_parents(&self.path, &ledger.to_toml()).map_err(|source| self.io_err(source))
     }
 }
 

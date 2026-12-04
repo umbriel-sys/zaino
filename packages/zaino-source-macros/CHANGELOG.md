@@ -13,10 +13,9 @@ and this library adheres to Rust's notion of
 ### Removed
 ### Fixed
 
-## [0.1.2] - 2026-11-21
+## [0.1.2] - 2026-10-09
 ### Internal
-- Denies panicking code in production.
-- A usage guide (`usage.md`); doc links that rustdoc could not resolve are plain names.
+- The packaged crate carries the workspace README, whose crate-guide index now lists zaino-chain. No code change: the crate is otherwise byte-identical, and a published version cannot be reused with different content.
 
 ## [0.1.1] - 2026-09-26
 ### Internal

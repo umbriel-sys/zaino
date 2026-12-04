@@ -11,6 +11,7 @@ pub struct ReleaseOptions {
     root_manifest: WorkspacePath,
     workspace_changelog: WorkspacePath,
     consumed_ledger: WorkspacePath,
+    released_versions: WorkspacePath,
 }
 
 impl ReleaseOptions {
@@ -20,13 +21,21 @@ impl ReleaseOptions {
         root_manifest: WorkspacePath,
         workspace_changelog: WorkspacePath,
         consumed_ledger: WorkspacePath,
+        released_versions: WorkspacePath,
     ) -> Self {
         Self {
             changesets_dir,
             root_manifest,
             workspace_changelog,
             consumed_ledger,
+            released_versions,
         }
+    }
+
+    /// The release baseline: the last released version of each crate, which
+    /// every next version is derived from.
+    pub fn released_versions(&self) -> &WorkspacePath {
+        &self.released_versions
     }
 
     /// Directory holding the pending `.changesets/` files.

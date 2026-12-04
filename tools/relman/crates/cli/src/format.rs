@@ -32,7 +32,7 @@ pub fn bump_table(table: &BumpTable) -> String {
         out.push_str(&format!(
             "{:<name_width$}  {} → {}  ({})\n",
             bump.crate_name().as_str(),
-            bump.current(),
+            bump.current_label(),
             bump.next(),
             bump.bump().as_str(),
         ));

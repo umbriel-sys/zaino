@@ -9,7 +9,7 @@ license = { workspace = true }
 readme = { workspace = true }
 keywords = { workspace = true }
 categories = { workspace = true }
-version = "0.3.0"
+version = "0.4.0-rc.3"
 
 [features]
 default = []
@@ -63,6 +63,7 @@ zaino-chain-head-service = { path = ".", features = [
     "transactions",
     "txout_set",
     "address_history",
+    "compact_blocks",
     "tree_state",
     "history_tree",
 ] }

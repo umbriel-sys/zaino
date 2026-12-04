@@ -1,10 +1,17 @@
 name: Container image
 
-# Started by hand: builds the zainod images from docker/Dockerfile. Pushing
-# needs the DOCKERHUB_USERNAME and DOCKERHUB_ACCESS_TOKEN secrets; without
-# `push` the build only verifies the image.
+# Builds the zainod images from docker/Dockerfile. Started by hand, on the
+# release tag, to push: that needs the DOCKERHUB_USERNAME and
+# DOCKERHUB_ACCESS_TOKEN secrets. Called by `Release checks` without `push`,
+# which only verifies the image builds.
 on:
   workflow_dispatch:
+    inputs:
+      push:
+        description: Push the built images to Docker Hub
+        type: boolean
+        default: false
+  workflow_call:
     inputs:
       push:
         description: Push the built images to Docker Hub
@@ -29,6 +36,9 @@ jobs:
             features: no_tls_use_unencrypted_traffic
     steps:
       - uses: actions/checkout@v7
+
+      - id: commit
+        run: echo "date=$(git log -1 --format=%ct)" >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-buildx-action@v4
 
@@ -62,5 +72,6 @@ jobs:
             CARGO_FEATURES=${{ matrix.features }}
             ZAINO_GIT_COMMIT_ID=${{ github.sha }}
             ZAINO_GIT_BRANCH=${{ github.ref_name }}
+            ZAINO_GIT_COMMIT_DATE=${{ steps.commit.outputs.date }}
           cache-from: type=gha,scope=${{ matrix.variant }}
           cache-to: type=gha,scope=${{ matrix.variant }},mode=max

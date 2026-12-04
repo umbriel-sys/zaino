@@ -21,19 +21,19 @@ use anyhow::{Context, Result, bail};
 use clap::Parser;
 
 use relman_adapters::{
-    CargoMetadataWorkspace, FsChangelogStore, FsChangesetStore, FsConsumedLedgerStore, GitVcs,
-    RandomSlugSource, RandomUidSource, TomlEditManifestEditor,
+    CargoMetadataWorkspace, FsChangelogStore, FsChangesetStore, FsConsumedLedgerStore,
+    FsReleasedVersionsStore, GitVcs, RandomSlugSource, RandomUidSource, TomlEditManifestEditor,
 };
 use relman_cli::{ChangesetCommandError, Cli, Command, Ctx, commands};
 use relman_core::ports::{
     ApplyBump, Changelog, ChangelogStore, ChangesetCheck, ChangesetStore, Changesets, Clock,
-    ConsumedLedgerStore, ManifestEditor, ReleaseArtifacts, SlugSource, UidSource, Versions,
-    Workspace,
+    ConsumedLedgerStore, Guards, ManifestEditor, ReleaseArtifacts, ReleasedVersionsStore,
+    SlugSource, UidSource, Versions, Workspace,
 };
 use relman_core::types::{CrateName, DateTime, Utc};
 use relman_domain::services::{
     AboutService, BumpService, ChangelogService, ChangesetCheckService, ChangesetService,
-    ReleaseArtifactsService, VersionService,
+    GuardService, ReleaseArtifactsService, VersionService,
 };
 
 /// The repo-committed manifest, discovered by walking up from the current
@@ -187,11 +187,22 @@ fn with_ctx<E: Into<Failure>>(f: impl FnOnce(&Ctx) -> Result<(), E>) -> Result<(
         .collect();
     let root_manifest = root_dir.join(config.options().root_manifest().as_path());
     let workspace = Arc::new(CargoMetadataWorkspace::new(root_manifest.clone(), governed));
+    // The release baseline: what every next version is counted from, and what
+    // a final release rewrites.
+    let released: Arc<dyn ReleasedVersionsStore> = Arc::new(FsReleasedVersionsStore::new(
+        root_dir.join(config.options().released_versions().as_path()),
+    ));
     let versions: Arc<dyn Versions> = Arc::new(VersionService::new(
         config.clone(),
         store.clone(),
         workspace.clone(),
+        released.clone(),
         ledger.clone(),
+    ));
+    let guards: Arc<dyn Guards> = Arc::new(GuardService::new(
+        config.clone(),
+        workspace.clone(),
+        released,
     ));
 
     // Applies the derived table to the manifests via format-preserving edits,
@@ -216,11 +227,18 @@ fn with_ctx<E: Into<Failure>>(f: impl FnOnce(&Ctx) -> Result<(), E>) -> Result<(
     // plans for CI to apply — reuses the derived table, the changesets, and the
     // crate graph, and mutates nothing.
     let workspace_port: Arc<dyn Workspace> = workspace;
+    let unpublished: BTreeSet<CrateName> = config
+        .targets()
+        .iter()
+        .filter(|target| !target.publish())
+        .map(|target| target.name().clone())
+        .collect();
     let release_artifacts: Arc<dyn ReleaseArtifacts> = Arc::new(ReleaseArtifactsService::new(
         versions.clone(),
         store.clone(),
         workspace_port,
         ledger.clone(),
+        unpublished,
     ));
 
     let changeset_check: Arc<dyn ChangesetCheck> = Arc::new(ChangesetCheckService::new(
@@ -234,6 +252,7 @@ fn with_ctx<E: Into<Failure>>(f: impl FnOnce(&Ctx) -> Result<(), E>) -> Result<(
         changesets,
         changeset_check,
         versions,
+        guards,
         apply_bump,
         changelog,
         release_artifacts,

@@ -3,6 +3,30 @@ targets = []
 all-features = false
 no-default-features = false
 
+[advisories]
+# Each has no patched version and reaches Zaino only through the zebra crates.
+ignore = [
+    { id = "RUSTSEC-2025-0141", reason = "bincode is unmaintained: a dependency of zebra-state" },
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained: zebra-chain's public types use it" },
+    { id = "RUSTSEC-2026-0542", reason = "humantime is unmaintained: a dependency of zebra-chain" },
+    { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek's AVX-512 backend only: Zaino does not build with it; a dependency of zebra-chain" },
+]
+
+[licenses]
+# Every licence in the dependency graph; a new one fails the check.
+allow = [
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "CC0-1.0",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Zlib",
+]
+
 [bans]
 multiple-versions = "warn"
 wildcards = "allow"

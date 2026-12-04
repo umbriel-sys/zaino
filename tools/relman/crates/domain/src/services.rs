@@ -4,6 +4,7 @@ mod changelog;
 mod changeset_check;
 mod changesets;
 mod entries;
+mod guards;
 mod release_artifacts;
 mod versions;
 
@@ -12,5 +13,6 @@ pub use apply_bump::BumpService;
 pub use changelog::ChangelogService;
 pub use changeset_check::ChangesetCheckService;
 pub use changesets::ChangesetService;
+pub use guards::GuardService;
 pub use release_artifacts::ReleaseArtifactsService;
 pub use versions::VersionService;

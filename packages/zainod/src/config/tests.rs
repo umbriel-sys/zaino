@@ -237,6 +237,7 @@ max_cost_bytes = 50000000
 [serve]
 stream_timeout_secs = 5
 stream_channel_size = 8
+block_cache_mib = 128
 
 [serve.grpc]
 listen_address = "127.0.0.1:9000"
@@ -275,6 +276,12 @@ listen_address = "127.0.0.1:9002"
     );
     assert_eq!(config.mempool.max_cost_bytes, Some(50_000_000));
     assert_eq!(config.serve.stream_timeout_secs, 5);
+    assert_eq!(config.serve.block_cache_mib, 128);
+    assert_eq!(
+        config.service_config().chain_view.frame_cache_bytes,
+        128 << 20,
+        "the cache size reaches the chain view"
+    );
     assert_eq!(config.serve.grpc.limits.max_concurrent_streams.get(), 8);
     let jsonrpc = config.serve.jsonrpc.as_ref().expect("served");
     assert_eq!(jsonrpc.listen_address.port(), 9001);

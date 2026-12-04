@@ -1,4 +1,3 @@
-consumed_in = "zainod-0-11-0"
 [[changes]]
 crate = "zaino-chain-head"
 kind = "feature"

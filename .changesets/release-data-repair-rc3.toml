@@ -1,0 +1,2 @@
+[empty]
+reason = "Release data only, no crate changes: the release baseline is seeded with the versions on crates.io, the changesets and changelogs of the 0.10.2 release (cut from a branch and never merged back) are restored, the changesets wrongly consumed into 0.11.0 are pending again, and the manifests carry the rc.3 versions."

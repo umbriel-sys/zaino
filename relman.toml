@@ -17,6 +17,9 @@ root_manifest       = "Cargo.toml"
 workspace_changelog = "CHANGELOG.md"
 # The consumed-UID ledger: every already-shipped changeset id.
 consumed_ledger     = ".release/consumed-ledger.toml"
+# The release baseline: the last released version of each crate. Every next
+# version is derived from it, never from a manifest; a final release rewrites it.
+released_versions   = ".release/released-versions.toml"
 
 # Per target: `changelog` defaults to `<path>/CHANGELOG.md`; `publish` to true.
 
@@ -71,7 +74,6 @@ path = "packages/zaino-mempool-service"
 [[target]]
 name = "zaino-component"
 path = "packages/zaino-component"
-publish = false
 
 [[target]]
 name = "zaino-source-macros"
@@ -112,22 +114,18 @@ path = "packages/zaino-service"
 [[target]]
 name = "zaino-persistence"
 path = "packages/zaino-persistence"
-publish = false
 
 [[target]]
 name = "zaino-persistence-lsm-tree"
 path = "packages/zaino-persistence-lsm-tree"
-publish = false
 
 [[target]]
 name = "zaino-logging"
 path = "packages/zaino-logging"
-publish = false
 
 [[target]]
 name = "zaino-async"
 path = "packages/zaino-async"
-publish = false
 
 [[target]]
 name = "zaino-source-mock"

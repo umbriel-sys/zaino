@@ -1,0 +1,21 @@
+# The last released version of each crate. relman derives every next
+# version from this file and rewrites it at each final release
+# (`relman changeset consume`). Do not edit by hand.
+zaino-address = "0.1.3"
+zaino-chain = "0.2.0"
+zaino-chain-head = "0.3.0"
+zaino-chain-head-service = "0.3.0"
+zaino-chain-store = "0.2.0"
+zaino-component = "0.1.0"
+zaino-consensus = "0.2.1"
+zaino-encoding = "0.1.2"
+zaino-mempool = "0.2.3"
+zaino-mempool-service = "0.2.3"
+zaino-primitives = "0.4.0"
+zaino-proto = "0.6.2"
+zaino-rpc = "0.4.0"
+zaino-source = "0.3.0"
+zaino-source-macros = "0.1.2"
+zaino-source-zebra = "0.2.3"
+zaino-state = "0.11.0"
+zainod = "0.10.2"

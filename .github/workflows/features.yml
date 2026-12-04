@@ -22,7 +22,7 @@ jobs:
         env:
           RUSTFLAGS: -D warnings
 
-      # Recorder, admin listener & metric registration contracts compile only under `prometheus`
+      # Recorder, `/metrics` & metric registration contracts compile only under `prometheus`
       - uses: taiki-e/install-action@nextest
 
       - run: cargo nextest run --locked -p zainod --features prometheus --no-fail-fast

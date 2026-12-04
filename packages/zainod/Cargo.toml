@@ -1,6 +1,6 @@
 [package]
 name = "zainod"
-version = "0.11.0"
+version = "0.11.0-rc.3"
 description = "Crate containing the Zaino Indexer binary."
 authors = { workspace = true }
 repository = { workspace = true }
@@ -20,7 +20,10 @@ name = "zainodlib"
 path = "src/lib.rs"
 
 [features]
-default = []
+default = ["health"]
+
+# The admin listener: /livez and /readyz.
+health = ["dep:hyper", "dep:hyper-util"]
 
 # TEST-ONLY seam: non-finalised depth 1001 -> 100 (NFS tests mine no 1k-block chain)
 fast-test-seam = []
@@ -31,8 +34,8 @@ no_tls_use_unencrypted_traffic = ["tonic/tls-native-roots"]
 # Operator build: no TLS + Prometheus metrics endpoint.
 no_tls_with_prometheus = ["no_tls_use_unencrypted_traffic", "prometheus"]
 
-# Prometheus /metrics scrape endpoint.
-prometheus = ["dep:metrics-exporter-prometheus", "dep:metrics-process", "dep:hyper", "dep:hyper-util"]
+# Prometheus /metrics scrape endpoint, on the admin listener.
+prometheus = ["health", "dep:metrics-exporter-prometheus", "dep:metrics-process"]
 
 # DANGER: allows the JSON-RPC server to bind to a public (non-private,
 # non-loopback) address. The JSON-RPC interface has NO transport encryption and
@@ -61,7 +64,8 @@ tracing = { workspace = true }
 http = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 
-# Metrics: the names are always emitted; the exporter is behind "prometheus"
+# Metrics: the names are always emitted; the exporter is behind "prometheus",
+# the listener (hyper) behind "health"
 metrics = { workspace = true }
 metrics-exporter-prometheus = { workspace = true, optional = true }
 metrics-process = { workspace = true, optional = true }
@@ -98,7 +102,7 @@ zaino-source-zebra = { workspace = true, features = ["tracing"] }
 zaino-source-zcash-rpc.workspace = true
 bytes.workspace = true
 zcash_address.workspace = true
-zaino-persistence-lsm-tree = { path = "../zaino-persistence-lsm-tree" }
+zaino-persistence-lsm-tree = { workspace = true }
 base64 = "0.22"
 subtle = "2.6"
 rand = "0.9"
@@ -109,7 +113,7 @@ zaino-encoding.workspace = true
 [dev-dependencies]
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["test-util", "macros"] }
-zaino-persistence-lsm-tree = { path = "../zaino-persistence-lsm-tree", features = ["testing"] }
+zaino-persistence-lsm-tree = { workspace = true, features = ["testing"] }
 zaino-source-mock.workspace = true
 zcash_address = { workspace = true }
 zcash_protocol = { workspace = true }

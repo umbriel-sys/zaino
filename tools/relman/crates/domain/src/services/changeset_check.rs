@@ -172,6 +172,7 @@ mod tests {
             path("Cargo.toml"),
             path("CHANGELOG.md"),
             path(".release/consumed-ledger.toml"),
+            path(".release/released-versions.toml"),
         );
         let targets = vec![
             Target::new(

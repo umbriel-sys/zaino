@@ -1,6 +1,6 @@
 use clap::{Args as ClapArgs, Subcommand};
 
-use relman_core::ports::{ChangesetsError, CheckError};
+use relman_core::ports::{ChangesetsError, CheckError, DeriveError};
 use relman_core::types::{EmptyDescription, InvalidCycleId};
 
 use crate::context::Ctx;
@@ -75,6 +75,10 @@ pub enum ChangesetCommandError {
     /// The check could not run because of an infrastructure failure.
     #[error("changeset check could not run")]
     Check(#[from] CheckError),
+    /// The versions could not be derived, or the release baseline read or
+    /// written: the release rules went unchecked, or the release unrecorded.
+    #[error("the release versions could not be worked out")]
+    Derive(#[from] DeriveError),
 }
 
 impl ChangesetCommandError {

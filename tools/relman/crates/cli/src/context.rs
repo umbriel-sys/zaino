@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use relman_core::ports::{
-    ApplyBump, Changelog, ChangesetCheck, Changesets, ReleaseArtifacts, Versions,
+    ApplyBump, Changelog, ChangesetCheck, Changesets, Guards, ReleaseArtifacts, Versions,
 };
 
 /// The repo-bound driving ports the CLI needs, injected by the binary's
@@ -12,6 +12,7 @@ pub struct Ctx {
     pub changesets: Arc<dyn Changesets>,
     pub changeset_check: Arc<dyn ChangesetCheck>,
     pub versions: Arc<dyn Versions>,
+    pub guards: Arc<dyn Guards>,
     pub apply_bump: Arc<dyn ApplyBump>,
     pub changelog: Arc<dyn Changelog>,
     pub release_artifacts: Arc<dyn ReleaseArtifacts>,

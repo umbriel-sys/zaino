@@ -181,6 +181,11 @@ async fn the_tip_and_the_daemons_facts_are_served() {
         .into_inner();
     assert_eq!(info.block_height, u64::from(SERVED));
     assert_eq!(info.version, env!("CARGO_PKG_VERSION"));
+    assert!(
+        info.build_date.parse::<u64>().is_ok(),
+        "build_date is seconds since the epoch: {}",
+        info.build_date
+    );
     assert_eq!(info.zcashd_build, "test-build");
     assert_eq!(info.zcashd_subversion, "/Test:1.0/");
     assert_eq!(info.donation_address, "donate-here");

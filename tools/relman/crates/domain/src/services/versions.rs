@@ -3,33 +3,40 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use relman_config::ReleaseConfig;
-use relman_core::ports::{ChangesetStore, DeriveError, Versions, Workspace};
+use relman_core::ports::{ChangesetStore, DeriveError, ReleasedVersionsStore, Versions, Workspace};
 use relman_core::types::{
     Bump, BumpTable, ChangeKind, Changeset, ChangesetError, ConsumedLedger, CrateBump, CrateName,
-    StoredChangeset, Version,
+    ReleasedVersions, StoredChangeset, Version,
 };
 
 use super::entries::unshipped_entries;
 
-/// Derives the per-crate version [`BumpTable`] from the accumulated changesets
-/// and the workspace crate graph. Implements the [`Versions`] driving port over
-/// the [`ChangesetStore`] and [`Workspace`] driven ports and the loaded
+/// Derives the per-crate version [`BumpTable`] from the release baseline, the
+/// accumulated changesets and the workspace crate graph. Implements the
+/// [`Versions`] driving port over the [`ChangesetStore`],
+/// [`ReleasedVersionsStore`] and [`Workspace`] driven ports and the loaded
 /// [`ReleaseConfig`].
 ///
 /// The derivation is deterministic and read-only over the *whole* `.changesets/`
-/// set (it never consumes or clears):
+/// set (it never consumes or clears). Every version is counted from the
+/// baseline, never from a manifest, so a manifest left behind by an unmerged
+/// release, or carrying a release-candidate suffix, changes nothing:
 ///
-/// 1. **Direct bumps** — group every `[[changes]]` entry by crate, take the
+/// 1. **First releases** — a target the baseline does not hold takes `0.1.0`,
+///    whatever its changesets say.
+/// 2. **Direct bumps** — group every `[[changes]]` entry by crate, take the
 ///    highest [`ChangeKind`], and map it to a [`Bump`] against the crate's
-///    current version (applying the pre-1.0 relaxation).
-/// 2. **Transitive bumps** — to a fixpoint, any governed dependent whose
-///    declared requirement no longer matches a bumped dependency's *new*
-///    version needs its `Cargo.toml` updated, forcing at least a `Patch` bump.
-///    [`semver::VersionReq::matches`] handles 0.x and 1.x boundaries uniformly.
+///    released version (applying the pre-1.0 relaxation).
+/// 3. **Transitive bumps** — to a fixpoint, a released dependent was published
+///    requiring each dependency at its released version (`^x.y.z`). When a
+///    dependency's next version falls outside that, or the dependency is
+///    first released now, the dependent's manifest must change, forcing at
+///    least a `Patch` bump.
 pub struct VersionService {
     config: ReleaseConfig,
     store: Arc<dyn ChangesetStore>,
     workspace: Arc<dyn Workspace>,
+    released: Arc<dyn ReleasedVersionsStore>,
     /// The already-shipped changeset ids to exclude, on top of the per-file
     /// `consumed_in` mark. A pure derivation input, loaded once at the CLI
     /// boundary and held here so the service stays unit-testable in memory.
@@ -50,14 +57,32 @@ impl VersionService {
         config: ReleaseConfig,
         store: Arc<dyn ChangesetStore>,
         workspace: Arc<dyn Workspace>,
+        released: Arc<dyn ReleasedVersionsStore>,
         ledger: ConsumedLedger,
     ) -> Self {
         Self {
             config,
             store,
             workspace,
+            released,
             ledger,
         }
+    }
+
+    /// A service released at every version `workspace`'s manifests carry: a
+    /// repository whose last release is merged and that has cut no candidate.
+    #[cfg(test)]
+    pub(crate) fn released_as_manifests<W: Workspace + 'static>(
+        config: ReleaseConfig,
+        store: Arc<dyn ChangesetStore>,
+        workspace: Arc<W>,
+        ledger: ConsumedLedger,
+    ) -> Self {
+        let released = workspace.versions().expect("mock versions");
+        let released = relman_core::mocks::MapReleasedVersionsStore::with_released(
+            released.into_iter().collect(),
+        );
+        Self::new(config, store, workspace, Arc::new(released), ledger)
     }
 
     /// Whether `name` is a governed target declared in `relman.toml`.
@@ -90,128 +115,174 @@ impl VersionService {
         Ok(inputs)
     }
 
-    /// The current version of `name`, or a typed error if the workspace has none.
-    fn current<'v>(
-        &self,
-        name: &CrateName,
-        versions: &'v BTreeMap<CrateName, Version>,
-    ) -> Result<&'v Version, DeriveError> {
-        versions
-            .get(name)
-            .ok_or_else(|| DeriveError::MissingVersion {
-                crate_name: name.as_str().to_owned(),
-            })
-    }
-
-    /// The next version `name` would take under `chosen`, if it bumps at all.
+    /// The next version `name` takes under `chosen`, if it is released at all.
     fn next_version(
-        &self,
         name: &CrateName,
         chosen: &BTreeMap<CrateName, Bump>,
-        versions: &BTreeMap<CrateName, Version>,
-    ) -> Result<Option<Version>, DeriveError> {
-        match chosen.get(name) {
-            Some(bump) => Ok(Some(bump.apply(self.current(name, versions)?))),
-            None => Ok(None),
-        }
+        released: &ReleasedVersions,
+    ) -> Option<Version> {
+        let bump = chosen.get(name)?;
+        Some(match released.get(name) {
+            Some(current) => bump.apply(current),
+            None => Bump::first_release(),
+        })
     }
 
-    /// Grow `chosen` to a fixpoint: every governed dependent whose requirement
-    /// fails to match a bumped dependency's new version gains at least a
-    /// `Patch`. Since `Patch` is the minimum bump, this only ever *adds* crates
-    /// — it never lowers an existing (possibly larger) bump.
+    /// Why a released dependent of `dependency` must be released again, if it
+    /// must: its published manifest requires `dependency` at its released
+    /// version, which `dependency`'s next version no longer satisfies, or
+    /// names no version of it at all because it was never released.
+    fn crossing(
+        dependency: &CrateName,
+        chosen: &BTreeMap<CrateName, Bump>,
+        released: &ReleasedVersions,
+    ) -> Option<String> {
+        let next = Self::next_version(dependency, chosen, released)?;
+        let Some(current) = released.get(dependency) else {
+            return Some(format!(
+                "dependency `{dependency}` is first released, at {next}"
+            ));
+        };
+        let requirement = current.compatible_requirement();
+        (!requirement.matches(next.as_semver())).then(|| {
+            format!(
+                "dependency `{dependency}` {current}→{next} crossed the requirement `{requirement}`"
+            )
+        })
+    }
+
+    /// Grow `chosen` to a fixpoint: every released dependent a dependency's
+    /// next version [crosses](Self::crossing) gains at least a `Patch`. Since
+    /// `Patch` is the minimum bump, this only ever *adds* crates — it never
+    /// lowers an existing (possibly larger) bump.
     fn apply_transitive(
-        &self,
         chosen: &mut BTreeMap<CrateName, Bump>,
-        internal_deps: &BTreeMap<CrateName, Vec<(CrateName, semver::VersionReq)>>,
-        versions: &BTreeMap<CrateName, Version>,
-    ) -> Result<(), DeriveError> {
+        internal_deps: &BTreeMap<CrateName, Vec<CrateName>>,
+        released: &ReleasedVersions,
+    ) {
         loop {
             let mut changed = false;
-            for (dependent, edges) in internal_deps {
+            for (dependent, dependencies) in internal_deps {
                 if chosen.contains_key(dependent) {
                     continue; // Already bumping; a crossing cannot lower it.
                 }
-                for (dependency, req) in edges {
-                    let Some(dep_next) = self.next_version(dependency, chosen, versions)? else {
-                        continue; // Dependency does not bump.
-                    };
-                    if !req.matches(dep_next.as_semver()) {
-                        chosen.insert(dependent.clone(), Bump::Patch);
-                        changed = true;
-                        break;
-                    }
+                if dependencies
+                    .iter()
+                    .any(|dependency| Self::crossing(dependency, chosen, released).is_some())
+                {
+                    chosen.insert(dependent.clone(), Bump::Patch);
+                    changed = true;
                 }
             }
             if !changed {
-                return Ok(());
+                return;
             }
         }
     }
 
-    /// Explain each transitive crossing: for every bumping dependent, the
-    /// bumped dependencies whose new version escaped its declared requirement.
-    /// Runs after the fixpoint so every referenced `next` version is final.
+    /// Explain each transitive crossing, for every released dependent that
+    /// bumps. Runs after the fixpoint so every referenced next version is
+    /// final. A first release needs no explanation beyond being one.
     fn transitive_reasons(
-        &self,
         chosen: &BTreeMap<CrateName, Bump>,
-        internal_deps: &BTreeMap<CrateName, Vec<(CrateName, semver::VersionReq)>>,
-        versions: &BTreeMap<CrateName, Version>,
-    ) -> Result<BTreeMap<CrateName, Vec<String>>, DeriveError> {
+        internal_deps: &BTreeMap<CrateName, Vec<CrateName>>,
+        released: &ReleasedVersions,
+    ) -> BTreeMap<CrateName, Vec<String>> {
         let mut reasons: BTreeMap<CrateName, Vec<String>> = BTreeMap::new();
-        for (dependent, edges) in internal_deps {
-            if !chosen.contains_key(dependent) {
+        for (dependent, dependencies) in internal_deps {
+            if !chosen.contains_key(dependent) || released.get(dependent).is_none() {
                 continue;
             }
-            for (dependency, req) in edges {
-                let Some(dep_next) = self.next_version(dependency, chosen, versions)? else {
-                    continue;
-                };
-                if !req.matches(dep_next.as_semver()) {
-                    let dep_current = self.current(dependency, versions)?;
-                    reasons.entry(dependent.clone()).or_default().push(format!(
-                        "dependency `{dependency}` {dep_current}→{dep_next} crossed the requirement `{req}`"
-                    ));
+            for dependency in dependencies {
+                if let Some(reason) = Self::crossing(dependency, chosen, released) {
+                    reasons.entry(dependent.clone()).or_default().push(reason);
                 }
             }
         }
-        Ok(reasons)
+        reasons
     }
 }
 
 impl Versions for VersionService {
     fn derive(&self) -> Result<BumpTable, DeriveError> {
-        let versions = self.workspace.versions()?;
+        let released = self.released.read()?;
         let internal_deps = self.workspace.internal_deps()?;
         let direct = self.collect_direct()?;
 
-        // Direct bumps: highest kind → bump against the crate's current version.
+        // A target with no release is first released; a released one bumps by
+        // its highest kind, counted from its released version.
         let mut chosen: BTreeMap<CrateName, Bump> = BTreeMap::new();
-        for (name, kind) in &direct.highest_kind {
-            let current = self.current(name, &versions)?;
-            chosen.insert(name.clone(), Bump::from_kind(*kind, current));
+        for target in self.config.targets() {
+            let name = target.name();
+            match (released.get(name), direct.highest_kind.get(name)) {
+                (None, _) => {
+                    chosen.insert(name.clone(), Bump::First);
+                }
+                (Some(current), Some(kind)) => {
+                    chosen.insert(name.clone(), Bump::from_kind(*kind, current));
+                }
+                (Some(_), None) => {}
+            }
         }
 
-        self.apply_transitive(&mut chosen, &internal_deps, &versions)?;
-        let transitive = self.transitive_reasons(&chosen, &internal_deps, &versions)?;
+        Self::apply_transitive(&mut chosen, &internal_deps, &released);
+        let transitive = Self::transitive_reasons(&chosen, &internal_deps, &released);
 
-        // Assemble in config-target order, only crates that bump. Reasons are
-        // direct descriptions first, then transitive explanations.
+        // Assemble in config-target order, only crates that are released.
+        // Reasons are direct descriptions first, then transitive explanations.
         let mut bumps = Vec::new();
         for target in self.config.targets() {
             let name = target.name();
             let Some(bump) = chosen.get(name) else {
                 continue;
             };
-            let current = self.current(name, &versions)?.clone();
-            let next = bump.apply(&current);
             let mut reasons = direct.reasons.get(name).cloned().unwrap_or_default();
             if let Some(extra) = transitive.get(name) {
                 reasons.extend(extra.iter().cloned());
             }
-            bumps.push(CrateBump::new(name.clone(), current, next, *bump, reasons));
+            bumps.push(match released.get(name) {
+                Some(current) => CrateBump::new(
+                    name.clone(),
+                    current.clone(),
+                    bump.apply(current),
+                    *bump,
+                    reasons,
+                ),
+                None => CrateBump::first_release(name.clone(), reasons),
+            });
         }
         Ok(BumpTable::new(bumps))
+    }
+
+    fn release_versions(
+        &self,
+        table: &BumpTable,
+    ) -> Result<Vec<(CrateName, Version)>, DeriveError> {
+        let released = self.released.read()?;
+        self.config
+            .targets()
+            .iter()
+            .map(|target| {
+                let name = target.name();
+                table
+                    .get(name)
+                    .map(CrateBump::next)
+                    .or_else(|| released.get(name))
+                    .map(|version| (name.clone(), version.clone()))
+                    .ok_or_else(|| DeriveError::MissingVersion {
+                        crate_name: name.as_str().to_owned(),
+                    })
+            })
+            .collect()
+    }
+
+    fn record_release(&self, table: &BumpTable) -> Result<(), DeriveError> {
+        let mut released = self.released.read()?;
+        for bump in table.bumps() {
+            released.record(bump.crate_name().clone(), bump.next().released());
+        }
+        self.released.write(&released)?;
+        Ok(())
     }
 
     fn unfilled_templates(&self) -> Result<Vec<PathBuf>, DeriveError> {
@@ -249,8 +320,8 @@ impl Versions for VersionService {
 mod tests {
     use super::*;
 
-    use relman_core::mocks::{MapChangesetStore, MapWorkspace};
-    use relman_core::ports::ChangesetStore;
+    use relman_core::mocks::{MapChangesetStore, MapReleasedVersionsStore, MapWorkspace};
+    use relman_core::ports::{ChangesetStore, ReleasedVersionsStore};
     use relman_core::types::{
         ConsumedLedger, CycleId, ReleaseOptions, Slug, Target, Uid, WorkspacePath,
     };
@@ -261,10 +332,6 @@ mod tests {
 
     fn version(raw: &str) -> Version {
         Version::parse(raw).expect("valid version")
-    }
-
-    fn req(raw: &str) -> semver::VersionReq {
-        semver::VersionReq::parse(raw).expect("valid version req")
     }
 
     fn path(raw: &str) -> WorkspacePath {
@@ -287,6 +354,7 @@ mod tests {
             path("Cargo.toml"),
             path("CHANGELOG.md"),
             path(".release/consumed-ledger.toml"),
+            path(".release/released-versions.toml"),
         );
         ReleaseConfig::for_test(options, names.iter().map(|n| target(n)).collect())
     }
@@ -306,12 +374,7 @@ mod tests {
         store: Arc<dyn ChangesetStore>,
         workspace: MapWorkspace,
     ) -> VersionService {
-        VersionService::new(
-            config(names),
-            store,
-            Arc::new(workspace),
-            ConsumedLedger::default(),
-        )
+        service_with_ledger(names, store, workspace, ConsumedLedger::default())
     }
 
     /// As [`service`], but with a pre-populated consumed-UID ledger.
@@ -321,8 +384,34 @@ mod tests {
         workspace: MapWorkspace,
         ledger: ConsumedLedger,
     ) -> VersionService {
-        VersionService::new(config(names), store, Arc::new(workspace), ledger)
+        VersionService::released_as_manifests(config(names), store, Arc::new(workspace), ledger)
     }
+
+    /// As [`service`], but released at `released` whatever the manifests carry.
+    fn service_released_at(
+        names: &[&str],
+        store: Arc<dyn ChangesetStore>,
+        workspace: MapWorkspace,
+        released: &[(&str, &str)],
+    ) -> (VersionService, Arc<MapReleasedVersionsStore>) {
+        let baseline = Arc::new(MapReleasedVersionsStore::with_released(
+            released
+                .iter()
+                .map(|(n, v)| (name(n), version(v)))
+                .collect(),
+        ));
+        let service = VersionService::new(
+            config(names),
+            store,
+            Arc::new(workspace),
+            baseline.clone(),
+            ConsumedLedger::default(),
+        );
+        (service, baseline)
+    }
+
+    const BREAKING_STATE: &str =
+        "[[changes]]\ncrate=\"zaino-state\"\nkind=\"breaking\"\ndescription=\"x\"\n";
 
     fn uid(raw: &str) -> Uid {
         Uid::parse(raw).expect("valid test uid")
@@ -357,7 +446,7 @@ mod tests {
         let table = svc.derive().expect("derives");
 
         let bump = table.get(&name("zaino-state")).expect("bumps");
-        assert_eq!(bump.current(), &version("0.3.1"));
+        assert_eq!(bump.current(), Some(&version("0.3.1")));
         assert_eq!(bump.next(), &version("0.4.0"));
         assert_eq!(bump.bump(), Bump::Minor);
         assert_eq!(bump.reasons(), ["x"]);
@@ -594,25 +683,25 @@ description=\"a break\"
     }
 
     #[test]
-    fn transitive_patch_flows_to_dependents_but_stops_at_a_matching_req() {
-        // A(0.3.1) breaking -> 0.4.0. B --^0.3--> A crosses (0.4.0 !~ ^0.3) -> B patches.
-        // C --^0.3--> B (second order): B 0.5.0 -> 0.5.1 patch. C's req ^0.5 still
-        // matches 0.5.1, so C does NOT bump from B... instead give C a req on B
-        // that DOES cross to exercise the second-order flow, and a fourth crate D
-        // whose req still matches A and does NOT bump.
-        let store = store_with(&[(
-            "a",
-            "[[changes]]\ncrate=\"zaino-state\"\nkind=\"breaking\"\ndescription=\"break A\"\n",
-        )]);
+    fn transitive_patch_flows_to_dependents_but_stops_at_a_compatible_version() {
+        // A(0.3.1) breaking -> 0.4.0. B was published requiring A ^0.3.1, which
+        // 0.4.0 escapes -> B patches to 0.5.1. C was published requiring B
+        // ^0.5.0, which 0.5.1 satisfies -> C is not released. D depends on E,
+        // which only patches -> D is not released either.
+        let store = store_with(&[
+            (
+                "a",
+                "[[changes]]\ncrate=\"zaino-state\"\nkind=\"breaking\"\ndescription=\"break A\"\n",
+            ),
+            (
+                "e",
+                "[[changes]]\ncrate=\"e\"\nkind=\"fix\"\ndescription=\"fix E\"\n",
+            ),
+        ]);
         let edges = vec![
-            // B depends on A with ^0.3 (breaks on 0.4.0).
-            (name("b"), name("zaino-state"), req("^0.3")),
-            // C depends on B with ^0.5 (breaks on 0.6.0). B is 0.5.0 -> ... wait
-            // B only patches, so use a req that crosses B's patch. Instead make C
-            // depend on A too, second order via B below.
-            (name("c"), name("b"), req("=0.5.0")),
-            // D depends on A but tolerates the whole 0.x line up to <0.5.
-            (name("d"), name("zaino-state"), req(">=0.3, <0.5")),
+            (name("b"), name("zaino-state")),
+            (name("c"), name("b")),
+            (name("d"), name("e")),
         ];
         let workspace = MapWorkspace::new(
             vec![
@@ -620,32 +709,244 @@ description=\"a break\"
                 (name("b"), version("0.5.0")),
                 (name("c"), version("0.2.0")),
                 (name("d"), version("0.1.0")),
+                (name("e"), version("0.6.0")),
             ],
             edges,
         );
-        let svc = service(&["zaino-state", "b", "c", "d"], store, workspace);
+        let svc = service(&["zaino-state", "b", "c", "d", "e"], store, workspace);
         let table = svc.derive().expect("derives");
 
         // A: direct breaking -> minor.
         let a = table.get(&name("zaino-state")).expect("A bumps");
         assert_eq!(a.next(), &version("0.4.0"));
 
-        // B: transitive patch (0.4.0 escaped ^0.3).
+        // B: transitive patch (0.4.0 escaped ^0.3.1).
         let b = table.get(&name("b")).expect("B bumps");
         assert_eq!(b.bump(), Bump::Patch);
         assert_eq!(b.next(), &version("0.5.1"));
         assert_eq!(b.reasons().len(), 1);
         assert!(b.reasons()[0].contains("`zaino-state` 0.3.1→0.4.0"));
-        assert!(b.reasons()[0].contains("`^0.3`"));
+        assert!(b.reasons()[0].contains("`^0.3.1`"));
 
-        // C: second-order transitive patch (B 0.5.0 -> 0.5.1 escaped C's =0.5.0).
-        let c = table.get(&name("c")).expect("C bumps");
-        assert_eq!(c.bump(), Bump::Patch);
-        assert_eq!(c.next(), &version("0.2.1"));
-        assert!(c.reasons()[0].contains("`b` 0.5.0→0.5.1"));
-
-        // D: req still matches 0.4.0, so no bump.
+        // C and D: their dependency's next version is still compatible.
+        assert!(table.get(&name("c")).is_none(), "C should not bump");
         assert!(table.get(&name("d")).is_none(), "D should not bump");
+        assert_eq!(
+            table.get(&name("e")).expect("E bumps").next(),
+            &version("0.6.1")
+        );
+    }
+
+    #[test]
+    fn a_dependents_patch_reaches_its_own_dependents_when_it_crosses() {
+        // A patch is compatible with the version before it except on the 0.0.x
+        // line, where every release is its own compatibility range: there B's
+        // transitive patch crosses C's requirement in turn.
+        let store = store_with(&[("a", BREAKING_STATE)]);
+        let workspace = MapWorkspace::new(
+            vec![
+                (name("zaino-state"), version("0.3.1")),
+                (name("b"), version("0.0.4")),
+                (name("c"), version("0.2.0")),
+            ],
+            vec![(name("b"), name("zaino-state")), (name("c"), name("b"))],
+        );
+        let svc = service(&["zaino-state", "b", "c"], store, workspace);
+        let table = svc.derive().expect("derives");
+
+        assert_eq!(
+            table.get(&name("b")).expect("B bumps").next(),
+            &version("0.0.5")
+        );
+        let c = table.get(&name("c")).expect("C bumps");
+        assert_eq!(c.next(), &version("0.2.1"));
+        assert!(c.reasons()[0].contains("`b` 0.0.4→0.0.5"));
+    }
+
+    #[test]
+    fn a_crate_never_released_takes_0_1_0_whatever_its_changesets_say() {
+        // `fresh` carries a breaking changeset and a manifest already at 0.2.0;
+        // `quiet` has no changeset at all. Neither is in the baseline.
+        let store = store_with(&[(
+            "a",
+            "[[changes]]\ncrate=\"fresh\"\nkind=\"breaking\"\ndescription=\"new crate\"\n",
+        )]);
+        let workspace = MapWorkspace::new(
+            vec![
+                (name("fresh"), version("0.2.0")),
+                (name("quiet"), version("0.3.0")),
+            ],
+            Vec::new(),
+        );
+        let (svc, _) = service_released_at(&["fresh", "quiet"], store, workspace, &[]);
+        let table = svc.derive().expect("derives");
+
+        for crate_name in ["fresh", "quiet"] {
+            let bump = table.get(&name(crate_name)).expect("first released");
+            assert_eq!(bump.current(), None, "{crate_name}");
+            assert_eq!(bump.next(), &version("0.1.0"), "{crate_name}");
+            assert_eq!(bump.bump(), Bump::First, "{crate_name}");
+        }
+        assert_eq!(
+            table.get(&name("fresh")).expect("bumps").reasons(),
+            ["new crate"]
+        );
+    }
+
+    #[test]
+    fn a_released_dependent_of_a_first_release_is_released_again() {
+        let store: Arc<dyn ChangesetStore> = Arc::new(MapChangesetStore::new());
+        let workspace = MapWorkspace::new(
+            vec![
+                (name("old"), version("0.4.0")),
+                (name("fresh"), version("0.1.0")),
+            ],
+            vec![(name("old"), name("fresh"))],
+        );
+        let (svc, _) =
+            service_released_at(&["old", "fresh"], store, workspace, &[("old", "0.4.0")]);
+        let table = svc.derive().expect("derives");
+
+        let old = table.get(&name("old")).expect("old bumps");
+        assert_eq!(old.next(), &version("0.4.1"));
+        assert_eq!(
+            old.reasons(),
+            ["dependency `fresh` is first released, at 0.1.0"]
+        );
+    }
+
+    /// The defect this derivation replaced: a release was cut from a branch
+    /// and never merged back, so the manifests sat one release behind what
+    /// shipped, and the next release reused shipped version numbers. The
+    /// manifests are not an input, so the answer is counted from what shipped.
+    #[test]
+    fn manifests_a_release_behind_the_baseline_do_not_move_the_answer() {
+        let store = store_with(&[("a", BREAKING_STATE)]);
+        let behind = workspace(&[("zaino-state", "0.10.1")]);
+        let (svc, _) = service_released_at(
+            &["zaino-state"],
+            store,
+            behind,
+            &[("zaino-state", "0.11.0")],
+        );
+        let bump = svc.derive().expect("derives");
+        let bump = bump.get(&name("zaino-state")).expect("bumps");
+        assert_eq!(bump.current(), Some(&version("0.11.0")));
+        assert_eq!(bump.next(), &version("0.12.0"));
+    }
+
+    /// A release candidate writes `<next>-rc.N` to the manifests. Deriving
+    /// again, with more changesets or none, counts from the same baseline: the
+    /// target stays the same or rises, and is never bumped a second time.
+    #[test]
+    fn a_release_candidate_in_the_manifests_is_not_bumped_again() {
+        let fix = "[[changes]]\ncrate=\"zaino-state\"\nkind=\"fix\"\ndescription=\"y\"\n";
+        let at_rc = || workspace(&[("zaino-state", "0.4.0-rc.3")]);
+        let released = [("zaino-state", "0.3.1")];
+
+        let (svc, _) = service_released_at(
+            &["zaino-state"],
+            store_with(&[("a", BREAKING_STATE)]),
+            at_rc(),
+            &released,
+        );
+        let same = svc.derive().expect("derives");
+        assert_eq!(
+            same.get(&name("zaino-state")).expect("bumps").next(),
+            &version("0.4.0")
+        );
+
+        let (svc, _) = service_released_at(
+            &["zaino-state"],
+            store_with(&[("a", BREAKING_STATE), ("b", fix)]),
+            at_rc(),
+            &released,
+        );
+        let with_more = svc.derive().expect("derives");
+        assert_eq!(
+            with_more.get(&name("zaino-state")).expect("bumps").next(),
+            &version("0.4.0"),
+            "a fix after the candidate does not move a minor bump"
+        );
+    }
+
+    #[test]
+    fn release_versions_cover_every_target_bumping_or_not() {
+        let store = store_with(&[("a", BREAKING_STATE)]);
+        let workspace = MapWorkspace::new(
+            vec![
+                (name("zaino-state"), version("0.3.1")),
+                (name("still"), version("0.9.0")),
+                (name("fresh"), version("0.2.0")),
+            ],
+            Vec::new(),
+        );
+        let (svc, _) = service_released_at(
+            &["zaino-state", "still", "fresh"],
+            store,
+            workspace,
+            &[("zaino-state", "0.3.1"), ("still", "0.2.0")],
+        );
+        let table = svc.derive().expect("derives");
+        assert_eq!(
+            svc.release_versions(&table).expect("covers every target"),
+            vec![
+                (name("zaino-state"), version("0.4.0")),
+                // not bumping: back to what it was released at, whatever its
+                // manifest says
+                (name("still"), version("0.2.0")),
+                (name("fresh"), version("0.1.0")),
+            ]
+        );
+    }
+
+    #[test]
+    fn recording_a_release_moves_the_baseline_and_the_next_cycle_counts_from_it() {
+        let store = store_with(&[("a", BREAKING_STATE)]);
+        let (svc, baseline) = service_released_at(
+            &["zaino-state", "still"],
+            store.clone(),
+            workspace(&[("zaino-state", "0.3.1"), ("still", "0.2.0")]),
+            &[("zaino-state", "0.3.1"), ("still", "0.2.0")],
+        );
+        let table = svc.derive().expect("derives");
+        svc.record_release(&table).expect("records");
+
+        let recorded = baseline.read().expect("reads");
+        assert_eq!(recorded.get(&name("zaino-state")), Some(&version("0.4.0")));
+        assert_eq!(recorded.get(&name("still")), Some(&version("0.2.0")));
+
+        // the same changeset still pending would now count from 0.4.0
+        let again = svc.derive().expect("derives");
+        assert_eq!(
+            again.get(&name("zaino-state")).expect("bumps").next(),
+            &version("0.5.0")
+        );
+    }
+
+    #[test]
+    fn recording_a_release_candidate_table_records_the_release_it_is_for() {
+        let store = store_with(&[("a", BREAKING_STATE)]);
+        let (svc, baseline) = service_released_at(
+            &["zaino-state"],
+            store,
+            workspace(&[("zaino-state", "0.3.1")]),
+            &[("zaino-state", "0.3.1")],
+        );
+        let candidate = BumpTable::new(
+            svc.derive()
+                .expect("derives")
+                .bumps()
+                .iter()
+                .cloned()
+                .map(|bump| bump.release_candidate(3))
+                .collect(),
+        );
+        svc.record_release(&candidate).expect("records");
+        assert_eq!(
+            baseline.read().expect("reads").get(&name("zaino-state")),
+            Some(&version("0.4.0"))
+        );
     }
 
     #[test]
@@ -667,7 +968,7 @@ description=\"a break\"
                 (name("zaino-state"), version("0.3.1")),
                 (name("b"), version("0.2.0")),
             ],
-            vec![(name("b"), name("zaino-state"), req("^0.3"))],
+            vec![(name("b"), name("zaino-state"))],
         );
         let svc = service(&["zaino-state", "b"], store, workspace);
         let table = svc.derive().expect("derives");
@@ -703,14 +1004,19 @@ description=\"a break\"
     }
 
     #[test]
-    fn missing_workspace_version_is_an_error() {
-        let store = store_with(&[(
-            "a",
-            "[[changes]]\ncrate=\"zaino-state\"\nkind=\"fix\"\ndescription=\"x\"\n",
-        )]);
-        // Workspace knows no version for the bumping crate.
-        let svc = service(&["zaino-state"], store, workspace(&[]));
-        let err = svc.derive().expect_err("missing version should error");
+    fn release_versions_refuse_a_table_from_another_baseline() {
+        // `zaino-state` is unreleased, so only a table that first-releases it
+        // can say what its manifest should carry.
+        let store: Arc<dyn ChangesetStore> = Arc::new(MapChangesetStore::new());
+        let (svc, _) = service_released_at(
+            &["zaino-state"],
+            store,
+            workspace(&[("zaino-state", "0.3.1")]),
+            &[],
+        );
+        let err = svc
+            .release_versions(&BumpTable::default())
+            .expect_err("no version to give");
         assert!(matches!(
             err,
             DeriveError::MissingVersion { crate_name } if crate_name == "zaino-state"

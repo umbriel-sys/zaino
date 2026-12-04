@@ -1,6 +1,6 @@
 [package]
 name = "zaino-chain-store-service"
-version = "0.2.0"
+version = "0.1.0-rc.3"
 description = "The chain store runtime: a configurable set of indexes over any Storage, built from the validator."
 authors = { workspace = true }
 repository = { workspace = true }
@@ -30,7 +30,7 @@ metrics.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "test-util"] }
 zaino-persistence = { workspace = true, features = ["testing"] }
-zaino-persistence-lsm-tree = { path = "../zaino-persistence-lsm-tree" }
+zaino-persistence-lsm-tree = { workspace = true }
 zaino-source-mock.workspace = true
 
 [lints.rust]
