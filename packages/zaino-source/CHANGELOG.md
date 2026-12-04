@@ -13,6 +13,33 @@ and this library adheres to Rust's notion of
 ### Removed
 ### Fixed
 
+## [0.4.0] - 2026-12-04
+### Added
+- `GetChainTipsError::Unsupported`: the validator does not answer `getchaintips`.
+- `first_chain_tip` waits for a fresh validator's first block for five minutes at most and fails at once on a validator that cannot be reached or authenticated to. `SourceLifecycle::failure()` reports a source whose own background work has stopped.
+- `OneShotGetStandardFee` and its resilient port `GetStandardFee`, mapping to `getstandardfee`; `GetStandardFeeError::Unsupported` for a validator without it.
+- `OneShotGetNetworkInfo` and `OneShotPing` (with their resilient twins), implemented by the zcash-rpc adapter, the zebra composite and the mock.
+### Changed
+- `OneShotGetPreIndexCompactBlock::get_pre_index_compact_block(height)` becomes `OneShotGetCompactBlock::get_compact_block(height, pools)` and answers the complete `CompactBlock`: the block's compact data and its cumulative tree sizes, as one answer about one block, with the pool filter applied by the source. Its one consumer had to pair every answer with a verbose-block read for the tree sizes.
+  _Migration:_ Call `get_compact_block(height, pools)` in place of `get_pre_index_compact_block(height)` plus `get_block_verbose(height, ..)`; pass `PoolFilter::all()` for an unfiltered block. An implementer builds the answer with `PreIndexCompactBlock::into_compact(chain_metadata, pools)`.
+- `SendRawTransactionError` gains `RejectedByPolicy` (−26) and `AlreadyInChain` (−27) beside `Malformed` (−22) and `Rejected` (−25), with `legacy_code()` and `message()`; the zcash RPC adapter maps each code to its variant.
+- `GetNetworkSolPs` takes a `SolutionRateWindow` (`Default`, `DifficultyAveraging`, `Blocks`) in place of `Option<u32>`: a non-positive `getnetworksolps` count is the difficulty averaging window, not the default (Q-34).
+- `MAX_ADDRESS_QUERY_RESULTS` (100,000, zebrad 7's cap), and `TooManyResults { limit }` on `GetAddressTxidsError`, `GetAddressUtxosError` and `GetAddressDeltasError`; `GetStandardFeeError` gains `Unsupported`.
+  _Migration:_ Exhaustive matches on these error enums must handle the new variants.
+- `get_address_utxos` takes a `UtxoPage` (zebrad's `startHeight` and `maxEntries`); `UtxoPage::select` applies it the same way in every implementor.
+- `FailureMode::InvalidSourceData`: the source's data decoded but broke its own contract (an in-process state answering off-shape). Non-retryable, like `Parse`, which it was reported as before.
+- The `testing` feature and `mock::MockChain` are removed: `zaino-source-mock` is the one fake validator. This crate's tests run on a scripted test-only source: every generated resilient port is tested through `ValidatorClient`, and `PolledChainTip`'s tests, which a feature gate had kept from ever running, run deterministically on paused time.
+- `get_transaction(txid, verbosity)` answers `TransactionAnswer` (`Raw` bytes or the validator's `Object`); `TransactionResponse` is removed.
+- `OneShotGetBlockVerbose::get_block_verbose` and `OneShotGetBlockVerboseByHash::get_block_verbose_by_hash` take a `BlockVerbosity` and return the validator's whole `getblock` answer.
+- `FailureMode::Busy`: the validator is up but would not take the request (HTTP 429 or 503), after the transport's own retries. `ValidatorClient` retries it. It no longer retries the error code `-1`, which is not a busy signal.
+  _Migration:_ An exhaustive match on `FailureMode` handles `Busy`.
+- dependency `zaino-primitives` 0.4.0→0.5.0 crossed the requirement `^0.4.0`
+### Fixed
+- `GetSubtreeRootsError::PoolUnavailable` documents what validators do: the node does not support the pool (zcashd: Ironwood). An inactive pool is answered empty, never refused.
+### Internal
+- Denies panicking code in production.
+- Documentation and comments only: rustdoc builds without warnings.
+
 ## [0.3.0] - 2026-10-09
 ### Changed
 - Rename the non-answer error `FetchError` to `NonDomainError`, and the `QueryError`/`SourceError` `Fetch` variant to `NonDomain` — it is the complement of a domain answer (unreachable, timed out, unauthorized, or an unusable/undecodable response), not specifically a transport.

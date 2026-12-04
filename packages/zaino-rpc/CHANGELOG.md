@@ -13,6 +13,22 @@ and this library adheres to Rust's notion of
 ### Removed
 ### Fixed
 
+## [0.5.0] - 2026-12-04
+### Added
+- Home of the network utilities every endpoint needs: `net` (address resolution: `resolve_socket_addr`, `try_resolve_address`, `AddressResolution`) and `ensure_default_crypto_provider` (the process-level rustls provider), both moved from `zaino-common`. No longer depends on `zaino-common`.
+### Changed
+- `auth_from_parts` sends no credentials when none are configured and refuses a user without a password or the reverse (`ProbeError::IncompleteCredentials`); the `"xxxxxx"` stand-in pair is gone.
+- `RpcClient` keeps at most `RpcClientConfig::max_in_flight` requests in flight (new field, default `DEFAULT_MAX_IN_FLIGHT` = 64); the rest wait their turn for no longer than the request timeout, then fail with the new `RpcError::Saturated`. zebrad and zakura serve 100 requests at once and answer the rest HTTP 429, which failed the read. A busy validator (HTTP 429 or 503) is asked again up to `max_retries` times, then the call fails with the new `RpcError::Busy`. `RpcError::WorkQueueExhausted`, which was never returned, is removed. The errors metric has `busy` and `saturated` outcomes.
+  _Migration:_ A `RpcClientConfig` literal names `max_in_flight` or ends with `..RpcClientConfig::default()`. An exhaustive match on `RpcError` handles `Busy` and `Saturated` and drops `WorkQueueExhausted`.
+- dependency `zaino-source` 0.3.0→0.4.0 crossed the requirement `^0.3.0`
+### Fixed
+- An error code `-1` is no longer retried as "work queue full". zebrad and zakura answer `-1` for any failed request, invalid parameters among them, so each one cost five retries and 2.5 seconds before the same error came back. No error object is asked again.
+- An error object is read whatever HTTP status carried it (zebrad and zakura answer a request they cannot read with a 400 or 413 and the error in the body); it was reduced to `http status 400`. A 401 or 403 stays an auth failure.
+- A connection error no longer carries the validator's URL. Its text reaches Zaino's own clients.
+### Internal
+- Denies panicking code in production: address validation splits strings instead of indexing them, and counters saturate.
+- Documentation and comments only.
+
 ## [0.4.0] - 2026-10-09
 ### Changed
 - `From<RpcError>` now converts into `zaino_source::NonDomainError` (renamed from `FetchError`); a coded JSON-RPC refusal carries the server's message directly rather than a `to_string()` of the whole error.
