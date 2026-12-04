@@ -13,6 +13,33 @@ and this library adheres to Rust's notion of
 ### Removed
 ### Fixed
 
+## [0.3.0] - 2026-12-04
+### Added
+- `HistoryTreeIndex::history_peaks(height)`: the epoch's MMR peaks, which a fold continuing the history tree above the store appends onto.
+- `ChainStoreReader::network()`: the network the store indexes.
+- `SpentOutputIndex::outputs_by_outpoint(outpoints)`: the outputs as the chain holds them (value and script), for folds above the store resolving inputs that spend below it. `TxOutSetIndex::remaining_outputs(txids)`: each transaction's counted outputs still unspent at the watermark (D-69), so a fold extending the set knows when a transaction leaves it.
+### Changed
+- `StoredHeader` gains `size`, the block's serialized size.
+- New ports `TreeStateIndex` (pool frontiers, subtree roots) and `HistoryTreeIndex` (ZIP 221 roots, epochs, MMR entries), with capabilities `TreeState` and `HistoryTree`. `StoreCapabilities` widens to `u16`. `ChainStoreError::Unsupported` names an operation a store never performs. `TransparentHistoryIndex` is no longer behind `transparent_address_history_experimental`, which is removed.
+- `ChainStoreSource` also requires `OneShotGetTreestate` and `OneShotGetSubtreeRoots`: the note frontiers and completed subtrees an index fold takes beside each block.
+- The store serves no whole blocks and takes none (D-72, D-81): `StoredBlock`, `StoredTx`, `StoredBlockRead`, `StoredBlocks`, `FrozenBlock`, `ChainStoreFreezeSink` and `ChainStoreError::FreezeGap` are removed. `ChainStoreReader` gains `headers_chunk` (each header with its absolute chainwork, `StoredHeader`) and `chainwork(height)`. New port `TreeRootsIndex::tree_roots_chunk` with capability `TreeRoots`, over the chain-metadata index alone. An indexed block is composed from the three. `build_to` is the only write path.
+- `TransparentHistoryQuery` gains `limit`, the most rows `address_effects` reads; past it the read is refused with the new `ChainStoreError::TooManyRows`.
+- `SpenderRef` carries the spending `input_index` (I-09 stores it, D-62).
+- `ChainStoreSource` no longer requires `OneShotGetTransaction`.
+- `StoredTxOut` retired (D-51), with `SpentOutputIndex::previous_outputs`, `unspent_output` and `transparent_outputs`; `outputs_by_outpoint` answers outputs as the chain holds them. `LocatedOutput` carries the queried `address` and the full `TransparentOutput`; `LocatedSpend` carries the `address`, the `value` it removed and the spending `input_index`.
+- `ChainStoreSource` requires `OneShotGetCommitmentTreeRootsByHeight` in place of `OneShotGetCommitmentTreeRoots`.
+  _Migration:_ A `ChainStoreSource` implements `OneShotGetCommitmentTreeRootsByHeight`; every source adapter and the mock already do.
+- `txout_set` re-exports the commitment from `zaino_primitives::txout_commitment`. `is_unspendable`, `canonical_entry`, `entry_digest` and `TxOutSetAccumulator::apply_{added,removed}_output` take an output's value and address rather than a `StoredTxOut`.
+- Re-exports the new rule; `is_legacy_unspendable(address)` keeps the P2PKH/P2SH-only rule for the address-key-only zainodb path until Stage 6.
+- Removed with zainodb: `ChainStoreConfig`, `ChainStoreReader::schema` with `SchemaVersion`, `MigrationState` and `StoreSchema`, and `is_legacy_unspendable`.
+- dependency `zaino-component` 0.1.0→0.2.0 crossed the requirement `^0.1.0`
+- dependency `zaino-primitives` 0.4.0→0.5.0 crossed the requirement `^0.4.0`
+- dependency `zaino-source` 0.3.0→0.4.0 crossed the requirement `^0.3.0`
+### Internal
+- Denies panicking code in production.
+- `PoolFilter` is re-exported from `zaino-primitives`.
+- Documentation only: rustdoc builds without warnings.
+
 ## [0.2.0] - 2026-10-09
 ### Added
 - `StoredTxOut::from_output` reduces a domain transparent output to what the store indexes, so every consumer classifies a script the same way.

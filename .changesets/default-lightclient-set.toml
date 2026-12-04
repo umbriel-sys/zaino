@@ -1,3 +1,4 @@
+consumed_in = "zainod-0-11-0"
 # The default index set is `lightclient`; a second example config for the full set.
 
 [[changes]]

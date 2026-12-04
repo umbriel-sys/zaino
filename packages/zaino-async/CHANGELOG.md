@@ -23,3 +23,10 @@ and this library adheres to Rust's notion of
 - `catch_panic` / `panic_message` — run a future and turn a panic into a value.
 - Re-exports `CancellationToken`, so a consumer naming it in a signature need not
   depend on `tokio-util` directly.
+
+## [0.1.0] - 2026-12-04
+### Added
+- The crate is published: published crates depend on it. The manifest carries the workspace's publish metadata.
+### Internal
+- The manifest declares the workspace licence.
+- Denies panicking code in production.

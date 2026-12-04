@@ -1,3 +1,4 @@
+consumed_in = "zainod-0-11-0"
 # No failure is silent: every task is supervised, every wait and retry is
 # bounded, and zainod exits with the cause.
 

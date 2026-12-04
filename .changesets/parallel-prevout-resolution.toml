@@ -1,3 +1,4 @@
+consumed_in = "zainod-0-11-0"
 # The store's build resolves prevouts for many blocks at once; zainod exposes
 # the build's settings.
 

@@ -13,6 +13,24 @@ and this library adheres to Rust's notion of
 ### Removed
 ### Fixed
 
+## [0.3.0] - 2026-12-04
+### Added
+- Each mempool transaction is decoded once at ingest with `zaino-encoding`. One whose bytes do not decode to its txid is not admitted: logged, listed in `unadmitted`, fetched once rather than every poll (C4).
+### Changed
+- `MempoolService`, `MempoolSubscriber`, `CoherenceService` and `CoherentSubscriber` report `ComponentStatus`; `zaino-status` dropped.
+- dependency `zaino-component` 0.1.0→0.2.0 crossed the requirement `^0.1.0`
+- dependency `zaino-encoding` 0.1.2→0.2.0 crossed the requirement `^0.1.2`
+- dependency `zaino-mempool` 0.2.3→0.3.0 crossed the requirement `^0.2.3`
+- dependency `zaino-primitives` 0.4.0→0.5.0 crossed the requirement `^0.4.0`
+- dependency `zaino-source` 0.3.0→0.4.0 crossed the requirement `^0.3.0`
+### Fixed
+- `getmempoolinfo`'s `usage` is the memory zaino's mempool set occupies, not the ZIP-401 cost total (C3).
+- A block or epoch wake whose sender is gone no longer spins its loop (a closed watch fires at once forever): the loop falls back to its interval. Poisoned locks keep their value instead of panicking. The crate denies panicking code in production.
+- The mempool and coherence tasks are supervised: a panic or an unexpected stop is `Critical` with the cause. A validator mempool that cannot be read for five minutes stops the mempool as `Critical` and `retryable` instead of leaving it degraded forever.
+- A failing source makes the mempool `Recoverable` with its cause (was `Healthy`); no transition after `close` overwrites `Closing`.
+### Internal
+- A test import used only under `tip_aware_mempool` is gated on it.
+
 ## [0.2.3] - 2026-10-09
 ### Added
 - The coherence loop emits `MEMPOOL_COHERENCE_FROZEN_SECONDS` and warns when coherence stays frozen for over 120 s, once per freeze.
