@@ -2,4 +2,4 @@
 crate = "zainod"
 kind = "feature"
 description = """
-`[serve] block_cache_mib` sets the memory for the encoded compact blocks every client shares (default 64, as before; 0 keeps none). `GetBlockRange` clients spread over more blocks than the cache holds each pay for their own read and encode, so a larger cache keeps throughput up when many wallets sync from different heights."""
+`[serve] block_cache_mib` sets the memory for the encoded compact blocks every client shares (default 512, up from a fixed 64; 0 keeps none). `GetBlockRange` clients spread over more blocks than the cache holds each pay for their own read and encode, so a larger cache keeps throughput up when many wallets sync from different heights."""

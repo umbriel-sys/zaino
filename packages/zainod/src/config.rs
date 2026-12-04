@@ -264,7 +264,7 @@ impl Default for ServeConfig {
         Self {
             stream_timeout_secs: 30,
             stream_channel_size: 32,
-            block_cache_mib: 64,
+            block_cache_mib: 512,
             grpc: GrpcServerConfig {
                 listen_address: SocketAddr::from(([127, 0, 0, 1], 8137)),
                 tls: None,

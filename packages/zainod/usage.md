@@ -71,7 +71,7 @@ queue_bytes = 67108864              # bytes queued ahead of each index's writer
 [serve]
 stream_timeout_secs = 30            # the bound on every gRPC stream
 stream_channel_size = 32
-block_cache_mib = 64                # memory for the compact blocks clients share; 0 keeps none
+block_cache_mib = 512               # memory for the compact blocks clients share; 0 keeps none
 
 [serve.grpc]
 listen_address = "127.0.0.1:8137"
@@ -140,7 +140,7 @@ client opening many streams slows itself, not the server.
 - `GetBlockRange` and `GetBlockRangeNullifiers` are served from encoded
   frames: each block is encoded once and the bytes are shared by every
   client through `zaino-chain`'s frame cache. `[serve] block_cache_mib`
-  bounds the cache's memory (default 64, least recently used evicted first).
+  bounds the cache's memory (default 512, least recently used evicted first).
   Clients reading the same blocks share them; once they are spread over more
   blocks than the cache holds, each range is read and encoded for its own
   client, so a server with many wallets syncing from different heights
