@@ -1,0 +1,15 @@
+[[changes]]
+crate = "zainod"
+kind = "fix"
+issues = ["zingolabs/zaino#314"]
+description = """
+`GetLightdInfo` asks the validator for its build and subversion on every \
+call, as lightwalletd does, instead of reporting the ones read at startup: \
+a validator upgraded while zainod runs is reported as it now is."""
+
+[[changes]]
+crate = "zaino-source-mock"
+kind = "feature"
+description = """
+`MockChain::set_node_version` changes the build and subversion `getinfo` \
+reports, as an in-place upgrade of the node does."""
