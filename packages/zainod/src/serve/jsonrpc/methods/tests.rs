@@ -91,8 +91,6 @@ fn rpc(service: Service<MockChain>) -> Methods {
         info: Arc::new(ServeInfo {
             network: Network::Regtest,
             build: BuildInfo::current(),
-            validator_build: "mock".to_owned(),
-            validator_subversion: "/MockChain:0.1.0/".to_owned(),
             donation_address: None,
             stream_timeout: Duration::from_secs(1),
             stream_channel_size: 8,

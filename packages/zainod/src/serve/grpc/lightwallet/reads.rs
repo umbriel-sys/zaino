@@ -961,15 +961,13 @@ impl<S: ServiceSource> Lightwallet<S> {
         ))
     }
 
-    /// `GetLightdInfo`.
+    /// `GetLightdInfo`. The validator's build is asked for on every call, as
+    /// lightwalletd does, so a validator upgraded while zainod runs is
+    /// reported as it now is.
     pub(super) async fn lightd_info(&self) -> Result<LightdInfo, tonic::Status> {
         let info = &self.backend.info;
-        let chain = self
-            .backend
-            .service
-            .snapshot()
-            .blockchain_info()
-            .await
+        let snapshot = self.backend.service.snapshot();
+        let (chain, node) = tokio::try_join!(snapshot.blockchain_info(), snapshot.node_info())
             .map_err(status::of_service)?;
         let schedule = zaino_service::schedule_at(&chain.upgrades, chain.blocks);
         let height = |height: Height| u64::from(u32::from(height));
@@ -993,8 +991,8 @@ impl<S: ServiceSource> Lightwallet<S> {
             build_date: info.build.build_date.to_owned(),
             build_user: info.build.build_user.to_owned(),
             estimated_height: height(chain.estimated_height),
-            zcashd_build: info.validator_build.clone(),
-            zcashd_subversion: info.validator_subversion.clone(),
+            zcashd_build: node.build,
+            zcashd_subversion: node.subversion,
             donation_address: info.donation_address.clone().unwrap_or_default(),
             // proto3's empty string and zero are "no pending upgrade"
             upgrade_name: schedule

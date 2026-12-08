@@ -75,6 +75,8 @@ another:
   once a side chain leaves its non-finalized state.
 - `set_mempool(Mempool::Explicit(..))`; by default the mempool is the next
   block past the mempool height.
+- `set_node_version(build, subversion)`: what `getinfo` reports from then
+  on, as after an in-place upgrade of the node.
 - Faults: `fail_next(n, mode)`, `fail_ports(&["get_block"], count, mode)`,
   `set_failing(bool)`; quirks: `answer_stale_roots(n)`.
 - `script_send(bytes, answer)`: `send_raw_transaction` validates nothing and

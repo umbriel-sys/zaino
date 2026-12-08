@@ -31,10 +31,6 @@ pub struct ServeInfo {
     pub network: Network,
     /// This build.
     pub build: BuildInfo,
-    /// The validator's build, as its `getinfo` reports it.
-    pub validator_build: String,
-    /// The validator's subversion, as its `getinfo` reports it.
-    pub validator_subversion: String,
     /// The operator's donation address, if configured.
     pub donation_address: Option<String>,
     /// How long a stream may wait on a client that is not reading.
