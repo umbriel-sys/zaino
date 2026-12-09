@@ -169,7 +169,11 @@ pub(super) fn zebra_network<E: std::fmt::Debug + std::fmt::Display>(
     let facts = served.facts();
     Ok(match facts.network {
         Network::Mainnet => zebra_chain::parameters::Network::Mainnet,
-        Network::PubTestnet => zebra_chain::parameters::Network::new_default_testnet(),
+        // the builder reads the network for address encoding, which a
+        // configured testnet shares with the public one
+        Network::PubTestnet | Network::ConfiguredTestnet => {
+            zebra_chain::parameters::Network::new_default_testnet()
+        }
         Network::Regtest => crate::Activations::of_upgrades(&facts.upgrades)
             .activation_heights()
             .to_regtest_network(),

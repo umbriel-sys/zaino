@@ -741,16 +741,16 @@ struct BranchPools {
     ironwood: bool,
 }
 
-/// `None` for a branch id `zcash_protocol` does not define; pools per its
-/// `orchard_protocol_revision` (Orchard from NU5, Ironwood from NU6.3).
+/// `None` for a branch id this build does not know; Orchard from NU5,
+/// Ironwood from NU6.3.
 fn branch_pools(branch: u32) -> Option<BranchPools> {
     use zaino_consensus::branch_id::{
-        BLOSSOM, CANOPY, HEARTWOOD, NU5, NU6, NU6_1, NU6_2, NU6_3, NU7, OVERWINTER, SAPLING,
+        BLOSSOM, CANOPY, HEARTWOOD, NU5, NU6, NU6_1, NU6_2, NU6_3, NU7, NU8, OVERWINTER, SAPLING,
     };
     let (orchard, ironwood) = match branch {
         SPROUT_BRANCH_ID | OVERWINTER | SAPLING | BLOSSOM | HEARTWOOD | CANOPY => (false, false),
         NU5 | NU6 | NU6_1 | NU6_2 => (true, false),
-        NU6_3 | NU7 => (true, true),
+        NU6_3 | NU7 | NU8 => (true, true),
         _ => return None,
     };
     Some(BranchPools { orchard, ironwood })

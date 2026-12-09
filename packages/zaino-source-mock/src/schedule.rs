@@ -32,11 +32,13 @@ pub enum Upgrade {
     Nu6_3,
     /// NU7.
     Nu7,
+    /// NU8.
+    Nu8,
 }
 
 impl Upgrade {
     /// Every upgrade, in activation order.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Overwinter,
         Self::Sapling,
         Self::Blossom,
@@ -48,6 +50,7 @@ impl Upgrade {
         Self::Nu6_2,
         Self::Nu6_3,
         Self::Nu7,
+        Self::Nu8,
     ];
 
     /// Its consensus branch id.
@@ -64,6 +67,7 @@ impl Upgrade {
             Self::Nu6_2 => branch_id::NU6_2,
             Self::Nu6_3 => branch_id::NU6_3,
             Self::Nu7 => branch_id::NU7,
+            Self::Nu8 => branch_id::NU8,
         }
     }
 
@@ -81,6 +85,7 @@ impl Upgrade {
             Self::Nu6_2 => "NU6.2",
             Self::Nu6_3 => "NU6.3",
             Self::Nu7 => "NU7",
+            Self::Nu8 => "NU8",
         }
     }
 
@@ -172,7 +177,7 @@ impl Activations {
             nu6_2: at(Upgrade::Nu6_2),
             nu6_3: at(Upgrade::Nu6_3),
             nu7: at(Upgrade::Nu7),
-            nu8: None,
+            nu8: at(Upgrade::Nu8),
         }
     }
 

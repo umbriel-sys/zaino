@@ -7,7 +7,7 @@
 //! zebra's `NetworkUpgrade` vocabulary to build and verify that `Network`.
 //!
 //! It is deliberately self-contained: the entire zebra surface that
-//! `network_adoption` depends on is these three functions. When the runtime
+//! `network_adoption` depends on is these four functions. When the runtime
 //! network is domain-ized (a source-neutral consensus-parameters type),
 //! nothing here is needed — delete the module and its `mod` declaration.
 //!
@@ -33,6 +33,18 @@ pub(super) fn network_upgrade(
 pub(super) fn branch_known(branch: ConsensusBranchId) -> bool {
     let id = u32::from(branch);
     id == 0 || zebra_chain::parameters::NetworkUpgrade::try_from(id).is_ok()
+}
+
+/// The activation height Zaino holds where zebra compiles none: NU8 on the
+/// Public Testnet, at Zakura's height.
+pub(super) fn uncompiled_height(
+    network: &zebra_chain::parameters::Network,
+    upgrade: zebra_chain::parameters::NetworkUpgrade,
+) -> Option<zebra_chain::block::Height> {
+    (network.is_default_testnet() && upgrade == zebra_chain::parameters::NetworkUpgrade::Nu8)
+        .then_some(zebra_chain::block::Height(
+            zaino_consensus::ZAKURA_TESTNET_NU8_ACTIVATION_HEIGHT,
+        ))
 }
 
 /// An owned height as zebra's block height.

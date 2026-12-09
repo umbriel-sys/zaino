@@ -17,6 +17,10 @@ pub enum Network {
     /// configuration. Accepts the legacy config spelling `"Testnet"`.
     #[cfg_attr(feature = "serde", serde(alias = "Testnet"))]
     PubTestnet,
+    /// A testnet with its own activation schedule, sharing the Public
+    /// Testnet's genesis: Testnet addresses and parameters, the schedule
+    /// adopted from the validator.
+    ConfiguredTestnet,
     /// Regtest network (for local testing)
     Regtest,
 }
@@ -26,6 +30,7 @@ impl fmt::Display for Network {
         match self {
             Network::Mainnet => write!(f, "Mainnet"),
             Network::PubTestnet => write!(f, "PubTestnet"),
+            Network::ConfiguredTestnet => write!(f, "ConfiguredTestnet"),
             Network::Regtest => write!(f, "Regtest"),
         }
     }
@@ -40,7 +45,7 @@ impl Network {
     pub fn wait_on_server_sync(&self) -> bool {
         match self {
             // Real networks - don't try to sync the whole chain
-            Network::Mainnet | Network::PubTestnet => false,
+            Network::Mainnet | Network::PubTestnet | Network::ConfiguredTestnet => false,
             // Local network - safe and fast to sync
             Network::Regtest => true,
         }
@@ -50,15 +55,18 @@ impl Network {
 #[cfg(feature = "zebra")]
 impl Network {
     /// The kind of a zebra network: regtest is zebra's testnet with regtest
-    /// parameters.
+    /// parameters, and a testnet that is neither regtest nor the default one
+    /// is configured.
     pub fn from_zebra(network: &zebra_chain::parameters::Network) -> Self {
         match network {
             zebra_chain::parameters::Network::Mainnet => Network::Mainnet,
             zebra_chain::parameters::Network::Testnet(parameters) => {
                 if parameters.is_regtest() {
                     Network::Regtest
-                } else {
+                } else if parameters.is_default_testnet() {
                     Network::PubTestnet
+                } else {
+                    Network::ConfiguredTestnet
                 }
             }
         }
@@ -224,5 +232,46 @@ mod tests {
         };
 
         assert_eq!(heights.to_zebra().nu6_2, Some(2));
+    }
+
+    /// NU8 reaches zebra's configured heights, and a regtest built from them
+    /// activates it there.
+    #[test]
+    fn nu8_reaches_the_regtest_network() {
+        let heights = ActivationHeights {
+            nu6_3: Some(3),
+            nu7: Some(4),
+            nu8: Some(9),
+            ..ActivationHeights::default()
+        };
+        assert_eq!(heights.to_zebra().nu8, Some(9));
+        assert_eq!(
+            zebra_chain::parameters::NetworkUpgrade::Nu8
+                .activation_height(&heights.to_regtest_network()),
+            Some(zebra_chain::block::Height(9))
+        );
+    }
+
+    /// zebra's three testnet shapes are three kinds.
+    #[test]
+    fn a_zebra_network_names_its_kind() {
+        use super::Network;
+        use zebra_chain::parameters::{testnet::Parameters, Network as Zebra};
+
+        assert_eq!(Network::from_zebra(&Zebra::Mainnet), Network::Mainnet);
+        assert_eq!(
+            Network::from_zebra(&Zebra::new_default_testnet()),
+            Network::PubTestnet
+        );
+        assert_eq!(
+            Network::from_zebra(&ActivationHeights::default().to_regtest_network()),
+            Network::Regtest
+        );
+        let configured = Parameters::build()
+            .with_network_name("ConfiguredTestnet")
+            .expect("a valid name")
+            .to_network()
+            .expect("valid parameters");
+        assert_eq!(Network::from_zebra(&configured), Network::ConfiguredTestnet);
     }
 }

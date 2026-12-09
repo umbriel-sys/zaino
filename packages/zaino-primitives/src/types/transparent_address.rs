@@ -100,7 +100,9 @@ impl TransparentAddress {
         use crate::types::Network;
         match network {
             Network::Mainnet => self.network == NetworkType::Main,
-            Network::PubTestnet | Network::Regtest => self.network != NetworkType::Main,
+            Network::PubTestnet | Network::ConfiguredTestnet | Network::Regtest => {
+                self.network != NetworkType::Main
+            }
         }
     }
 
@@ -122,7 +124,7 @@ impl TransparentAddress {
         let key = TransparentAddressKey::from_standard_script(script)?;
         let network = match network {
             Network::Mainnet => NetworkType::Main,
-            Network::PubTestnet => NetworkType::Test,
+            Network::PubTestnet | Network::ConfiguredTestnet => NetworkType::Test,
             Network::Regtest => NetworkType::Regtest,
         };
         let address = match key.script_type {

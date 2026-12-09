@@ -444,6 +444,24 @@ fn the_validator_settings_must_agree() {
     load("[validator]\nkind = \"zcash_rpc\"", "ZAINOTEST_NONE").expect("needs no read state");
 }
 
+/// A configured testnet is served over JSON-RPC only: zebra's state cannot
+/// be read for one.
+#[test]
+fn a_configured_testnet_needs_the_generic_source() {
+    let configured = "network = \"ConfiguredTestnet\"\n[validator]\n";
+    assert!(refused(&format!(
+        "{configured}kind = \"zebra\"\n[validator.read_state]\nstate_path = \"/zebra\"\n\
+         grpc_address = \"127.0.0.1:8230\""
+    ))
+    .contains("zcash_rpc"));
+    let config = load(
+        &format!("{configured}kind = \"zcash_rpc\""),
+        "ZAINOTEST_NONE",
+    )
+    .expect("a configured testnet over JSON-RPC");
+    assert_eq!(config.network, Network::ConfiguredTestnet);
+}
+
 /// The servers' addresses are checked before anything binds.
 #[test]
 fn the_server_settings_are_checked() {

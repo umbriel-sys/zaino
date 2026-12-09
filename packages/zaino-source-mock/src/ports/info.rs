@@ -28,7 +28,7 @@ use crate::{CallArg, MockBlock, MockChain};
 pub(crate) fn difficulty(bits: u32, network: Network) -> Difficulty {
     let limit = match network {
         Network::Mainnet => zaino_consensus::POW_LIMIT_BITS,
-        Network::PubTestnet => zaino_consensus::TESTNET_POW_LIMIT_BITS,
+        Network::PubTestnet | Network::ConfiguredTestnet => zaino_consensus::TESTNET_POW_LIMIT_BITS,
         Network::Regtest => zaino_consensus::REGTEST_POW_LIMIT_BITS,
     };
     zaino_consensus::difficulty(bits, limit)
@@ -360,7 +360,7 @@ fn branch(upgrades: &[NetworkUpgradeInfo], height: Option<Height>) -> ConsensusB
 fn chain_name(network: Network) -> &'static str {
     match network {
         Network::Mainnet => "main",
-        Network::PubTestnet => "test",
+        Network::PubTestnet | Network::ConfiguredTestnet => "test",
         Network::Regtest => "regtest",
     }
 }
@@ -460,6 +460,13 @@ fn solution_rate(served: &Served<'_>, window: SolutionRateWindow, height: Option
     rate_over(&samples)
 }
 
+/// Whether NU7 or a later upgrade is in force at `height`.
+fn from_nu7(served: &Served<'_>, height: Height) -> bool {
+    crate::Activations::of_upgrades(&served.facts().upgrades)
+        .in_force(u32::from(height))
+        .is_some_and(|upgrade| upgrade >= crate::Upgrade::Nu7)
+}
+
 /// The block a solution rate is measured at and how many it averages:
 /// `height` clamped to the tip (the tip when absent), and the window, the
 /// difficulty averaging one being 17 blocks, 102 from NU7. `None` with no tip.
@@ -472,13 +479,10 @@ pub(crate) fn measured_blocks(
     let start = height.map_or(tip, |height| height.min(tip));
     let blocks = match window {
         SolutionRateWindow::Default => 120,
-        SolutionRateWindow::DifficultyAveraging => {
-            let nu7 = ConsensusBranchId::new(crate::Upgrade::Nu7.branch_id());
-            match branch_at(&served.facts().upgrades, start) == Some(nu7) {
-                true => 102,
-                false => 17,
-            }
-        }
+        SolutionRateWindow::DifficultyAveraging => match from_nu7(served, start) {
+            true => 102,
+            false => 17,
+        },
         SolutionRateWindow::Blocks(blocks) => blocks.get(),
     };
     Some((start, blocks))
@@ -631,8 +635,7 @@ impl zaino_source::OneShotGetBlockSubsidy for MockChain {
         let served = self
             .enter("get_block_subsidy", CallArg::Height(height))
             .await?;
-        let nu7 = ConsensusBranchId::new(crate::Upgrade::Nu7.branch_id());
-        let reissuing = branch_at(&served.facts().upgrades, height) == Some(nu7);
+        let reissuing = from_nu7(&served, height);
         let known_through = served.tip_height().map_or(0, |tip| tip.saturating_add(1));
         if reissuing && u32::from(height) > known_through {
             return refused(GetBlockSubsidyError::HeightNotReached(height));
@@ -731,5 +734,28 @@ mod tests {
         };
         assert_eq!(averaging(20), Some((height(20), 102)));
         assert_eq!(averaging(5), Some((height(5), 17)));
+
+        // "from NU7" holds under every later upgrade
+        let nu8 = ChainBuilder::with(
+            NodeFacts::regtest(),
+            Activations::default()
+                .at(Upgrade::Nu6_3, 5)
+                .at(Upgrade::Nu7, 10)
+                .at(Upgrade::Nu8, 15),
+        )
+        .blocks(20)
+        .build();
+        let served = nu8
+            .enter::<GetNetworkSolPsError>("test", CallArg::None)
+            .await
+            .expect("served");
+        assert_eq!(
+            measured_blocks(
+                &served,
+                SolutionRateWindow::DifficultyAveraging,
+                Some(height(20))
+            ),
+            Some((height(20), 102))
+        );
     }
 }

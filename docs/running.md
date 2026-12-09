@@ -39,7 +39,7 @@ server), optional ones are commented out. [`zainod-full.toml`](./example_configs
 builds every index and serves JSON-RPC as well. The settings to decide:
 
 ```toml
-network = "Mainnet"                 # Mainnet | PubTestnet | Regtest ("Testnet" is accepted)
+network = "Mainnet"                 # Mainnet | PubTestnet | ConfiguredTestnet | Regtest ("Testnet" is accepted)
 
 [validator]
 kind = "zebra"                      # "zebra" | "zcash_rpc"

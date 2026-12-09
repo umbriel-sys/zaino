@@ -46,8 +46,9 @@ impl Drop for Heartbeat {
 /// Verifies the validator's activation schedule against the configured
 /// network, exactly as the zebra source does when it connects: on Mainnet
 /// and the public testnet every reported upgrade must activate where the
-/// compiled parameters say, regtest's schedule is the validator's, and a
-/// consensus branch this build does not know is refused when in force.
+/// compiled parameters say, the schedule of a regtest or a configured
+/// testnet is the validator's, and a consensus branch this build does not
+/// know is refused when in force.
 async fn verify_network<V>(
     network: zaino_primitives::types::Network,
     address: &str,
@@ -57,9 +58,8 @@ where
     ValidatorClient<V>: GetBlockchainInfo,
 {
     let client = ValidatorClient::new(validator, RetryPolicy::default());
-    zaino_source_zebra::adopt_network(network, address, &client)
+    zaino_source_zebra::verify_network(network, address, &client)
         .await
-        .map(drop)
         .map_err(IndexerError::from)
 }
 
@@ -163,11 +163,15 @@ mod tests {
     use super::*;
 
     /// A generic validator's schedule is verified as the zebra source's is:
-    /// a regtest schedule is adopted under `Regtest`, and refused under
-    /// Mainnet and the public testnet, whose upgrades activate elsewhere.
+    /// a regtest schedule is adopted under `Regtest` and `ConfiguredTestnet`,
+    /// and refused under Mainnet and the public testnet, whose upgrades
+    /// activate elsewhere.
     #[tokio::test]
     async fn a_generic_validators_schedule_is_verified() {
         let validator = || MockChain::new(NodeFacts::regtest(), crate::serve::testing::blocks(20));
+        verify_network(Network::ConfiguredTestnet, "mock", validator())
+            .await
+            .expect("a configured testnet adopts the validator's schedule");
         verify_network(Network::Regtest, "mock", validator())
             .await
             .expect("regtest adopts the validator's schedule");

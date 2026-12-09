@@ -77,6 +77,12 @@ The public Zcash test network, and only that. Always this phrase in prose;
 types use `PubTestnet`. The config accepts the spelling `"Testnet"`.
 _Avoid_: bare "testnet" for any locally launched chain
 
+**Configured testnet**:
+A test network that shares the Public Testnet's genesis and address encoding
+but has its own activation schedule, which Zaino takes from the validator.
+Types use `ConfiguredTestnet`.
+_Avoid_: custom testnet, fork testnet
+
 **Regtest net**:
 A hermetic, locally launched chain whose activation heights the launcher
 chooses.

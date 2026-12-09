@@ -417,6 +417,7 @@ mod consensus_agreement {
             (NetworkUpgrade::Nu6_2, branch_id::NU6_2),
             (NetworkUpgrade::Nu6_3, branch_id::NU6_3),
             (NetworkUpgrade::Nu7, branch_id::NU7),
+            (NetworkUpgrade::Nu8, branch_id::NU8),
         ] {
             assert_eq!(
                 upgrade.branch_id(),
@@ -446,6 +447,22 @@ mod consensus_agreement {
             Some(zebra_chain::block::Height(4_465_026))
         );
         assert_eq!(NetworkUpgrade::Nu7.target_spacing().num_seconds(), 25);
+    }
+
+    /// zebra compiles no NU8 height on either public network. When it gains
+    /// a Testnet one, `ZAKURA_TESTNET_NU8_ACTIVATION_HEIGHT` is replaced by it.
+    #[test]
+    fn zebra_compiles_no_nu8_height() {
+        use zebra_chain::parameters::{Network, NetworkUpgrade};
+
+        assert_eq!(
+            NetworkUpgrade::Nu8.activation_height(&Network::Mainnet),
+            None
+        );
+        assert_eq!(
+            NetworkUpgrade::Nu8.activation_height(&Network::new_default_testnet()),
+            None
+        );
     }
 }
 

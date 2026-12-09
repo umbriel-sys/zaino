@@ -562,7 +562,9 @@ impl<S: ServiceSource> ServiceSnapshot<S> {
     fn difficulty(&self, bits: u32) -> Difficulty {
         let limit = match self.network {
             Network::Mainnet => zaino_consensus::POW_LIMIT_BITS,
-            Network::PubTestnet => zaino_consensus::TESTNET_POW_LIMIT_BITS,
+            Network::PubTestnet | Network::ConfiguredTestnet => {
+                zaino_consensus::TESTNET_POW_LIMIT_BITS
+            }
             Network::Regtest => zaino_consensus::REGTEST_POW_LIMIT_BITS,
         };
         zaino_consensus::difficulty(bits, limit)

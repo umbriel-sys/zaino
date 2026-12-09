@@ -385,6 +385,12 @@ impl ZainodConfig {
                      remove the table",
                 ))
             }
+            (ValidatorKind::Zebra, Some(_)) if self.network == Network::ConfiguredTestnet => {
+                return Err(config_error(
+                    "network = \"ConfiguredTestnet\" cannot be read from zebra's state: use \
+                     validator.kind = \"zcash_rpc\"",
+                ))
+            }
             (ValidatorKind::Zebra, Some(read_state)) => {
                 resolve(
                     &read_state.grpc_address,

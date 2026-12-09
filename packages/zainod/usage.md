@@ -38,7 +38,7 @@ are the defaults (Mainnet, the `zebra` validator on `127.0.0.1:8232` /
 commented out. In brief:
 
 ```toml
-network = "Mainnet"                 # the default; Mainnet | PubTestnet | Regtest
+network = "Mainnet"                 # the default; Mainnet | PubTestnet | ConfiguredTestnet | Regtest
 donation_address = "u1…"            # optional; GetLightdInfo serves it
 
 [validator]
@@ -106,8 +106,16 @@ validator's.
 At startup, for either kind, the validator's activation schedule is verified
 against `network` before anything is indexed: on Mainnet and the public
 testnet every upgrade the validator reports must activate where the compiled
-parameters say; on regtest the validator's schedule is adopted; a consensus
-branch this build does not know is refused when it is in force.
+parameters say; on regtest and on a configured testnet the validator's
+schedule is adopted; a consensus branch this build does not know is refused
+when it is in force.
+
+`network = "ConfiguredTestnet"` serves a test network that shares the public
+testnet's genesis and addresses but has its own activation schedule. It needs
+`validator.kind = "zcash_rpc"`, and keeps its own store directory
+(`configured-testnet`). The public testnet's NU8 height is Zakura's
+(4,726,000) until zebra compiles one; a `zebra` validator whose schedule
+includes NU8 is refused, with an error naming `zcash_rpc`.
 
 ## Serving
 

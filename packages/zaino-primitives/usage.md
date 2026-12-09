@@ -377,9 +377,11 @@ serves it — each states its choice and pins it with a test.
 
 ## The network kind and a regtest schedule
 
-`Network` is the kind alone (`Mainnet`, `PubTestnet`, `Regtest`): activation
-heights are the validator's facts, adopted at spawn, so a configured value
-cannot carry them. `ActivationHeights` is the schedule a regtest is launched
+`Network` is the kind alone (`Mainnet`, `PubTestnet`, `ConfiguredTestnet`,
+`Regtest`): activation heights are the validator's facts, adopted at spawn,
+so a configured value cannot carry them. `ConfiguredTestnet` is a testnet
+with its own schedule that shares the Public Testnet's genesis and address
+encoding. `ActivationHeights` is the schedule a regtest is launched
 with, or that a fixture chain is its own; it has one height per upgrade
 through `NU8`. Both derive `Serialize` /
 `Deserialize` under the `serde` feature (off by default), and under `zebra`

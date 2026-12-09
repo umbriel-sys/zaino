@@ -19,18 +19,18 @@ impl Parameters for AddressNetwork {
     fn network_type(&self) -> NetworkType {
         match self.0 {
             Network::Mainnet => NetworkType::Main,
-            Network::PubTestnet => NetworkType::Test,
+            Network::PubTestnet | Network::ConfiguredTestnet => NetworkType::Test,
             Network::Regtest => NetworkType::Regtest,
         }
     }
 
-    /// Regtest's schedule is its validator's, which an address does not
-    /// depend on: `None`.
+    /// The schedule of a regtest or a configured testnet is its validator's,
+    /// which an address does not depend on: `None`.
     fn activation_height(&self, upgrade: NetworkUpgrade) -> Option<BlockHeight> {
         match self.0 {
             Network::Mainnet => MAIN_NETWORK.activation_height(upgrade),
             Network::PubTestnet => TEST_NETWORK.activation_height(upgrade),
-            Network::Regtest => None,
+            Network::ConfiguredTestnet | Network::Regtest => None,
         }
     }
 }

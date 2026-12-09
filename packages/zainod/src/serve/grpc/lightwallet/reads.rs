@@ -262,7 +262,7 @@ fn tree_state_reply(network: Network, treestate: Treestate) -> TreeState {
         // BIP 70's names: regtest is a test network
         network: match network {
             Network::Mainnet => "main",
-            Network::PubTestnet | Network::Regtest => "test",
+            Network::PubTestnet | Network::ConfiguredTestnet | Network::Regtest => "test",
         }
         .to_owned(),
         height: u64::from(u32::from(treestate.height)),

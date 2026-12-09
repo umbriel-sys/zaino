@@ -480,7 +480,10 @@ fn coinbase_height_edges() {
 
 #[test]
 fn branch_ids() {
-    use zaino_consensus::branch_id::{CANOPY, NU5, NU6_2, NU6_3, NU7};
+    use zaino_consensus::branch_id::{CANOPY, NU5, NU6_2, NU6_3, NU7, NU8};
+    // v5 and v6 stay valid under NU8 (ZIP 280)
+    assert!(read_tx(&shielded_tx(5, NU8, Some(3), None)).is_ok());
+    assert!(read_tx(&shielded_tx(6, NU8, Some(3), Some(7))).is_ok());
     assert!(read_tx(&shielded_tx(5, SPROUT_BRANCH_ID, None, None)).is_ok());
     assert!(matches!(
         read_tx(&shielded_tx(5, 0x1234_5678, None, None)),

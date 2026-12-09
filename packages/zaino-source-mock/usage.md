@@ -28,6 +28,12 @@ formats, branch ids and active pools, and `ChainBuilder::with` reports it as
 `NodeFacts.upgrades`. Code under test that takes a network gets the same
 schedule from `Activations::activation_heights()`.
 
+`Upgrade::Nu8` can be scheduled: its blocks are v6 under the NU8 branch id
+(v5 and v6 stay valid from NU8), the schedule reports it, and "from NU7"
+behaviour holds past it. The ports that render through zebra-rpc (verbose
+transactions, `gettxout`, mempool objects) fault on an NU8-branch
+transaction, because zebra 7.3.0 cannot parse one.
+
 A spec a chain cannot hold panics: notes in a pool not yet active, or more
 than a block's 2 MB (`SAPLING_PER_BLOCK`, `ACTIONS_PER_BLOCK`); spread notes
 with `ChainBuilder::notes`.

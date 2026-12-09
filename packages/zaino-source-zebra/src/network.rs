@@ -40,9 +40,11 @@ pub struct AdoptError(String);
 /// The Public Testnet the compiled zebra parameters are used, but the
 /// validator's reported schedule is verified against them first, so a
 /// validator reporting custom activation heights under the `PubTestnet`
-/// kind (a regtest net in configured-testnet clothing) fails loud here
-/// instead of silently drifting from the index. There is no fallback: a
-/// silently wrong schedule is the failure mode this removes.
+/// kind fails loud here instead of silently drifting from the index. Where
+/// zebra compiles no height (NU8 on the Public Testnet), Zakura's is the
+/// compiled one. There is no fallback: a silently wrong schedule is the
+/// failure mode this removes. A configured testnet has no zebra network and
+/// is refused; [`verify_network`] checks one.
 ///
 /// Adoption happens exactly once, at spawn. A validator restarted
 /// mid-session with a different schedule is out of scope (the test harness
@@ -55,19 +57,79 @@ pub async fn adopt_network(
     validator: &str,
     source: &impl GetBlockchainInfo,
 ) -> Result<zebra_chain::parameters::Network, AdoptError> {
+    let upgrades = reported_schedule(validator, source).await?;
+    runtime_network(
+        kind,
+        validator,
+        verify_schedule(kind, validator, &upgrades)?,
+    )
+}
+
+/// Verifies the validator's schedule against `kind` without constructing a
+/// runtime network: all a backend needs when it reads no zebra state.
+///
+/// Mainnet and the Public Testnet are checked as [`adopt_network`] checks
+/// them. Regtest and a configured testnet have no compiled schedule: the
+/// validator's is checked for a consensus branch this build does not know and
+/// for an upgrade reported twice.
+pub async fn verify_network(
+    kind: zaino_primitives::types::Network,
+    validator: &str,
+    source: &impl GetBlockchainInfo,
+) -> Result<(), AdoptError> {
+    let upgrades = reported_schedule(validator, source).await?;
+    verify_schedule(kind, validator, &upgrades).map(drop)
+}
+
+/// [`adopt_network`] for the backend that reads zebra's state, which the
+/// linked zebra crates cannot do for a schedule that includes NU8: they read
+/// neither v7 transactions nor the state format zebrad stores them in.
+pub(crate) async fn adopt_network_for_read_state(
+    kind: zaino_primitives::types::Network,
+    validator: &str,
+    source: &impl GetBlockchainInfo,
+) -> Result<zebra_chain::parameters::Network, AdoptError> {
+    let upgrades = reported_schedule(validator, source).await?;
+    refuse_nu8(validator, &upgrades)?;
+    runtime_network(
+        kind,
+        validator,
+        verify_schedule(kind, validator, &upgrades)?,
+    )
+}
+
+/// Refuses a schedule that includes NU8.
+fn refuse_nu8(validator: &str, upgrades: &[NetworkUpgradeInfo]) -> Result<(), AdoptError> {
+    match upgrades
+        .iter()
+        .find(|upgrade| u32::from(upgrade.branch_id) == zaino_consensus::branch_id::NU8)
+    {
+        Some(nu8) => Err(AdoptError(format!(
+            "the validator at {validator} schedules NU8 at height {}, which this build cannot \
+             read from zebra's state; use the JSON-RPC backend",
+            u32::from(nu8.activation_height)
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// The validator's upgrade schedule, its branches in force known to this
+/// build.
+async fn reported_schedule(
+    validator: &str,
+    source: &impl GetBlockchainInfo,
+) -> Result<Vec<NetworkUpgradeInfo>, AdoptError> {
     // Read the schedule through the source port: the domain `BlockchainInfo`,
     // not the validator's own response shape. This never parses the value pools
     // (whose ZEC float zebra's type rejects when it does not round-trip to a
     // whole zatoshi — the mainnet-boot crash this replaced); only the upgrade
-    // schedule below is used.
+    // schedule is used.
     let blockchain_info = source.get_blockchain_info().await.map_err(|error| {
         AdoptError(format!(
             "cannot fetch activation heights from the validator at {}: {error}",
             validator
         ))
     })?;
-    let upgrades = &blockchain_info.upgrades;
-
     verify_active_branches_known(&blockchain_info.consensus).map_err(|reason| {
         AdoptError(format!(
             "the validator at {} is on a consensus branch this build of Zaino does not know: \
@@ -75,27 +137,42 @@ pub async fn adopt_network(
             validator
         ))
     })?;
+    Ok(blockchain_info.upgrades)
+}
 
-    // Shared by the Mainnet / The Public Testnet arms: the compiled network is only
-    // trusted after the validator's report agrees with it.
-    let verified = |network: zebra_chain::parameters::Network| {
+/// What verifying a schedule establishes: the compiled network it agrees
+/// with, or the heights adopted from the validator.
+enum Verified {
+    Compiled(zebra_chain::parameters::Network),
+    Adopted(zaino_primitives::types::ActivationHeights),
+}
+
+/// Checks `upgrades` as `kind` requires.
+fn verify_schedule(
+    kind: zaino_primitives::types::Network,
+    validator: &str,
+    upgrades: &[NetworkUpgradeInfo],
+) -> Result<Verified, AdoptError> {
+    // The compiled network is only trusted after the validator's report
+    // agrees with it.
+    let compiled = |network: zebra_chain::parameters::Network| {
         verify_reported_upgrades(&network, upgrades).map_err(|reason| {
             AdoptError(format!(
                 "the validator at {} disagrees with the compiled {network} parameters: {reason}",
                 validator
             ))
         })?;
-        Ok(network)
+        Ok(Verified::Compiled(network))
     };
-
     match kind {
         zaino_primitives::types::Network::Mainnet => {
-            verified(zebra_chain::parameters::Network::Mainnet)
+            compiled(zebra_chain::parameters::Network::Mainnet)
         }
         zaino_primitives::types::Network::PubTestnet => {
-            verified(zebra_chain::parameters::Network::new_default_testnet())
+            compiled(zebra_chain::parameters::Network::new_default_testnet())
         }
-        zaino_primitives::types::Network::Regtest => {
+        zaino_primitives::types::Network::Regtest
+        | zaino_primitives::types::Network::ConfiguredTestnet => {
             let heights = activation_heights_from_upgrades(upgrades).map_err(|reason| {
                 AdoptError(format!(
                     "cannot adopt activation heights from the validator at {}: {reason}",
@@ -104,8 +181,26 @@ pub async fn adopt_network(
             })?;
             #[cfg(feature = "tracing")]
             tracing::info!(?heights, "Adopted activation heights from the validator");
-            Ok(heights.to_regtest_network())
+            Ok(Verified::Adopted(heights))
         }
+    }
+}
+
+/// The runtime zebra network of a verified schedule. A configured testnet
+/// has none: zebra's needs a name, magic and genesis the validator does not
+/// report.
+fn runtime_network(
+    kind: zaino_primitives::types::Network,
+    validator: &str,
+    verified: Verified,
+) -> Result<zebra_chain::parameters::Network, AdoptError> {
+    match (kind, verified) {
+        (zaino_primitives::types::Network::ConfiguredTestnet, _) => Err(AdoptError(format!(
+            "a configured testnet (the validator at {validator}) cannot be read from zebra's \
+             state; use the JSON-RPC backend"
+        ))),
+        (_, Verified::Compiled(network)) => Ok(network),
+        (_, Verified::Adopted(heights)) => Ok(heights.to_regtest_network()),
     }
 }
 
@@ -147,7 +242,9 @@ fn verify_reported_upgrades(
             continue;
         };
         let reported = zebra_bridge::height(upgrade_info.activation_height);
-        let compiled = upgrade.activation_height(network);
+        let compiled = upgrade
+            .activation_height(network)
+            .or_else(|| zebra_bridge::uncompiled_height(network, upgrade));
         if compiled != Some(reported) {
             return Err(format!(
                 "the validator reports {upgrade:?} activating at height {}, \
@@ -220,6 +317,9 @@ mod test_upgrades {
 
     /// NU7's consensus branch id (ZIP 259).
     pub(super) const NU7: u32 = 0x7719_0ad9;
+
+    /// NU8's consensus branch id (ZIP 280).
+    pub(super) const NU8: u32 = 0x42e1_3092;
 
     /// A branch id no build knows.
     pub(super) const UNKNOWN_BRANCH: u32 = 0x0bad_0bad;
@@ -403,6 +503,38 @@ mod verify_reported_upgrades {
         assert!(reason.contains("4465027"), "got: {reason}");
     }
 
+    /// zebra compiles no Testnet NU8 height, so Zakura's is the compiled one:
+    /// a validator reporting it passes, and one reporting any other is a
+    /// schedule drift.
+    #[test]
+    fn the_public_testnet_nu8_height_is_zakuras() {
+        let testnet = zebra_chain::parameters::Network::new_default_testnet();
+        let zakuras = zaino_consensus::ZAKURA_TESTNET_NU8_ACTIVATION_HEIGHT;
+
+        super::verify_reported_upgrades(
+            &testnet,
+            &[upgrade(NU7, 4_465_026), upgrade(NU8, zakuras)],
+        )
+        .expect("Zakura's Testnet NU8 height is accepted");
+        let reason = super::verify_reported_upgrades(&testnet, &[upgrade(NU8, zakuras + 1)])
+            .expect_err("another Testnet NU8 height must be rejected");
+        assert!(reason.contains("4726001"), "got: {reason}");
+    }
+
+    /// Mainnet has no NU8 height anywhere: one reported is rejected.
+    #[test]
+    fn rejects_a_mainnet_nu8_height() {
+        let reason = super::verify_reported_upgrades(
+            &zebra_chain::parameters::Network::Mainnet,
+            &[upgrade(
+                NU8,
+                zaino_consensus::ZAKURA_TESTNET_NU8_ACTIVATION_HEIGHT,
+            )],
+        )
+        .expect_err("Mainnet schedules no NU8");
+        assert!(reason.contains("None"), "got: {reason}");
+    }
+
     /// An upgrade the compiled schedule disables on this network must be
     /// rejected when the validator reports a height for it. A regtest schedule
     /// with NU7 unset stands in for the compiled side.
@@ -431,6 +563,62 @@ mod verify_reported_upgrades {
 }
 
 #[cfg(test)]
+mod kinds {
+    use super::test_upgrades::*;
+    use super::{refuse_nu8, runtime_network, verify_schedule, Verified};
+    use zaino_primitives::types::{ActivationHeights, Network};
+
+    /// A configured testnet's schedule is the validator's, whatever its
+    /// heights, as a regtest's is.
+    #[test]
+    fn a_configured_testnet_adopts_the_validators_schedule() {
+        let upgrades = [upgrade(NU7, 4_465_026), upgrade(NU8, 4_714_777)];
+        for kind in [Network::ConfiguredTestnet, Network::Regtest] {
+            let Ok(Verified::Adopted(heights)) = verify_schedule(kind, "validator", &upgrades)
+            else {
+                panic!("{kind} adopts the reported schedule");
+            };
+            assert_eq!(
+                heights,
+                ActivationHeights {
+                    nu7: Some(4_465_026),
+                    nu8: Some(4_714_777),
+                    ..ActivationHeights::NEVER_ACTIVATED
+                }
+            );
+        }
+    }
+
+    /// The same schedule under the Public Testnet is a drift.
+    #[test]
+    fn the_public_testnet_refuses_a_configured_schedule() {
+        let upgrades = [upgrade(NU8, 4_714_777)];
+        assert!(verify_schedule(Network::PubTestnet, "validator", &upgrades).is_err());
+    }
+
+    /// A configured testnet has no zebra network: reading zebra's state on
+    /// one is refused, naming the backend that works.
+    #[test]
+    fn a_configured_testnet_has_no_runtime_network() {
+        let adopted = || Verified::Adopted(ActivationHeights::NEVER_ACTIVATED);
+        let refused = runtime_network(Network::ConfiguredTestnet, "validator", adopted())
+            .expect_err("no zebra network");
+        assert!(refused.to_string().contains("JSON-RPC"), "got: {refused}");
+        assert!(runtime_network(Network::Regtest, "validator", adopted()).is_ok());
+    }
+
+    /// The read-state backend refuses a schedule that includes NU8, active
+    /// or pending, and no other.
+    #[test]
+    fn the_read_state_backend_refuses_nu8() {
+        let refused = refuse_nu8("validator", &[upgrade(NU7, 2), upgrade(NU8, 9)])
+            .expect_err("NU8 is scheduled");
+        assert!(refused.to_string().contains("height 9"), "got: {refused}");
+        refuse_nu8("validator", &[upgrade(NU7, 2)]).expect("no NU8");
+    }
+}
+
+#[cfg(test)]
 mod verify_active_branches_known {
     use super::test_upgrades::*;
     use zaino_primitives::types::{ConsensusBranchId, ConsensusBranchIds};
@@ -446,7 +634,13 @@ mod verify_active_branches_known {
     /// boundary and the activation block itself.
     #[test]
     fn accepts_known_branches() {
-        for (tip, next) in [(NU6_3, NU6_3), (NU6_3, NU7), (NU7, NU7)] {
+        for (tip, next) in [
+            (NU6_3, NU6_3),
+            (NU6_3, NU7),
+            (NU7, NU7),
+            (NU7, NU8),
+            (NU8, NU8),
+        ] {
             super::verify_active_branches_known(&consensus(tip, next))
                 .expect("known branches must pass");
         }

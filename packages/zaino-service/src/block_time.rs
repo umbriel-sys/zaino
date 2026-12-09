@@ -26,7 +26,7 @@ impl Drift {
         Self {
             enforced_from: match network {
                 Network::Mainnet => 0,
-                Network::PubTestnet | Network::Regtest => {
+                Network::PubTestnet | Network::ConfiguredTestnet | Network::Regtest => {
                     zaino_consensus::TESTNET_MAX_TIME_START_HEIGHT
                 }
             },

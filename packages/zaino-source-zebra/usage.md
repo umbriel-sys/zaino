@@ -51,6 +51,17 @@ parameters on mainnet and testnet, adopted wholesale on regtest, refused on
 a consensus branch this build does not know), launches the read-state
 syncer and waits until it holds zebra's tip, by hash.
 
+`connect` refuses two networks, each with an error naming the JSON-RPC
+backend: a schedule that includes NU8, active or pending, because the linked
+zebra crates read neither v7 transactions nor the state format zebrad stores
+them in; and the `ConfiguredTestnet` kind, which has no zebra network.
+
+`verify_network` is the same verification without a runtime network, for a
+backend that reads no zebra state. It also checks a `ConfiguredTestnet`,
+whose schedule is the validator's as a regtest's is. On the Public Testnet
+zebra compiles no NU8 height, so the height checked is Zakura's
+(`zaino_consensus::ZAKURA_TESTNET_NU8_ACTIVATION_HEIGHT`).
+
 Neither wait is open-ended. `connect` fails with the cause when zebra serves
 no tip within five minutes, or when the state sits behind zebra's tip for
 five minutes without advancing (the usual cause is an unreachable indexer

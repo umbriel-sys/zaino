@@ -149,7 +149,7 @@ pub enum RawTransactionError {
 
 /// Consensus branch ids (protocol §7.1, ZIP 200 and each upgrade's ZIP).
 /// From Heartwood each epoch has a ZIP 221 chain history tree: V1 nodes for
-/// Heartwood and Canopy, V2 for NU5 to NU6.2 (Orchard), V3 for NU6.3 and NU7
+/// Heartwood and Canopy, V2 for NU5 to NU6.2 (Orchard), V3 from NU6.3
 /// (Ironwood). Overwinter, Sapling and Blossom have none.
 pub mod branch_id {
     /// Overwinter.
@@ -174,7 +174,17 @@ pub mod branch_id {
     pub const NU6_3: u32 = 0x37a5_165b;
     /// NU7 (ZIP 259).
     pub const NU7: u32 = 0x7719_0ad9;
+    /// NU8 (ZIP 280, Draft).
+    pub const NU8: u32 = 0x42e1_3092;
 }
+
+/// Zakura's public Testnet NU8 activation height
+/// (`zakura-chain/src/parameters/constants.rs` at `d38a60ec1`).
+///
+/// ZIP 280 leaves the Testnet height to be determined and zebra compiles
+/// none, so this is the only compiled value. Replace it with zebra's as soon
+/// as zebra releases one.
+pub const ZAKURA_TESTNET_NU8_ACTIVATION_HEIGHT: u32 = 4_726_000;
 
 /// Maximum serialised size of a block, in bytes.
 ///
