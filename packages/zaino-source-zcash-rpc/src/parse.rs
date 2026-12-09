@@ -1056,6 +1056,9 @@ pub(crate) fn parse_blockchain_info(
         commitments: as_u64(field(value, "commitments")?)?,
         chain_supply: parse_value_pool(field(value, "chainSupply")?)?,
         value_pools: parse_optional_list(value, "valuePools", parse_value_pool)?,
+        nsm_value_balance: opt_field(value, "nsmValueBalance")
+            .map(parse_value_pool)
+            .transpose()?,
         upgrades: parse_upgrades(opt_field(value, "upgrades"))?,
         consensus: ConsensusBranchIds {
             chain_tip: parse_branch_id(field(consensus, "chaintip")?)?,
@@ -1614,9 +1617,13 @@ mod tests {
                 { "id": "orchard", "chainValueZat": 4u64, "monitored": true },
                 { "id": "ironwood", "chainValueZat": 5u64, "monitored": true },
             ],
+            "nsmValueBalance": { "id": "nsm", "chainValueZat": 6u64, "monitored": true },
             "consensus": { "chaintip": "00000000", "nextblock": "00000000" },
         }))
         .expect("a well-formed getblockchaininfo parses");
+
+        let nsm = info.nsm_value_balance.as_ref().expect("the NSM entry");
+        assert_eq!((nsm.id.as_str(), u64::from(nsm.chain_value)), ("nsm", 6));
 
         assert_eq!(
             info.value_pools
@@ -1757,6 +1764,7 @@ mod tests {
         .expect("a getblockchaininfo without pools parses");
 
         assert!(info.value_pools.is_empty());
+        assert_eq!(info.nsm_value_balance, None);
     }
 
     /// The verbose listing carries far more per entry than Zaino reads. Only

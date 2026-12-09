@@ -1597,8 +1597,8 @@ impl zaino_source::OneShotGetBlockchainInfo for ZebraReadStateAdapter {
         // Every pool the interface has a slot for, in its order. Omitting one
         // reports it as zero, which is indistinguishable from an empty pool —
         // that is how ironwood read as empty across NU6.3 activation.
-        // The NU7 NSM reserve (`nsm_amount`) is deliberately absent: it is not
-        // issued supply, and zebra's own `getblockchaininfo` omits it too.
+        // The NU7 NSM balance (`nsm_amount`) is not issued supply, so it is not
+        // a pool here: it is `nsm_value_balance` below, as zebrad reports it.
         let pools = [
             ("transparent", balance.transparent_amount()),
             ("sprout", balance.sprout_amount()),
@@ -1636,6 +1636,22 @@ impl zaino_source::OneShotGetBlockchainInfo for ZebraReadStateAdapter {
             value_delta: None,
         };
 
+        // As zebrad's `nsm_value_balance_entry`: ZIP 237 sets the balance at
+        // NU7 - 1, which zebra's state credits in the NU7 block; monitored
+        // from NU7 - 1.
+        let nsm_value_balance = ValuePoolBalance {
+            id: "nsm".to_string(),
+            chain_value: to_zatoshis(zebra_chain::parameters::subsidy::nsm_value_balance_before(
+                next_height,
+                &self.network,
+                balance.nsm_amount(),
+            ))?,
+            monitored: NetworkUpgrade::Nu7
+                .activation_height(&self.network)
+                .is_some_and(|activation| next_height >= activation),
+            value_delta: None,
+        };
+
         Ok(BlockchainInfo {
             chain: self.network.bip70_network_name(),
             blocks: Height::try_from(height.0).map_err(ReadStateError::invalid_data)?,
@@ -1662,6 +1678,7 @@ impl zaino_source::OneShotGetBlockchainInfo for ZebraReadStateAdapter {
             commitments: 0,
             chain_supply,
             value_pools,
+            nsm_value_balance: Some(nsm_value_balance),
             upgrades,
             consensus: ConsensusBranchIds {
                 chain_tip: branch_at(height),

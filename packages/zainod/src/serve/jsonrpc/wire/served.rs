@@ -61,11 +61,6 @@ impl GetInfoWire {
     }
 }
 
-/// A `getblockchaininfo` value pool the interface has no slot for.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("unknown value pool `{0}`")]
-pub struct UnknownValuePool(String);
-
 /// One value pool balance.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ValuePoolWire {
@@ -82,21 +77,12 @@ pub struct ValuePoolWire {
     value_delta_zat: Option<i64>,
 }
 
-/// The six pools `valuePools` lists, in its order, under zebrad's names.
-const VALUE_POOLS: [&str; 6] = [
-    "transparent",
-    "sprout",
-    "sapling",
-    "orchard",
-    "lockbox",
-    "ironwood",
-];
-
 impl ValuePoolWire {
+    /// A pool as the validator reported it, under the validator's name.
     #[allow(clippy::cast_precision_loss)]
-    fn named(id: &str, pool: &ValuePoolBalance) -> Self {
+    fn reported(pool: &ValuePoolBalance) -> Self {
         Self {
-            id: id.to_owned(),
+            id: pool.id.clone(),
             chain_value: zats_to_zec(pool.chain_value),
             chain_value_zat: u64::from(pool.chain_value),
             monitored: pool.monitored,
@@ -110,32 +96,12 @@ impl ValuePoolWire {
     /// `chainSupply`, which zebrad serves without a delta.
     fn chain_supply(supply: &ValuePoolBalance) -> Self {
         Self {
+            id: String::new(),
             value_delta: None,
             value_delta_zat: None,
-            ..Self::named("", supply)
+            ..Self::reported(supply)
         }
     }
-
-    fn zero(id: &str) -> Self {
-        Self {
-            id: id.to_owned(),
-            chain_value: 0.0,
-            chain_value_zat: 0,
-            monitored: false,
-            value_delta: None,
-            value_delta_zat: None,
-        }
-    }
-}
-
-/// The slot a validator's pool name fills; `deferred` is the legacy name of
-/// `lockbox`.
-fn value_pool_slot(id: &str) -> Option<usize> {
-    let id = match id {
-        "deferred" => "lockbox",
-        id => id,
-    };
-    VALUE_POOLS.iter().position(|pool| *pool == id)
 }
 
 /// A network upgrade under `upgrades`.
@@ -169,6 +135,8 @@ pub struct BlockchainInfoWire {
     chain_supply: ValuePoolWire,
     #[serde(rename = "valuePools")]
     value_pools: Vec<ValuePoolWire>,
+    #[serde(rename = "nsmValueBalance", skip_serializing_if = "Option::is_none")]
+    nsm_value_balance: Option<ValuePoolWire>,
     upgrades: indexmap::IndexMap<String, UpgradeWire>,
     consensus: ConsensusWire,
     headers: u32,
@@ -185,21 +153,14 @@ pub struct BlockchainInfoWire {
 
 impl BlockchainInfoWire {
     /// Renders the chain's info. `chainwork` is the best block's cumulative
-    /// work where Zaino or the validator holds it.
-    pub fn from_domain(
-        info: BlockchainInfo,
-        chainwork: Option<AbsoluteChainWork>,
-    ) -> Result<Self, UnknownValuePool> {
-        let mut value_pools: Vec<_> = VALUE_POOLS
+    /// work where Zaino or the validator holds it. `valuePools` is exactly
+    /// the validator's list, in its order.
+    pub fn from_domain(info: BlockchainInfo, chainwork: Option<AbsoluteChainWork>) -> Self {
+        let value_pools = info
+            .value_pools
             .iter()
-            .map(|id| ValuePoolWire::zero(id))
+            .map(ValuePoolWire::reported)
             .collect();
-        for pool in &info.value_pools {
-            let slot = value_pool_slot(&pool.id)
-                .and_then(|slot| value_pools.get_mut(slot).zip(VALUE_POOLS.get(slot)))
-                .ok_or_else(|| UnknownValuePool(pool.id.clone()))?;
-            *slot.0 = ValuePoolWire::named(slot.1, pool);
-        }
         let upgrades = info
             .upgrades
             .into_iter()
@@ -218,13 +179,14 @@ impl BlockchainInfoWire {
                 )
             })
             .collect();
-        Ok(Self {
+        Self {
             chain: info.chain,
             blocks: info.blocks.into(),
             best_block_hash: display_hex(info.best_block_hash.into()),
             estimated_height: info.estimated_height.into(),
             chain_supply: ValuePoolWire::chain_supply(&info.chain_supply),
             value_pools,
+            nsm_value_balance: info.nsm_value_balance.as_ref().map(ValuePoolWire::reported),
             upgrades,
             consensus: ConsensusWire {
                 chain_tip: format!("{:08x}", u32::from(info.consensus.chain_tip)),
@@ -239,7 +201,7 @@ impl BlockchainInfoWire {
             pruned: info.pruned,
             size_on_disk: info.size_on_disk,
             commitments: info.commitments,
-        })
+        }
     }
 }
 
@@ -743,6 +705,13 @@ mod tests {
         }
     }
 
+    fn unmonitored(id: &str) -> ValuePoolBalance {
+        ValuePoolBalance {
+            monitored: false,
+            ..pool(id, 0, None)
+        }
+    }
+
     fn blockchain_info() -> BlockchainInfo {
         BlockchainInfo {
             chain: "main".to_owned(),
@@ -759,9 +728,13 @@ mod tests {
             chain_supply: pool("", 2_100_000_000_000_000, Some(312_500_000)),
             value_pools: vec![
                 pool("transparent", 5, Some(-3)),
+                unmonitored("sprout"),
                 pool("sapling", 7, None),
-                pool("deferred", 11, Some(1)),
+                unmonitored("orchard"),
+                pool("lockbox", 11, Some(1)),
+                unmonitored("ironwood"),
             ],
+            nsm_value_balance: Some(pool("nsm", 13, None)),
             upgrades: vec![
                 NetworkUpgradeInfo {
                     branch_id: ConsensusBranchId::new(0x76b8_09bb),
@@ -795,7 +768,7 @@ mod tests {
             pool
         };
         assert_eq!(
-            json_of(&BlockchainInfoWire::from_domain(blockchain_info(), None).expect("renders")),
+            json_of(&BlockchainInfoWire::from_domain(blockchain_info(), None)),
             json!({
                 "chain": "main",
                 "blocks": 2_000_000,
@@ -820,6 +793,7 @@ mod tests {
                     with_delta(pool("lockbox", 1.1e-7, 11, true), 1e-8, 1),
                     pool("ironwood", 0.0, 0, false),
                 ],
+                "nsmValueBalance": pool("nsm", 1.3e-7, 13, true),
                 "upgrades": {
                     "76b809bb": { "name": "Sapling", "activationheight": 419_200, "status": "active" },
                     "c8e71055": { "name": "NU6", "activationheight": 2_726_400, "status": "pending" },
@@ -839,8 +813,8 @@ mod tests {
             }],
             ..blockchain_info()
         };
-        let rendered = json_of(&BlockchainInfoWire::from_domain(info, None).expect("renders"));
-        assert_eq!(rendered["valuePools"][2]["monitored"], json!(true));
+        let rendered = json_of(&BlockchainInfoWire::from_domain(info, None));
+        assert_eq!(rendered["valuePools"][0]["monitored"], json!(true));
     }
 
     /// `chainwork` is zcashd's 32-byte big-endian hex: Zaino's own where it
@@ -853,8 +827,7 @@ mod tests {
         let mut validators = [0u8; 32];
         validators[30] = 0x01;
         let rendered = |info: BlockchainInfo, local| {
-            json_of(&BlockchainInfoWire::from_domain(info, local).expect("renders"))["chainwork"]
-                .clone()
+            json_of(&BlockchainInfoWire::from_domain(info, local))["chainwork"].clone()
         };
         assert_eq!(
             rendered(blockchain_info(), Some(work(ours))),
@@ -875,17 +848,22 @@ mod tests {
         );
     }
 
-    /// A pool name the interface has no slot for is refused, never dropped.
+    /// `valuePools` is the validator's list: every pool it reports, in its
+    /// order, and none it does not.
     #[test]
-    fn an_unknown_value_pool_is_refused() {
+    fn value_pools_are_the_validators_list() {
         let info = BlockchainInfo {
-            value_pools: vec![pool("mystery", 1, None)],
+            value_pools: vec![pool("fdldf", 1, None), pool("transparent", 2, None)],
             ..blockchain_info()
         };
-        assert_eq!(
-            BlockchainInfoWire::from_domain(info, None),
-            Err(UnknownValuePool("mystery".to_owned()))
-        );
+        let rendered = json_of(&BlockchainInfoWire::from_domain(info, None));
+        let ids: Vec<_> = rendered["valuePools"]
+            .as_array()
+            .expect("a list")
+            .iter()
+            .map(|pool| pool["id"].clone())
+            .collect();
+        assert_eq!(ids, [json!("fdldf"), json!("transparent")]);
     }
 
     const P2PKH: &str = "t1Hsc1LR8yKnbbe3twRp88p6vFfC5t7DLbs";

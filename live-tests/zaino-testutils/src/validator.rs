@@ -22,6 +22,7 @@ pub const REGTEST_ACTIVATION_HEIGHTS: ActivationHeights = ActivationHeights {
     nu6_2: Some(2),
     nu6_3: Some(2),
     nu7: Some(2),
+    nu8: None,
 };
 
 /// The faucet mnemonic; every miner address derives from it.
@@ -172,5 +173,6 @@ pub fn activation_heights_from_info(info: &serde_json::Value) -> Result<Activati
         nu6_2: height("NU6.2"),
         nu6_3: height("NU6.3"),
         nu7: height("NU7"),
+        nu8: height("NU8"),
     })
 }

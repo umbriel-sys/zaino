@@ -305,7 +305,7 @@ impl<S: ServiceSource + 'static> ZainoRpcServer for JsonRpcMethods<S> {
             .await
             .map_err(chain_error)?
             .and_then(|block| block.chainwork);
-        BlockchainInfoWire::from_domain(info, chainwork).map_err(internal)
+        Ok(BlockchainInfoWire::from_domain(info, chainwork))
     }
 
     async fn get_network_info(&self) -> RpcResult<NetworkInfoWire> {

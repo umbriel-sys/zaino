@@ -182,6 +182,8 @@ fn verbose<E: std::fmt::Debug + std::fmt::Display>(
         chainwork: chainwork(served, block),
         chain_supply: supply,
         value_pools: balances,
+        // the mock keeps no NSM balance: it answers as a node that reports none
+        nsm_value_balance: None,
         tree_sizes: tree_sizes(block),
         previous_block_hash: Some(header.prev_hash),
         next_block_hash: served.next_of(block).map(MockBlock::hash),
@@ -402,6 +404,7 @@ impl zaino_source::OneShotGetBlockchainInfo for MockChain {
             commitments: 0,
             chain_supply: supply,
             value_pools: balances,
+            nsm_value_balance: None,
             upgrades,
             consensus: ConsensusBranchIds {
                 chain_tip: branch(&facts.upgrades, Some(height)),

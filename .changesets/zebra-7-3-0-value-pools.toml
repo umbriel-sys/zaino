@@ -1,0 +1,101 @@
+[[changes]]
+crate = "zainod"
+kind = "breaking"
+description = """
+Built against zebra-chain 17, zebra-state 19 and zebra-rpc 22 (zebrad 7.3.0); \
+wire types expose their types. The direct reader still opens state format 29."""
+migration = """
+Upgrade `zebra-chain` to 17, `zebra-state` to 19 and `zebra-rpc` to 22. Use \
+zebrad 7.3.0 or later."""
+
+[[changes]]
+crate = "zainod"
+kind = "fix"
+description = """
+`getblockchaininfo.valuePools` is exactly the validator's list: every pool it \
+reports, under its names and in its order. A pool outside a fixed table of \
+six failed the whole call (a validator reporting `fdldf`), and a pool the \
+validator did not report was served as zero."""
+
+[[changes]]
+crate = "zainod"
+kind = "breaking"
+description = """
+`BlockchainInfoWire::from_domain` returns `Self`; `UnknownValuePool` is \
+removed."""
+migration = """
+Drop the error handling at the call site."""
+
+[[changes]]
+crate = "zaino-primitives"
+kind = "breaking"
+description = """
+`ActivationHeights` gains `nu8` (serialized as `NU8`), mirroring zebra-chain \
+17's configured heights. The `zebra` feature is built against zebra-chain 17."""
+migration = """
+Add `nu8` to exhaustive `ActivationHeights` literals. Upgrade `zebra-chain` \
+to 17."""
+
+[[changes]]
+crate = "zaino-state"
+kind = "breaking"
+description = """
+Built against zebra-chain 17, zebra-state 19 and zebra-rpc 22 (zebrad 7.3.0); \
+public traits use their types."""
+migration = """
+Upgrade `zebra-chain` to 17, `zebra-state` to 19 and `zebra-rpc` to 22."""
+
+[[changes]]
+crate = "zaino-source-zebra"
+kind = "breaking"
+description = """
+Built against zebra-chain 17 and zebra-state 19 (zebrad 7.3.0). The state \
+format is still 29."""
+migration = """
+Upgrade `zebra-chain` to 17 and `zebra-state` to 19."""
+
+[[changes]]
+crate = "zaino-source-zcash-rpc"
+kind = "breaking"
+description = """
+Built against zebra-chain 17 (zebrad 7.3.0)."""
+migration = """
+Upgrade `zebra-chain` to 17."""
+
+[[changes]]
+crate = "zainod"
+kind = "feature"
+description = """
+`getblockchaininfo` and verbose `getblock` serve the validator's \
+`nsmValueBalance` (zebrad 7.2.0 and later); it is absent when the validator \
+reports none."""
+
+[[changes]]
+crate = "zaino-primitives"
+kind = "breaking"
+description = """
+`BlockchainInfo` and `BlockVerbose` gain `nsm_value_balance`, the validator's \
+NSM value balance entry."""
+migration = """
+Add `nsm_value_balance` to exhaustive literals of both types."""
+
+[[changes]]
+crate = "zaino-source-zcash-rpc"
+kind = "feature"
+description = """
+`getblockchaininfo` and verbose `getblock` read `nsmValueBalance`."""
+
+[[changes]]
+crate = "zaino-source-zebra"
+kind = "feature"
+description = """
+The read-state `getblockchaininfo` reports the NSM value balance as zebrad \
+does: the stored balance plus the ZIP 237 seed credited at NU7 - 1, monitored \
+from NU7 - 1."""
+
+[[changes]]
+crate = "zaino-source-mock"
+kind = "internal"
+description = """
+Built against zebra-chain 17 and zebra-rpc 22; the schedule it reports has no \
+NU8, and it reports no NSM value balance."""

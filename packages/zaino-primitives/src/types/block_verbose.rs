@@ -106,6 +106,11 @@ pub struct BlockVerbose {
     /// reports none.
     pub value_pools: Vec<ValuePoolBalance>,
 
+    /// The NSM value balance after this block and the block's change to it
+    /// (zebrad's `nsmValueBalance`); not a value pool. `None` when the
+    /// validator does not report it.
+    pub nsm_value_balance: Option<ValuePoolBalance>,
+
     /// Cumulative note commitment tree sizes after this block.
     pub tree_sizes: BlockTreeSizes,
 

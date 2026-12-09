@@ -923,7 +923,7 @@ async fn jsonrpc_getblockchaininfo_serves_the_real_chainwork() {
     assert_eq!(served["bestblockhash"], json!(hash(&chain, SERVED)));
     assert_eq!(
         served,
-        json_of(&BlockchainInfoWire::from_domain(info, None).expect("renders"))
+        json_of(&BlockchainInfoWire::from_domain(info, None))
     );
 }
 

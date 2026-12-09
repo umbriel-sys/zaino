@@ -140,4 +140,6 @@ marginal fee for the block after the tip; `get_block_subsidy` answers
 tip. The mempool lists its txids ascending as displayed, each entered at the
 tip's time; `get_transaction` on a transaction built without bytes is a
 fault, never empty bytes. A side-chain block's verbose `getblock` has no
-supply and no pools, as zebrad's.
+supply and no pools, as zebrad's. The mock keeps no NSM balance, so
+`nsm_value_balance` is absent from its `getblockchaininfo` and verbose
+`getblock`, as from a node that reports none.

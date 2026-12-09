@@ -223,8 +223,8 @@ this path disagreed on the same upgrade.
 ### Zebra database version
 
 The adapter opens the state database format its `zebra-state` crate was
-built for — format **29** (`state/v29/<network>`) with zebra-state 17, the
-zebrad 7.1.0 crates. It is a read-only secondary: it never creates or
+built for — format **29** (`state/v29/<network>`) with zebra-state 19, the
+zebrad 7.3.0 crates. It is a read-only secondary: it never creates or
 migrates a database, it only follows the primary zebrad owns. So zebrad must
 be at least the matching release **and must already have run once** to
 migrate its state (zebrad 7 moves a compatible v28 state into `state/v29`

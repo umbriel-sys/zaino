@@ -15,7 +15,7 @@ use crate::rpc::JsonRpcClient;
 use crate::validator::{activation_heights_from_info, Network, Pool, Validator, LOCKBOX_ADDRESS};
 
 /// Oldest zebrad the harness drives: the release whose crates zaino links.
-pub const ZEBRAD_MIN_VERSION: (u16, u16, u16) = (7, 1, 0);
+pub const ZEBRAD_MIN_VERSION: (u16, u16, u16) = (7, 3, 0);
 
 /// `zebrad --version` output of the binary in use.
 pub static ZEBRAD_VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -468,6 +468,7 @@ use_journald = false
         ("\"NU6.2\"", heights.nu6_2),
         ("\"NU6.3\"", heights.nu6_3),
         ("NU7", heights.nu7),
+        ("NU8", heights.nu8),
     ];
     for (key, height) in entries {
         if let Some(height) = height {

@@ -108,6 +108,9 @@ pub struct ActivationHeights {
     /// Activation height for `NU7` network upgrade.
     #[cfg_attr(feature = "serde", serde(rename = "NU7"))]
     pub nu7: Option<u32>,
+    /// Activation height for `NU8` network upgrade.
+    #[cfg_attr(feature = "serde", serde(rename = "NU8"))]
+    pub nu8: Option<u32>,
 }
 
 impl Default for ActivationHeights {
@@ -125,6 +128,7 @@ impl Default for ActivationHeights {
             nu6_2: Some(2),
             nu6_3: None,
             nu7: None,
+            nu8: None,
         }
     }
 }
@@ -190,6 +194,7 @@ activation_heights_mirror!(
     (Nu6_2, nu6_2),
     (Nu6_3, nu6_3),
     (Nu7, nu7),
+    (Nu8, nu8),
 );
 
 #[cfg(feature = "zebra")]

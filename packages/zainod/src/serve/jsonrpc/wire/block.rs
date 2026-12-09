@@ -126,6 +126,11 @@ fn block_object(block: &BlockVerbose) -> Result<Value> {
                 .into(),
         );
     }
+    insert_some(
+        &mut object,
+        "nsmValueBalance",
+        block.nsm_value_balance.as_ref().map(balance),
+    );
     // as zebrad: an empty tree is omitted
     let trees: Map<String, Value> = [
         ("sapling", u64::from(block.tree_sizes.sapling)),

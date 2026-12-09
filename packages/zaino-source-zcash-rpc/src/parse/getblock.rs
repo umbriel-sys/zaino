@@ -46,6 +46,9 @@ pub(crate) fn parse_block_verbose(value: &serde_json::Value) -> Result<BlockVerb
             .map(parse_value_pool)
             .transpose()?,
         value_pools: parse_optional_list(value, "valuePools", parse_value_pool)?,
+        nsm_value_balance: opt_field(value, "nsmValueBalance")
+            .map(parse_value_pool)
+            .transpose()?,
         tree_sizes: BlockTreeSizes {
             sapling: pool_tree_size(trees, "sapling")?,
             orchard: pool_tree_size(trees, "orchard")?,

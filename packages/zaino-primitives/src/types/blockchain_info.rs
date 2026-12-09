@@ -63,6 +63,11 @@ pub struct BlockchainInfo {
     /// Per-pool value balances.
     pub value_pools: Vec<ValuePoolBalance>,
 
+    /// The NSM value balance after the tip (zebrad's `nsmValueBalance`); not
+    /// a value pool, and not part of [`Self::chain_supply`]. `None` when the
+    /// validator does not report it.
+    pub nsm_value_balance: Option<ValuePoolBalance>,
+
     /// The validator's network upgrade schedule.
     ///
     /// Load-bearing: Zaino derives its runtime activation heights from this, so

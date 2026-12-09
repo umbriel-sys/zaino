@@ -247,7 +247,11 @@ prefix before it and answers a busy validator `UNAVAILABLE`, the rest
 
 `getblockchaininfo.chainwork` is the best block's cumulative work as zcashd's
 64 hex digits: Zaino's own where it holds the block, else the validator's;
-the key is absent when neither is known.
+the key is absent when neither is known. `getblockchaininfo.valuePools` is
+exactly the validator's list: every pool it reports, under its names and in
+its order, and none it does not. `nsmValueBalance` (zebrad 7.2.0 and later),
+in `getblockchaininfo` and verbose `getblock`, is the validator's entry and
+is absent when the validator reports none.
 
 `getrawtransaction` is the validator's answer at either verbosity for a
 transaction Zaino's state knows: mined on the best chain, in a side-chain

@@ -172,6 +172,7 @@ impl Activations {
             nu6_2: at(Upgrade::Nu6_2),
             nu6_3: at(Upgrade::Nu6_3),
             nu7: at(Upgrade::Nu7),
+            nu8: None,
         }
     }
 
