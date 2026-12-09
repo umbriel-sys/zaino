@@ -131,6 +131,16 @@ queue_bytes = 67108864
 
 
 # ---------------------------------------------------------------------------
+# The chain head
+# ---------------------------------------------------------------------------
+# Every key is optional; the value shown is the built-in default.
+[chain_head]
+# How often the validator's tip is polled when it pushes no new blocks
+# (a zebra validator with [validator.read_state] pushes them).
+# poll_interval_ms = 1000
+
+
+# ---------------------------------------------------------------------------
 # What Zaino serves
 # ---------------------------------------------------------------------------
 [serve]

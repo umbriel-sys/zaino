@@ -53,6 +53,16 @@ Neither level checks proofs, signatures or consensus rules.
 `zaino-source-mock` builds its blocks through it. A crate that only needs
 to decode consensus bytes uses `zaino-encoding` directly.
 
+### The chain tip is one reading
+
+`get_chain_tip` reads the hash and the height from one reply, so they always
+name the same block: `getbestblockheightandhash` (zebrad, Zakura; its `hash` is
+the 32 bytes in internal order as a JSON array, not hex). A node that
+answers it `-32601` is read through `getblockchaininfo` (`bestblockhash`,
+`blocks`), and the adapter does not ask the refused method again. Any other
+failure is a fetch failure, retried on the same method. JSON-RPC pushes no new
+blocks, so a consumer polls this (the chain head's `poll_interval_ms`).
+
 ## Error classification: the part that matters
 
 Every method must decide whether a validator's error reply is an *answer*
