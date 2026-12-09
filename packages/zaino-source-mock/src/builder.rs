@@ -4,8 +4,9 @@
 //! upgrade requires, and its domain [`Block`] is parsed from those bytes by
 //! the raw parser at [`BlockVerification::Light`]: txids, merkle root and
 //! hash are real. The mock's tests check every block shape at
-//! [`BlockVerification::Full`], where zebra's parse must agree; building at
-//! `Full` costs ~24x. Each coinbase pays [`FAN`]
+//! [`BlockVerification::Full`], where zebra's parse must agree (through v6:
+//! zebra 7.3.0 parses no v7); building at `Full` costs ~24x. Each coinbase
+//! pays [`FAN`]
 //! outputs; a block's transparent spends spend its parent's coinbase
 //! outputs, so spends are valid on every branch; a [`BlockSpec::seed`] tells
 //! two branches apart. Shielded notes are never decryptable, but their
@@ -83,6 +84,17 @@ pub struct BlockSpec {
     pub ironwood: u32,
     /// Distinguishes branches: blocks differing only in seed differ in hash.
     pub seed: u64,
+    /// From NU8: transactions each spending one legacy output the block may
+    /// spend, after the `spends`, to a PQ output; fewer where fewer are
+    /// spendable.
+    pub pq_funds: u32,
+    /// From NU8: transactions each spending one PQ coin the parent's
+    /// `pq_funds` created, to a legacy output; fewer where fewer exist.
+    pub pq_spends: u32,
+    /// From NU8: the coinbase's deposit into the deferred lockbox.
+    pub deferred: u64,
+    /// From NU8: the coinbase's deposit into the FDLDF lockbox.
+    pub fdldf: u64,
 }
 
 impl BlockSpec {
@@ -251,6 +263,10 @@ pub fn next_block(
             })
             .collect(),
         expiry: height,
+        v7: crate::v7::V7Fields {
+            lockbox: crate::v7::lockbox(&spec, activations, height),
+            ..Default::default()
+        },
         ..Tx::empty()
     }];
     let spend = |prev_txid: [u8; 32], prev_index: u32, value: u64| Tx {
@@ -265,6 +281,10 @@ pub fn next_block(
             value: value.saturating_sub(FEE),
             script: RECIPIENT_SCRIPT.to_vec(),
         }],
+        v7: crate::v7::V7Fields {
+            fee: FEE,
+            ..Default::default()
+        },
         ..Tx::empty()
     };
     let upgrade = activations.in_force(height);
@@ -286,6 +306,13 @@ pub fn next_block(
         let txid = txid_of(last, upgrade);
         transactions.push(spend(txid, 0, value));
     }
+    transactions.extend(crate::v7::pq_transactions(
+        parent,
+        activations,
+        height,
+        &spec,
+        &spendable_at(parent, height),
+    ));
     let actions = |pool: ShieldedPool, count: u32| -> Vec<Action> {
         (0..count)
             .map(|n| Action {
@@ -369,6 +396,7 @@ pub fn next_block(
             ));
         }
     }
+    crate::v7::settle_coinbase(&mut transactions);
     let encoded: Vec<Vec<u8>> = transactions
         .iter()
         .map(|tx| encode::transaction(tx, upgrade))
@@ -476,6 +504,7 @@ fn spendable_after(parent: Option<&MockBlock>, block: &Block) -> Spendable {
     Spendable {
         ordinary,
         coinbases,
+        pq: crate::v7::pq_spendable(block),
     }
 }
 
@@ -513,7 +542,7 @@ fn txid_of(tx: &Tx, upgrade: Option<crate::schedule::Upgrade>) -> [u8; 32] {
 }
 
 /// A P2PKH spend's shape: a 71-byte signature push, a 33-byte key push.
-const P2PKH_SCRIPT_SIG: [u8; 106] = {
+pub(crate) const P2PKH_SCRIPT_SIG: [u8; 106] = {
     let mut script = [0x30_u8; 106];
     script[0] = 71;
     script[72] = 33;
@@ -522,7 +551,7 @@ const P2PKH_SCRIPT_SIG: [u8; 106] = {
 };
 
 impl Tx {
-    fn empty() -> Self {
+    pub(crate) fn empty() -> Self {
         Self {
             inputs: Vec::new(),
             outputs: Vec::new(),
@@ -532,6 +561,7 @@ impl Tx {
             ironwood: Vec::new(),
             orchard_anchor: [0; 32],
             ironwood_anchor: [0; 32],
+            v7: crate::v7::V7Fields::default(),
         }
     }
 }

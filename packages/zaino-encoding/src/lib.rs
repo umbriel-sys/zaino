@@ -31,6 +31,9 @@ mod digest;
 mod encode;
 pub mod raw;
 mod reader;
+mod render;
+#[cfg(test)]
+mod render_tests;
 #[cfg(test)]
 mod tests;
 mod v7;
@@ -57,6 +60,7 @@ use raw::{
 use reader::Reader;
 
 pub use encode::{CoinbaseAmounts, EncodeError};
+pub use render::{render_transaction, script_pub_key, Placement, Prevout, RenderError};
 pub use v7::{bundle_type, BundleMap, MAX_COINBASE_DATA_LEN, PQ_FORMAT, PQ_SCHEME};
 
 const MIN_COINBASE_SCRIPT_LEN: usize = 2;

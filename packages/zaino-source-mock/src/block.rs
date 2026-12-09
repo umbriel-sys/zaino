@@ -31,6 +31,9 @@ pub struct Spendable {
     /// The coinbases of the last `COINBASE_MATURITY` blocks, genesis
     /// excluded, oldest first: height, txid.
     pub(crate) coinbases: std::collections::VecDeque<(u32, [u8; 32])>,
+    /// PQ coins ordinary transactions left unspent: txid, outpoint index,
+    /// value.
+    pub(crate) pq: Vec<([u8; 32], u32, u64)>,
 }
 
 /// Each pool's tree after a block.

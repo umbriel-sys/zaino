@@ -32,6 +32,7 @@ zebra-chain.workspace = true
 zebra-rpc.workspace = true
 chrono.workspace = true
 serde_json.workspace = true
+zaino-encoding.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt"] }

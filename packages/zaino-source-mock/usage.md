@@ -28,11 +28,28 @@ formats, branch ids and active pools, and `ChainBuilder::with` reports it as
 `NodeFacts.upgrades`. Code under test that takes a network gets the same
 schedule from `Activations::activation_heights()`.
 
-`Upgrade::Nu8` can be scheduled: its blocks are v6 under the NU8 branch id
-(v5 and v6 stay valid from NU8), the schedule reports it, and "from NU7"
-behaviour holds past it. The ports that render through zebra-rpc (verbose
-transactions, `gettxout`, mempool objects) fault on an NU8-branch
-transaction, because zebra 7.3.0 cannot parse one.
+`Upgrade::Nu8` can be scheduled, and "from NU7" behaviour holds past it. From
+NU8 every transaction without shielded notes is v7 (ZIP 248), built with
+`zaino-encoding`'s encoder: the coinbase by its coinbase bundle (its
+`nExpiryHeight` the block's height, no input), a spend with its stated fee. A
+transaction adding notes stays v5 or v6, which NU8 still admits, so an NU8
+block mixes versions. `BlockSpec` has four fields for NU8, each a panic
+before it:
+
+- `pq_funds`: transactions each spending one legacy output (after the
+  `spends`) to a PQ output (ZIP 273);
+- `pq_spends`: transactions each spending one PQ coin the parent's
+  `pq_funds` created, to a legacy output;
+- `deferred`, `fdldf`: the coinbase's deposits into lockboxes
+  `DEFERRED_LOCKBOX` and `FDLDF_LOCKBOX`.
+
+A v7 coinbase balances by construction: its bundle states the subsidy its
+outputs and deposits add up to, and every fee the block's transactions pay is
+its fee delta and leaves circulation. That is the mock's own arithmetic, not
+a consensus subsidy, and not `NodeFacts::subsidy`, which stays what the
+subsidy port answers. `undefined_pq_pair_transaction` is a v7 transaction
+with a PQ output no upgrade defines, for a decoder's refusal. The `Full`
+check stops at v6: zebra 7.3.0 parses no v7.
 
 A spec a chain cannot hold panics: notes in a pool not yet active, or more
 than a block's 2 MB (`SAPLING_PER_BLOCK`, `ACTIONS_PER_BLOCK`); spread notes
@@ -110,16 +127,18 @@ source checked, so the live suite runs the same checks against zebrad and
 zcashd: a mock that drifts from a real validator fails a test.
 
 A verbose `getblock` at verbosity 2 and 3 renders each transaction with
-zebra-rpc's own `TransactionObject` builder (prevouts from the served best
-chain) and reads it back with the zcash RPC adapter's parser, so the mock
-answers exactly as an adapter reading zebrad does; `chain_info` checks every
-verbosity names the block's hash, height, parent and transactions.
+`zaino_encoding::render_transaction` (prevouts from the served best chain),
+for every version: the object an adapter reading the validator holds, which
+`zaino-encoding`'s tests hold equal to zebra-rpc's own builder for v1–v6.
+`chain_info` checks every verbosity names the block's hash, height, parent
+and transactions.
 
 `get_transaction` answers at either verbosity and, as zebrad, looks in the
 mempool first, then the best chain, then side blocks; its object is the same
-builder's (a side-chain one with its block and no height, a mempool one
-unplaced). `MockChain::zebrad_transaction(txid)` is that builder's JSON, the
-oracle for a transport's verbose `getrawtransaction`. `CallArg::Transaction`
+renderer's (a side-chain one with its block and no height, a mempool one
+unplaced). `MockChain::zebrad_transaction(txid)` is zebra-rpc's builder's
+JSON, the oracle for a transport's verbose `getrawtransaction`; zebra 7.3.0
+parses no v7 transaction, so it answers `None` for one. `CallArg::Transaction`
 logs the verbosity asked.
 
 Where zcashd and zebra legitimately differ the mock has a `NodeFacts` switch
@@ -138,7 +157,7 @@ value: `get_network_sol_ps` is the window's work over the seconds it spans, at
 the height asked; `get_mining_info` reports that rate with the last block's
 size and non-coinbase count and no difficulty; `get_node_info` always carries
 `errors_timestamp`; `get_tx_out` carries the creating transaction's version
-and a `scriptPubKey` rendered by zebra-rpc's own builder. `get_difficulty` is
+and a `scriptPubKey` from `zaino_encoding::script_pub_key`. `get_difficulty` is
 zebrad's `getdifficulty`: the next block's expected difficulty against the
 limit (regtest never retargets, so 1.0); `get_standard_fee` is ZIP 317's
 marginal fee for the block after the tip; `get_block_subsidy` answers
@@ -146,6 +165,11 @@ marginal fee for the block after the tip; `get_block_subsidy` answers
 tip. The mempool lists its txids ascending as displayed, each entered at the
 tip's time; `get_transaction` on a transaction built without bytes is a
 fault, never empty bytes. A side-chain block's verbose `getblock` has no
-supply and no pools, as zebrad's. The mock keeps no NSM balance, so
-`nsm_value_balance` is absent from its `getblockchaininfo` and verbose
-`getblock`, as from a node that reports none.
+supply and no pools, as zebrad's. Before NU8 the mock keeps no NSM balance,
+so `nsm_value_balance` is absent from its `getblockchaininfo` and verbose
+`getblock`, as from a node that reports none. From NU8 the pools count PQ
+coins as transparent value and the deferred lockbox's deposits under
+`lockbox`, add an `fdldf` pool after the others, and report
+`nsm_value_balance`: the total removed from circulation, with no reissuance.
+`get_block_deltas` faults on a block with PQ inputs or outputs: no validator
+serves the method and the mock does not derive PQ deltas.

@@ -1,6 +1,7 @@
 //! Consensus encodings of the builder's transactions and blocks, in the
 //! format each height's upgrade requires: v1 before Overwinter, v3, v4 from
-//! Sapling, v5 from NU5, v6 for Ironwood bundles.
+//! Sapling, v5 from NU5, v6 for Ironwood bundles, and from NU8 v7 for every
+//! transaction without shielded notes (`crate::v7`).
 //!
 //! Field elements are canonical and curve points are generator multiples, so
 //! zebra's parse accepts them; proofs, signatures and ciphertexts are filler
@@ -66,6 +67,8 @@ pub(crate) struct Tx {
     pub(crate) orchard_anchor: [u8; 32],
     /// The Ironwood bundle's anchor: a root of the Ironwood tree.
     pub(crate) ironwood_anchor: [u8; 32],
+    /// What only a v7 transaction holds.
+    pub(crate) v7: crate::v7::V7Fields,
 }
 
 /// The header fields the builder chooses.
@@ -147,6 +150,9 @@ pub(crate) fn transaction(tx: &Tx, upgrade: Option<Upgrade>) -> Vec<u8> {
             if !tx.sapling.is_empty() {
                 filler(&mut w, SIGNATURE_LEN, 0x55); // bindingSigSapling
             }
+        }
+        Some(upgrade) if crate::v7::is_v7(tx, upgrade) => {
+            return crate::v7::transaction(tx, upgrade.branch_id());
         }
         Some(upgrade) => {
             let v6 = !tx.ironwood.is_empty();

@@ -19,17 +19,21 @@ sha2.workspace = true
 thiserror.workspace = true
 zaino-consensus.workspace = true
 zaino-primitives.workspace = true
+zcash_script.workspace = true
 
 [lints.rust]
 unsafe_code = "forbid"
 missing_docs = "warn"
 
 [dev-dependencies]
+chrono.workspace = true
 hex.workspace = true
 proptest.workspace = true
 serde_json.workspace = true
 zaino-primitives = { workspace = true, features = ["zebra"] }
+zaino-source-zcash-rpc.workspace = true
 zcash_primitives = { workspace = true, features = ["test-dependencies"] }
 zcash_protocol.workspace = true
 zebra-chain = { workspace = true, features = ["proptest-impl"] }
+zebra-rpc.workspace = true
 zebra-test.workspace = true

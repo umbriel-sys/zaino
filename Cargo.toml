@@ -64,6 +64,7 @@ zcash_address = "0.14"
 zcash_keys = "0.17"
 zcash_protocol = "0.11"
 zcash_primitives = "0.31"
+zcash_script = { version = "0.6.1", default-features = false, features = ["std"] }
 zcash_transparent = "0.11"
 
 # Zebra (zebrad 7.3.0)

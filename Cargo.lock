@@ -6039,6 +6039,7 @@ name = "zaino-encoding"
 version = "0.2.0"
 dependencies = [
  "blake2b_simd",
+ "chrono",
  "hex",
  "orchard",
  "proptest",
@@ -6048,9 +6049,12 @@ dependencies = [
  "thiserror 2.0.21",
  "zaino-consensus",
  "zaino-primitives",
+ "zaino-source-zcash-rpc",
  "zcash_primitives",
  "zcash_protocol",
+ "zcash_script",
  "zebra-chain",
+ "zebra-rpc",
  "zebra-test",
 ]
 
@@ -6261,6 +6265,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "zaino-consensus",
+ "zaino-encoding",
  "zaino-primitives",
  "zaino-source",
  "zaino-source-zcash-rpc",

@@ -23,6 +23,7 @@ mod encode;
 mod ports;
 mod schedule;
 mod tree;
+mod v7;
 
 pub use block::{MockBlock, PoolTrees, RawBlock, Spendable};
 pub use builder::{
@@ -31,6 +32,7 @@ pub use builder::{
 };
 pub use chain::{Call, CallArg, Mempool, MockChain, NodeFacts};
 pub use schedule::{Activations, Upgrade};
+pub use v7::{undefined_pq_pair_transaction, DEFERRED_LOCKBOX, FDLDF_LOCKBOX};
 
 /// The address a standard script pays, encoded for `network` (`None` for a
 /// non-standard script), as the address ports match it.
@@ -40,3 +42,5 @@ pub fn address_of(script: &[u8], network: zaino_primitives::types::Network) -> O
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod v7_tests;

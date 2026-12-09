@@ -75,6 +75,36 @@ let bytes = coinbase.encode_v7()?;
 `v7.deltas` is encoded as given: the caller keeps it balanced. A built
 transaction's `bytes` field is empty until it is parsed.
 
+## Rendering
+
+`render_transaction(bytes, placement, prevouts, network)` is the verbose
+transaction object of `getblock` (verbosity 2 and 3) and `getrawtransaction`,
+as an adapter reading the validator holds it, for every version.
+
+```rust
+use zaino_encoding::{render_transaction, Placement};
+
+let object = render_transaction(bytes, Placement::Mempool, None, network)?;
+```
+
+- `Placement` is the best chain (height, confirmations, block hash, time), a
+  side-chain block (its hash, and its time where the caller has the block),
+  or the mempool.
+- `prevouts` is verbosity 3: one entry per legacy input, `None` where the
+  spent output is unknown. Each known one gives its input a `prevout`; the
+  fee is shown only with every one known, never for a coinbase. A v7
+  transaction shows its stated fee.
+- `network` encodes addresses and nothing else.
+
+`script_pub_key(script, network)` is the `scriptPubKey` object alone.
+Disassembly and script types come from `zcash_script`, as zebrad's.
+
+For v1–v6 the result is held equal to zebrad 7.3.0's own builder, read back
+by the zcash RPC adapter's parser, over zebra's block vectors and arbitrary
+transactions (`src/render_tests.rs`). The v7 fields (`pqvin`, `pqvout`,
+`valuePoolDeltas`, `coinbase`) follow Zakura's builder and are not yet
+pinned against a live capture.
+
 ## Value accounting
 
 `accounting` works on a decoded `Transaction`:

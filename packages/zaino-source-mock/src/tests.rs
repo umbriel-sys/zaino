@@ -170,7 +170,8 @@ async fn a_completed_subtree_is_served_at_its_block() {
 
 /// Every block shape the builder makes, re-parsed at `Full`, is the block it
 /// built: zebra's parse agrees with ours on every format (v1, v3, v4, v5,
-/// v6), every coinbase height encoding, spends, and full blocks.
+/// v6), every coinbase height encoding, spends, and full blocks. v7 is out
+/// of its reach: zebra 7.3.0 parses none (`v7_tests` covers NU8 blocks).
 #[test]
 fn every_block_shape_passes_full_verification() {
     use crate::{Activations, Upgrade, ACTIONS_PER_BLOCK, SAPLING_PER_BLOCK};

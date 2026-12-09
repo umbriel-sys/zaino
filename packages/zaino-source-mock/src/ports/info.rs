@@ -67,51 +67,69 @@ fn pools<E: std::fmt::Debug + std::fmt::Display>(
     served: &Served<'_>,
     through: Height,
     deltas: bool,
-) -> Result<(ValuePoolBalance, Vec<ValuePoolBalance>), QueryError<E>> {
+) -> Result<Pools, QueryError<E>> {
     let (chain, delta) = pool_values(served, through).map_err(fault)?;
-    let zatoshis = |value: i128| {
-        u64::try_from(value)
-            .ok()
-            .and_then(|value| Zatoshis::new(value).ok())
-            .ok_or_else(|| fault(format!("pool value {value} out of range")))
-    };
-    let balances = POOLS
+    let v7 = super::v7_pools::v7_pools(served, through).map_err(fault)?;
+    // PQ coins are transparent value; the deferred lockbox is `lockbox`;
+    // from NU8 the FDLDF lockbox is a pool of its own, after the others
+    let mut values: Vec<(&str, i128, i128)> = POOLS
         .iter()
         .zip(chain)
         .zip(delta)
         .map(|((id, value), change)| {
-            Ok(ValuePoolBalance {
-                id: (*id).to_owned(),
-                chain_value: zatoshis(value)?,
-                monitored: value != 0,
-                value_delta: match deltas {
-                    true => Some(
-                        i64::try_from(change)
-                            .ok()
-                            .and_then(|change| SignedZatoshis::try_new(change).ok())
-                            .ok_or_else(|| fault("pool delta out of range"))?,
-                    ),
-                    false => None,
-                },
-            })
+            let more = match *id {
+                "transparent" => v7.pq,
+                "lockbox" => v7.deferred,
+                _ => Default::default(),
+            };
+            (*id, value + more.chain, change + more.delta)
         })
+        .collect();
+    if v7.in_force {
+        values.push(("fdldf", v7.fdldf.chain, v7.fdldf.delta));
+    }
+    let balance = |id: &str, value: i128, change: i128, monitored: bool| {
+        Ok::<_, QueryError<E>>(ValuePoolBalance {
+            id: id.to_owned(),
+            chain_value: u64::try_from(value)
+                .ok()
+                .and_then(|value| Zatoshis::new(value).ok())
+                .ok_or_else(|| fault(format!("pool value {value} out of range")))?,
+            monitored,
+            value_delta: match deltas {
+                true => Some(
+                    i64::try_from(change)
+                        .ok()
+                        .and_then(|change| SignedZatoshis::try_new(change).ok())
+                        .ok_or_else(|| fault("pool delta out of range"))?,
+                ),
+                false => None,
+            },
+        })
+    };
+    let balances = values
+        .iter()
+        .map(|(id, value, change)| balance(id, *value, *change, *value != 0))
         .collect::<Result<Vec<_>, QueryError<E>>>()?;
-    let total: i128 = chain.iter().sum();
-    let supply = ValuePoolBalance {
-        id: String::new(),
-        chain_value: zatoshis(total)?,
-        monitored: total != 0,
-        value_delta: match deltas {
-            true => Some(
-                i64::try_from(delta.iter().sum::<i128>())
-                    .ok()
-                    .and_then(|change| SignedZatoshis::try_new(change).ok())
-                    .ok_or_else(|| fault("supply delta out of range"))?,
-            ),
+    let total: i128 = values.iter().map(|(_, value, _)| value).sum();
+    let change: i128 = values.iter().map(|(_, _, change)| change).sum();
+    Ok(Pools {
+        supply: balance("", total, change, total != 0)?,
+        balances,
+        // before NU8 the mock answers as a node that reports no NSM balance
+        nsm: match v7.in_force {
+            true => Some(balance("nsm", v7.nsm.chain, v7.nsm.delta, true)?),
             false => None,
         },
-    };
-    Ok((supply, balances))
+    })
+}
+
+/// The value pools after a block: the supply, each pool, and from NU8 the
+/// value removed from circulation.
+struct Pools {
+    supply: ValuePoolBalance,
+    balances: Vec<ValuePoolBalance>,
+    nsm: Option<ValuePoolBalance>,
 }
 
 pub(super) fn tree_sizes(block: &MockBlock) -> BlockTreeSizes {
@@ -133,12 +151,12 @@ fn verbose<E: std::fmt::Debug + std::fmt::Display>(
 ) -> Result<BlockVerbose, QueryError<E>> {
     // as zebrad: its block info is the best chain's, so a side-chain block
     // has no supply and no pools
-    let (supply, balances) = match served.is_best(block.hash()) {
+    let (supply, balances, nsm) = match served.is_best(block.hash()) {
         true => {
-            let (supply, balances) = pools(served, block.height(), true)?;
-            (Some(supply), balances)
+            let pools = pools(served, block.height(), true)?;
+            (Some(pools.supply), pools.balances, pools.nsm)
         }
-        false => (None, Vec::new()),
+        false => (None, Vec::new(), None),
     };
     let confirmations = confirmations(served, block);
     let header = &block.block.header;
@@ -156,7 +174,7 @@ fn verbose<E: std::fmt::Debug + std::fmt::Display>(
                 served,
                 block,
                 verbosity,
-                confirmations.to_rpc_i64(),
+                confirmations,
             )?)
         }
     };
@@ -182,8 +200,7 @@ fn verbose<E: std::fmt::Debug + std::fmt::Display>(
         chainwork: chainwork(served, block),
         chain_supply: supply,
         value_pools: balances,
-        // the mock keeps no NSM balance: it answers as a node that reports none
-        nsm_value_balance: None,
+        nsm_value_balance: nsm,
         tree_sizes: tree_sizes(block),
         previous_block_hash: Some(header.prev_hash),
         next_block_hash: served.next_of(block).map(MockBlock::hash),
@@ -322,12 +339,19 @@ impl zaino_source::OneShotGetBlockDeltas for MockChain {
                     })
                 })
                 .collect();
+            // no validator serves this method, and the mock does not derive
+            // PQ deltas: a fault, never lists that drop them
+            if !(tx.transparent.pq_inputs.is_empty() && tx.transparent.pq_outputs.is_empty()) {
+                return Err(fault(format!(
+                    "{} has PQ inputs or outputs, whose deltas the mock does not derive",
+                    tx.txid
+                )));
+            }
             deltas.push(BlockDelta {
                 txid: tx.txid,
                 index,
                 inputs,
                 outputs,
-                // the mock builds no PQ inputs or outputs
                 pq_inputs: Vec::new(),
                 pq_outputs: Vec::new(),
             });
@@ -381,7 +405,11 @@ impl zaino_source::OneShotGetBlockchainInfo for MockChain {
         };
         let facts = served.facts();
         let height = tip.height();
-        let (supply, balances) = pools(&served, height, false)?;
+        let Pools {
+            supply,
+            balances,
+            nsm,
+        } = pools(&served, height, false)?;
         let upgrades = facts
             .upgrades
             .iter()
@@ -407,7 +435,7 @@ impl zaino_source::OneShotGetBlockchainInfo for MockChain {
             commitments: 0,
             chain_supply: supply,
             value_pools: balances,
-            nsm_value_balance: None,
+            nsm_value_balance: nsm,
             upgrades,
             consensus: ConsensusBranchIds {
                 chain_tip: branch(&facts.upgrades, Some(height)),
