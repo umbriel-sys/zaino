@@ -36,19 +36,6 @@ impl<'a> Reader<'a> {
         Ok(out)
     }
 
-    pub(super) fn skip(&mut self, len: usize) -> Result<(), DecodeError> {
-        self.take(len).map(drop)
-    }
-
-    /// Skips `count` fields of `len` bytes each.
-    pub(super) fn skip_each(&mut self, count: usize, len: usize) -> Result<(), DecodeError> {
-        let total = count.checked_mul(len).ok_or(DecodeError::Truncated {
-            offset: self.pos,
-            needed: usize::MAX,
-        })?;
-        self.skip(total)
-    }
-
     pub(super) fn array<const N: usize>(&mut self) -> Result<[u8; N], DecodeError> {
         let offset = self.pos;
         self.take(N)?
@@ -107,6 +94,21 @@ impl<'a> Reader<'a> {
                 count,
                 remaining,
             })
+    }
+
+    /// Refuses `count` items of at least `min_len` bytes each that cannot fit
+    /// in what remains: the bound of [`Self::count`], for a count read
+    /// elsewhere.
+    pub(super) fn fits(&self, count: usize, min_len: usize) -> Result<(), DecodeError> {
+        let remaining = self.remaining();
+        match count.checked_mul(min_len) {
+            Some(total) if total <= remaining => Ok(()),
+            _ => Err(DecodeError::CountExceedsData {
+                offset: self.pos,
+                count: u64::try_from(count).unwrap_or(u64::MAX),
+                remaining,
+            }),
+        }
     }
 
     /// A CompactSize-prefixed byte string.

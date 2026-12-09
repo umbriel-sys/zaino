@@ -1,0 +1,38 @@
+[[changes]]
+crate = "zaino-encoding"
+kind = "feature"
+description = """
+v7 transactions (ZIP 248, with ZIP 273's PQ transparent lists) decode under \
+the NU8 branch: value pool deltas, the coinbase bundle, PQ inputs and \
+outputs, and the txid. `parse_block` takes a v7 coinbase's height from its \
+coinbase bundle. New `DecodeError` variants name each v7 rejection."""
+
+[[changes]]
+crate = "zaino-encoding"
+kind = "feature"
+description = """
+`raw::RawTransaction`: every field of a transaction of any version, proofs \
+and signatures included, with `txid()`, `auth_digest()` (ZIP 244, ZIP 229, \
+ZIP 248; all `0xFF` before v5) and `is_coinbase()`."""
+
+[[changes]]
+crate = "zaino-encoding"
+kind = "feature"
+description = """
+The v7 encoder: `RawTransaction::v7`, `v7_coinbase` (from `CoinbaseAmounts`) \
+and `encode_v7`, which refuses what the decoder would not read back."""
+
+[[changes]]
+crate = "zaino-encoding"
+kind = "feature"
+description = """
+`accounting`: the coin an outpoint index names, the transparent delta, and \
+the fee, stated (v7) or implied."""
+
+[[changes]]
+crate = "zaino-indexes"
+kind = "feature"
+description = """
+`FoldTx::from_transaction` refuses a v7 transaction \
+(`FoldBlockError::V7`): its stated fee and value pool deltas are not folded \
+yet."""

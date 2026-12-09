@@ -1,7 +1,8 @@
 # `zaino-encoding` — usage
 
-Zcash consensus bytes → Zaino's domain `Block` and `Transaction`. A decoder
-only: no validator, no RPC, no node library.
+Zcash consensus bytes → Zaino's domain `Block` and `Transaction`, through a
+raw layer that keeps every field; and the v7 encoder. No validator, no RPC,
+no node library.
 
 ## What it does
 
@@ -17,21 +18,93 @@ only: no validator, no RPC, no node library.
 
 Malformed input is a typed `DecodeError`, never a panic.
 
+## The raw layer
+
+`raw::RawTransaction::parse(bytes)` reads one transaction of any version
+(v1–v7) into borrowed fields, nothing dropped: scripts, JoinSplits, proofs,
+signatures, and for v7 the value pool deltas, the coinbase bundle, the PQ
+lists and each signature's `sighashInfo`. The domain conversion reads it, and
+so does anything that must show or re-serialize a whole transaction.
+
+```rust
+use zaino_encoding::raw::RawTransaction;
+
+let raw = RawTransaction::parse(bytes)?;
+let txid = raw.txid();               // SHA-256d, ZIP 244, ZIP 229 or ZIP 248
+let auth = raw.auth_digest();        // all 0xFF before v5
+let coinbase = raw.is_coinbase();    // v7: by its coinbase bundle
+```
+
+One shape serves every version, so a field a version lacks is `None` or
+empty: `lock_time` is `None` in a v7 transaction without transparent inputs;
+a v7 input's `script` and a v7 bundle's `auth` are `None` when the
+transaction carries no authorizing data for that bundle (a validator rejects
+it; the format allows it).
+
+## v7 (ZIP 248, with ZIP 273's PQ transparent lists)
+
+Read under the NU8 branch only. Refused, each with its own `DecodeError`: a
+bundle type no upgrade defines (`bundle_type` lists the seven) or one in a
+map it may not appear in, a variant other than 0, a map out of order, a zero
+value pool delta, authorizing data without effecting data, a payload not
+consumed exactly, an empty bundle, a PQ output whose format and scheme are
+not (`PQ_FORMAT`, `PQ_SCHEME`), a PQ input naming the null outpoint, and a
+coinbase bundle outside its encoding rules. A coinbase `blockHeight` above
+`Height`'s bound is refused when converting to the domain.
+
+A v7 transaction is a coinbase by its coinbase bundle; v5 and v6 stay
+coinbases by the null outpoint, since all three versions are valid from NU8.
+No rule ties a version to a height.
+
+### Encoding
+
+`RawTransaction::encode_v7()` writes a v7 transaction back to bytes. It
+refuses whatever `parse` would not read back, so its output always decodes.
+Build one from `RawTransaction::v7(branch, expiry)` by filling the fields,
+or a coinbase from the consensus amounts:
+
+```rust
+use zaino_encoding::{raw::RawTransaction, CoinbaseAmounts};
+
+let amounts = CoinbaseAmounts { block_subsidy, lockbox_deposits, fees, nsm_contribution };
+// outputs must total amounts.payout()? for the transaction to balance
+let coinbase = RawTransaction::v7_coinbase(branch, height, &amounts, data, outputs, pq_outputs)?;
+let bytes = coinbase.encode_v7()?;
+```
+
+`v7.deltas` is encoded as given: the caller keeps it balanced. A built
+transaction's `bytes` field is empty until it is parsed.
+
+## Value accounting
+
+`accounting` works on a decoded `Transaction`:
+
+- `coin(&tx.transparent, index)` — the coin an outpoint index names, legacy
+  outputs first, then PQ outputs.
+- `transparent_delta(&tx, &spent)` — spent coins less outputs, both kinds.
+- `fee(&tx, &spent)` — a v7 transaction's stated fee (`spent` unread), or a
+  pre-v7 transaction's implied one. Not for a pre-v7 coinbase.
+
+A v7 transaction's coinbase and NSM deltas are fields of `tx.v7`.
+
 ## What it checks, and what it does not
 
 It enforces the structure `zcash_primitives` and `zebra-chain` check when
 parsing: lengths, canonical CompactSizes, versions and version groups, known
-branch ids and pool activation, reserved flag bits, value ranges, BIP 34
-coinbase heights. Txids are computed here (SHA-256d up to v4, ZIP 244 /
-ZIP 229 from v5).
+branch ids and pool activation, reserved flag bits, value ranges, coinbase
+heights; and for v7 the parsing rules of ZIP 248.
 
 It does no curve arithmetic and checks no proof, signature or consensus
 rule: the bytes come from a validator that has.
 
 On every block zebra accepts, the result matches `zebra-chain` +
-`zaino_primitives::zebra`; the tests check this against zebra's block vectors
-and arbitrary blocks and transactions for every upgrade, including v6. zebra
-is a test oracle only.
+`zaino_primitives::zebra`, and the raw layer's txid and authorizing digest
+are zebra's; the tests check this against zebra's block vectors and
+arbitrary blocks and transactions for every upgrade, including v6. zebra is
+a test oracle only. v7 is tested against the `zcash-test-vectors` whole
+transactions (pinned txid and authorizing digest, byte-exact re-encoding)
+and its invalid-transaction set; `src/v7_tests.rs` lists what is used and
+what is held back.
 
 ## Who uses it
 

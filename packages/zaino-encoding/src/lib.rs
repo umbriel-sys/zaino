@@ -1,10 +1,12 @@
 //! Non-validating decoder: zcash wire bytes → domain [`Block`] and
-//! [`Transaction`].
+//! [`Transaction`], through a raw layer ([`raw`]) that keeps every field;
+//! and the v7 encoder.
 //!
 //! Fields are sliced off the wire and curve points stay bytes: nothing is
 //! decompressed or checked against a curve (D-66). Structure is enforced —
-//! lengths, canonical CompactSize, known versions, value ranges, the BIP 34
-//! coinbase height — so malformed input is a typed error, never a panic.
+//! lengths, canonical CompactSize, known versions and bundle types, value
+//! ranges, the coinbase height — so malformed input is a typed error, never
+//! a panic.
 
 #![cfg_attr(
     not(test),
@@ -24,63 +26,38 @@
     )
 )]
 
+pub mod accounting;
+mod digest;
+mod encode;
+pub mod raw;
 mod reader;
 #[cfg(test)]
 mod tests;
-mod txid;
+mod v7;
+#[cfg(test)]
+mod v7_tests;
 
-use sha2::{Digest as _, Sha256};
 use zaino_primitives::types::{
-    Block, BlockCommitments, BlockError, BlockHash, BlockHeader, CompactCiphertext,
+    Block, BlockCommitments, BlockError, BlockHash, BlockHeader, CoinbaseBundle, CompactCiphertext,
     CompactDifficulty, CompactDifficultyError, EphemeralKey, EquihashSolution, Height,
-    HeightOverflow, MerkleRoot, NoteCommitment, Nullifier, OrchardAction, OrchardData, SaplingData,
-    SaplingOutput, SaplingSpend, Script, ShieldedPool, SignedZatoshis, SignedZatoshisOverflow,
-    SproutData, Transaction, TransactionId, TransparentData, TransparentInput, TransparentOutput,
-    Zatoshis, ZatoshisOverflow,
+    HeightOverflow, MerkleRoot, MinerSignal, NoteCommitment, Nullifier, OrchardAction, OrchardData,
+    PqLock, PqOutput, SaplingData, SaplingOutput, SaplingSpend, Script, ShieldedPool,
+    SignedZatoshis, SignedZatoshisOverflow, SproutData, Transaction, TransactionId,
+    TransparentData, TransparentInput, TransparentOutput, V7Data, ValuePoolDeltas, Zatoshis,
+    ZatoshisOverflow,
 };
 
+use digest::sha256d;
+use raw::{RawInput, RawOrchard, RawTransaction, MIN_TX_LEN};
+#[cfg(test)]
+use raw::{
+    ACTION_LEN, BCTV14_PROOF_LEN, SIGNATURE_LEN, SPEND_V4_LEN, SPROUT_BRANCH_ID, V3_GROUP_ID,
+    V4_GROUP_ID, V5_GROUP_ID, V6_GROUP_ID,
+};
 use reader::Reader;
 
-const V3_GROUP_ID: u32 = 0x03C4_8270;
-const V4_GROUP_ID: u32 = 0x892F_2085;
-const V5_GROUP_ID: u32 = 0x26A7_270A;
-const V6_GROUP_ID: u32 = 0xD884_B698;
-
-const GROTH_PROOF_LEN: usize = 192;
-const BCTV14_PROOF_LEN: usize = 296;
-const SIGNATURE_LEN: usize = 64;
-
-/// Smallest encodings, bounding CompactSize counts against the bytes left.
-const MIN_TX_LEN: usize = 10;
-const MIN_INPUT_LEN: usize = 41;
-const MIN_OUTPUT_LEN: usize = 9;
-/// v4 spend: cv, anchor, nullifier, rk, proof, spendAuthSig.
-const SPEND_V4_LEN: usize = 384;
-/// v5 spend prefix: cv, nullifier, rk.
-const SPEND_V5_LEN: usize = 96;
-/// v5 output prefix: cv, cmu, epk, encCiphertext, outCiphertext.
-const OUTPUT_V5_LEN: usize = 756;
-/// v4 output: the v5 prefix and its proof.
-const OUTPUT_V4_LEN: usize = 948;
-/// Orchard-shaped action: cv, nullifier, rk, cmx, epk, encCiphertext, outCiphertext.
-const ACTION_LEN: usize = 820;
-/// JoinSplit after its two values, less the proof: anchor, nullifiers,
-/// commitments, ephemeral key, random seed, MACs, ciphertexts.
-const JOINSPLIT_REST_LEN: usize = 1490;
-/// JoinSplit without its proof.
-const JOINSPLIT_FIXED_LEN: usize = 1506;
-/// `joinSplitPubKey` and `joinSplitSig`.
-const JOINSPLIT_AUTH_LEN: usize = 96;
-/// v4 spend after rk: proof and spendAuthSig.
-const SPEND_V4_AUTH_LEN: usize = 256;
-
-/// Sprout's branch id, which `zcash_protocol` also accepts on the wire.
-const SPROUT_BRANCH_ID: u32 = 0;
-
-/// Orchard-shaped flags: spends and outputs enabled.
-const FLAGS_SPENDS_OUTPUTS: u8 = 0b0000_0011;
-/// Ironwood's `enableCrossAddress`; reserved in Orchard.
-const FLAG_CROSS_ADDRESS: u8 = 0b0000_0100;
+pub use encode::{CoinbaseAmounts, EncodeError};
+pub use v7::{bundle_type, BundleMap, MAX_COINBASE_DATA_LEN, PQ_FORMAT, PQ_SCHEME};
 
 const MIN_COINBASE_SCRIPT_LEN: usize = 2;
 const MAX_COINBASE_SCRIPT_LEN: usize = 100;
@@ -93,7 +70,8 @@ pub const GENESIS_COINBASE_SCRIPT_SIG: [u8; 77] = [
     54, 52, 56, 51, 53, 100, 51, 52,
 ];
 
-/// Errors from [`parse_block`] and [`parse_transaction`].
+/// Errors from [`parse_block`], [`parse_transaction`] and
+/// [`RawTransaction::parse`].
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum DecodeError {
     /// Input ended inside a field.
@@ -146,19 +124,21 @@ pub enum DecodeError {
     /// A coinbase script outside BIP 34's encoding.
     #[error("coinbase script: {0}")]
     CoinbaseScript(&'static str),
-    /// The first transaction's first input is not a coinbase.
+    /// The first transaction is not a coinbase.
     #[error("block has no coinbase height")]
     NoCoinbaseHeight,
-    /// A coinbase transaction with Sapling spends.
+    /// A pre-v7 coinbase transaction with Sapling spends.
     #[error("coinbase transaction has Sapling spends")]
     CoinbaseSaplingSpend,
     /// A v4 Sapling value balance with no spends or outputs to carry it.
     #[error("non-zero Sapling value balance without Sapling spends or outputs")]
     UnbalancedEmptySapling,
-    /// A transparent or JoinSplit value above the money supply.
+    /// A transparent, JoinSplit, lockbox or subsidy value above the money
+    /// supply.
     #[error("value: {0}")]
     Value(#[from] ZatoshisOverflow),
-    /// A value balance whose magnitude exceeds the money supply.
+    /// A value balance or value pool delta whose magnitude exceeds the money
+    /// supply.
     #[error("value balance: {0}")]
     ValueBalance(#[from] SignedZatoshisOverflow),
     /// A coinbase height above the protocol maximum.
@@ -167,12 +147,15 @@ pub enum DecodeError {
     /// Header nBits outside the compact difficulty acceptance set.
     #[error("nBits: {0}")]
     Difficulty(#[from] CompactDifficultyError),
-    /// A v5/v6 consensus branch id no network upgrade defines.
+    /// A v5–v7 consensus branch id no network upgrade defines.
     #[error("unknown consensus branch id {0:#010x}")]
     BranchId(u32),
     /// A v6 transaction under a branch before NU6.3.
     #[error("v6 transaction under pre-NU6.3 branch id {0:#010x}")]
     V6BeforeNu6_3(u32),
+    /// A v7 transaction under a branch before NU8.
+    #[error("v7 transaction under pre-NU8 branch id {0:#010x}")]
+    V7BeforeNu8(u32),
     /// A non-empty bundle under a branch before its pool activates.
     #[error("{pool} bundle under branch id {branch:#010x}, before the pool activates")]
     PoolInactive {
@@ -189,6 +172,76 @@ pub enum DecodeError {
         /// The flag byte read.
         flags: u8,
     },
+    /// A v7 bundle type no upgrade defines, or one its map may not hold.
+    #[error("bundle type {bundle_type} in {map}")]
+    BundleType {
+        /// The map it was read from.
+        map: BundleMap,
+        /// The type read.
+        bundle_type: u64,
+    },
+    /// A v7 bundle variant other than 0, the only one defined.
+    #[error("bundle type {bundle_type} has undefined variant {variant}")]
+    BundleVariant {
+        /// The bundle's type.
+        bundle_type: u8,
+        /// The variant read.
+        variant: u64,
+    },
+    /// A v7 map whose bundle types are not strictly ascending.
+    #[error("bundle type {bundle_type} out of order in {map}")]
+    BundleOrder {
+        /// The map.
+        map: BundleMap,
+        /// The entry at fault.
+        bundle_type: u8,
+    },
+    /// A v7 value pool delta of zero, which has no entry.
+    #[error("zero value pool delta for bundle type {0}")]
+    ZeroDelta(u8),
+    /// v7 authorizing data for a bundle with no effecting data.
+    #[error("authorizing data for bundle type {0}, which has no effecting data")]
+    AuthWithoutEffect(u8),
+    /// A v7 payload its bundle does not consume exactly.
+    #[error("bundle type {bundle_type} declares {declared} bytes and reads {consumed}")]
+    BundleLength {
+        /// The bundle's type.
+        bundle_type: u8,
+        /// `nBundleDataLen`.
+        declared: usize,
+        /// The bytes the bundle's fields take.
+        consumed: usize,
+    },
+    /// A v7 effecting bundle with nothing in it, which is not encoded.
+    #[error("bundle type {0} is empty")]
+    EmptyBundle(u8),
+    /// v7 transparent authorizing data without an input of either kind.
+    #[error("transparent authorizing data without inputs")]
+    TransparentAuthWithoutInputs,
+    /// A PQ input naming the null outpoint.
+    #[error("PQ input names the null outpoint")]
+    PqNullOutpoint,
+    /// A PQ output of a format and scheme no upgrade defines.
+    #[error("undefined PQ output format {format}, scheme {scheme}")]
+    PqLock {
+        /// The format byte.
+        format: u8,
+        /// The scheme byte.
+        scheme: u8,
+    },
+    /// v7 Orchard-shaped proofs of the wrong length for the bundle's actions.
+    #[error("bundle type {bundle_type}: {size} proof bytes for {actions} actions")]
+    OrchardProofSize {
+        /// The bundle's type.
+        bundle_type: u8,
+        /// Its actions.
+        actions: usize,
+        /// `sizeProofsOrchard`.
+        size: usize,
+    },
+    /// A v7 coinbase bundle outside its encoding rules.
+    #[error("coinbase bundle: {0}")]
+    Coinbase(&'static str),
     /// The parts did not form a block.
     #[error("block: {0}")]
     Block(#[from] BlockError),
@@ -211,7 +264,7 @@ pub fn parse_transaction(bytes: &[u8]) -> Result<Transaction, DecodeError> {
 
 /// Every anchor, note commitment and Orchard-shaped nullifier in `raw` is a
 /// canonical field element (no point is decompressed).
-fn check_fields(raw: &RawTx<'_>) -> Result<(), DecodeError> {
+fn check_fields(raw: &RawTransaction<'_>) -> Result<(), DecodeError> {
     fn canonical(is_some: bool, field: &'static str) -> Result<(), DecodeError> {
         match is_some {
             true => Ok(()),
@@ -222,7 +275,8 @@ fn check_fields(raw: &RawTx<'_>) -> Result<(), DecodeError> {
     use sapling_crypto::note::ExtractedNoteCommitment as Cmu;
     let sapling = &raw.sapling;
     let anchors = sapling.spends.iter().filter_map(|spend| spend.anchor);
-    for anchor in anchors.chain(sapling.anchor) {
+    let shared = sapling.auth.as_ref().and_then(|auth| auth.anchor);
+    for anchor in anchors.chain(shared) {
         let anchor = sapling_crypto::Anchor::from_bytes(anchor);
         canonical(anchor.is_some().into(), "Sapling anchor")?;
     }
@@ -231,8 +285,11 @@ fn check_fields(raw: &RawTx<'_>) -> Result<(), DecodeError> {
         canonical(cmu.is_some().into(), "Sapling note commitment")?;
     }
     for bundle in raw.orchard.iter().chain(raw.ironwood.iter()) {
-        let anchor = orchard::Anchor::from_bytes(bundle.anchor);
-        canonical(anchor.is_some().into(), "Orchard anchor")?;
+        // a v7 bundle without authorizing data has no anchor
+        if let Some(auth) = &bundle.auth {
+            let anchor = orchard::Anchor::from_bytes(auth.anchor);
+            canonical(anchor.is_some().into(), "Orchard anchor")?;
+        }
         for action in &bundle.actions {
             let nullifier = Nullifier::from_bytes(&action.nullifier);
             canonical(nullifier.is_some().into(), "Orchard nullifier")?;
@@ -362,129 +419,10 @@ pub fn encode_header(header: &BlockHeader) -> Vec<u8> {
     out
 }
 
-fn sha256d(bytes: &[u8]) -> [u8; 32] {
-    Sha256::digest(Sha256::digest(bytes)).into()
-}
-
-/// Transaction formats, keyed by version and version group.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum TxVersion {
-    /// Pre-Overwinter; JoinSplits from version 2.
-    Sprout {
-        joinsplits: bool,
-    },
-    V3,
-    V4,
-    V5,
-    V6,
-}
-
-struct RawInput<'a> {
-    prev_txid: [u8; 32],
-    prev_index: u32,
-    script: &'a [u8],
-    sequence: u32,
-}
-
-impl RawInput<'_> {
-    fn is_coinbase(&self) -> bool {
-        self.prev_txid == [0; 32] && self.prev_index == u32::MAX
-    }
-}
-
-struct RawOutput<'a> {
-    /// The whole encoding: value and script.
-    raw: &'a [u8],
-    value: u64,
-    script: &'a [u8],
-}
-
-struct RawSpend<'a> {
-    cv: &'a [u8],
-    /// v4's per-spend anchor; v5/v6 share one.
-    anchor: Option<[u8; 32]>,
-    nullifier: [u8; 32],
-    rk: &'a [u8],
-}
-
-/// Note commitment, ephemeral key, and ciphertexts, as Sapling outputs and
-/// Orchard-shaped actions share them.
-struct RawNote<'a> {
-    cm: [u8; 32],
-    epk: [u8; 32],
-    /// `encCiphertext[..52]`.
-    enc_compact: [u8; 52],
-    /// `encCiphertext[52..564]`.
-    enc_memo: &'a [u8],
-    /// `encCiphertext[564..]`.
-    enc_tail: &'a [u8],
-    out: &'a [u8],
-}
-
-struct RawSaplingOutput<'a> {
-    cv: &'a [u8],
-    note: RawNote<'a>,
-}
-
-#[derive(Default)]
-struct RawSapling<'a> {
-    spends: Vec<RawSpend<'a>>,
-    outputs: Vec<RawSaplingOutput<'a>>,
-    /// Zero when there are no spends or outputs.
-    value_balance: i64,
-    /// The v5/v6 shared anchor, present with spends.
-    anchor: Option<[u8; 32]>,
-}
-
-impl RawSapling<'_> {
-    fn is_empty(&self) -> bool {
-        self.spends.is_empty() && self.outputs.is_empty()
-    }
-}
-
-struct RawAction<'a> {
-    cv: &'a [u8],
-    nullifier: [u8; 32],
-    rk: &'a [u8],
-    note: RawNote<'a>,
-}
-
-/// A non-empty Orchard or Ironwood bundle.
-struct RawOrchard<'a> {
-    actions: Vec<RawAction<'a>>,
-    flags: u8,
-    value_balance: i64,
-    anchor: [u8; 32],
-}
-
-/// The ZIP 244 header fields of a v5/v6 transaction.
-struct Zip244Header<'a> {
-    /// Version, version group, branch id, lock time, expiry height.
-    fields: &'a [u8],
-    branch_id: [u8; 4],
-}
-
-struct RawTx<'a> {
-    version: TxVersion,
-    zip244: Option<Zip244Header<'a>>,
-    inputs: Vec<RawInput<'a>>,
-    outputs: Vec<RawOutput<'a>>,
-    sprout: RawSprout,
-    sapling: RawSapling<'a>,
-    orchard: Option<RawOrchard<'a>>,
-    ironwood: Option<RawOrchard<'a>>,
-}
-
-/// The JoinSplits' count and net value (`vpub_new - vpub_old`, summed).
-#[derive(Default)]
-struct RawSprout {
-    joinsplits: usize,
-    value_balance: i128,
-}
-
 struct ParsedTransaction {
     transaction: Transaction,
-    /// The height a leading coinbase input encodes.
+    /// The height a coinbase carries: a v7 coinbase bundle's, or the one a
+    /// leading pre-v7 coinbase input encodes.
     coinbase_height: Option<Height>,
 }
 
@@ -493,314 +431,35 @@ fn read_transaction(
     r: &mut Reader<'_>,
     check_fields: bool,
 ) -> Result<ParsedTransaction, DecodeError> {
-    let start = r.pos();
-    let header = r.u32()?;
-    let number = header & 0x7FFF_FFFF;
-    let version = if header & 0x8000_0000 != 0 {
-        let group = r.u32()?;
-        match (number, group) {
-            (3, V3_GROUP_ID) => TxVersion::V3,
-            (4, V4_GROUP_ID) => TxVersion::V4,
-            (5, V5_GROUP_ID) => TxVersion::V5,
-            (6, V6_GROUP_ID) => TxVersion::V6,
-            _ => {
-                return Err(DecodeError::VersionGroup {
-                    version: number,
-                    group,
-                })
-            }
-        }
-    } else if number >= 1 {
-        TxVersion::Sprout {
-            joinsplits: number >= 2,
-        }
-    } else {
-        return Err(DecodeError::TxVersion(number));
-    };
-    let raw = match version {
-        TxVersion::Sprout { .. } | TxVersion::V3 | TxVersion::V4 => read_pre_v5(r, version)?,
-        TxVersion::V5 | TxVersion::V6 => read_v5_family(r, start, version)?,
-    };
+    let raw = raw::read(r)?;
     if check_fields {
         self::check_fields(&raw)?;
     }
-    let txid = match &raw.zip244 {
-        Some(header) => txid::zip244(&raw, header),
-        None => sha256d(r.since(start)?),
-    };
     Ok(ParsedTransaction {
         coinbase_height: check_coinbase(&raw)?,
-        transaction: to_domain(&raw, txid)?,
+        transaction: to_domain(&raw)?,
     })
 }
 
-/// v1–v4: transparent, Sapling (v4), JoinSplits (v2–v4).
-fn read_pre_v5<'a>(r: &mut Reader<'a>, version: TxVersion) -> Result<RawTx<'a>, DecodeError> {
-    let inputs = r.list(MIN_INPUT_LEN, read_input)?;
-    let outputs = r.list(MIN_OUTPUT_LEN, read_output)?;
-    r.skip(4)?; // lock time
-    if !matches!(version, TxVersion::Sprout { .. }) {
-        r.skip(4)?; // expiry height
+/// The height a coinbase carries. A v7 transaction is a coinbase by its
+/// coinbase bundle. Before v7, the rules zebra applies at parse time: every
+/// coinbase input's script encodes a height, and a coinbase spends no
+/// Sapling notes; the height is a leading coinbase input's.
+fn check_coinbase(raw: &RawTransaction<'_>) -> Result<Option<Height>, DecodeError> {
+    if let Some(v7) = &raw.v7 {
+        let height = v7.coinbase.as_ref().map(|coinbase| coinbase.block_height);
+        return Ok(height.map(Height::try_from).transpose()?);
     }
-    let mut sapling = RawSapling::default();
-    if version == TxVersion::V4 {
-        let value_balance = r.i64()?;
-        sapling.spends = r.list(SPEND_V4_LEN, read_spend_v4)?;
-        sapling.outputs = r.list(OUTPUT_V4_LEN, read_output_v4)?;
-        if sapling.is_empty() {
-            if value_balance != 0 {
-                return Err(DecodeError::UnbalancedEmptySapling);
-            }
-        } else {
-            sapling.value_balance = value_balance;
-        }
-    }
-    let joinsplit_proof_len = match version {
-        TxVersion::Sprout { joinsplits: true } | TxVersion::V3 => Some(BCTV14_PROOF_LEN),
-        TxVersion::V4 => Some(GROTH_PROOF_LEN),
-        TxVersion::Sprout { joinsplits: false } | TxVersion::V5 | TxVersion::V6 => None,
-    };
-    let mut sprout = RawSprout::default();
-    if let Some(proof_len) = joinsplit_proof_len {
-        let joinsplit_len = JOINSPLIT_FIXED_LEN.saturating_add(proof_len);
-        let joinsplits = r.list(joinsplit_len, |r| read_joinsplit(r, proof_len))?;
-        if !joinsplits.is_empty() {
-            r.skip(JOINSPLIT_AUTH_LEN)?;
-        }
-        sprout.joinsplits = joinsplits.len();
-        // each value is at most the money supply, so an i128 sum cannot overflow
-        sprout.value_balance = joinsplits
-            .iter()
-            .map(|(vpub_old, vpub_new)| i128::from(*vpub_new).saturating_sub(i128::from(*vpub_old)))
-            .fold(0i128, i128::saturating_add);
-    }
-    if !sapling.is_empty() {
-        r.skip(SIGNATURE_LEN)?; // bindingSigSapling
-    }
-    Ok(RawTx {
-        version,
-        zip244: None,
-        inputs,
-        outputs,
-        sprout,
-        sapling,
-        orchard: None,
-        ironwood: None,
-    })
-}
-
-/// v5 and v6 (ZIP 225 / ZIP 229): v6 appends an Ironwood bundle.
-fn read_v5_family<'a>(
-    r: &mut Reader<'a>,
-    start: usize,
-    version: TxVersion,
-) -> Result<RawTx<'a>, DecodeError> {
-    let branch_id = r.array()?;
-    let branch = u32::from_le_bytes(branch_id);
-    let pools = branch_pools(branch).ok_or(DecodeError::BranchId(branch))?;
-    if version == TxVersion::V6 && !pools.ironwood {
-        return Err(DecodeError::V6BeforeNu6_3(branch));
-    }
-    r.skip(8)?; // lock time, expiry height
-    let zip244 = Zip244Header {
-        fields: r.since(start)?,
-        branch_id,
-    };
-    let inputs = r.list(MIN_INPUT_LEN, read_input)?;
-    let outputs = r.list(MIN_OUTPUT_LEN, read_output)?;
-    let mut sapling = RawSapling {
-        spends: r.list(SPEND_V5_LEN, read_spend_v5)?,
-        outputs: r.list(OUTPUT_V5_LEN, read_output_v5)?,
-        ..RawSapling::default()
-    };
-    if !sapling.is_empty() {
-        sapling.value_balance = r.i64()?;
-    }
-    if !sapling.spends.is_empty() {
-        sapling.anchor = Some(r.array()?);
-    }
-    let spends = sapling.spends.len();
-    r.skip_each(spends, GROTH_PROOF_LEN)?;
-    r.skip_each(spends, SIGNATURE_LEN)?;
-    r.skip_each(sapling.outputs.len(), GROTH_PROOF_LEN)?;
-    if !sapling.is_empty() {
-        r.skip(SIGNATURE_LEN)?; // bindingSigSapling
-    }
-    let orchard = read_orchard_bundle(r, ShieldedPool::Orchard)?;
-    if orchard.is_some() && !pools.orchard {
-        return Err(DecodeError::PoolInactive {
-            pool: ShieldedPool::Orchard,
-            branch,
-        });
-    }
-    // v6 implies NU6.3, so Ironwood is active.
-    let ironwood = match version {
-        TxVersion::V6 => read_orchard_bundle(r, ShieldedPool::Ironwood)?,
-        _ => None,
-    };
-    Ok(RawTx {
-        version,
-        zip244: Some(zip244),
-        inputs,
-        outputs,
-        sprout: RawSprout::default(),
-        sapling,
-        orchard,
-        ironwood,
-    })
-}
-
-fn read_input<'a>(r: &mut Reader<'a>) -> Result<RawInput<'a>, DecodeError> {
-    Ok(RawInput {
-        prev_txid: r.array()?,
-        prev_index: r.u32()?,
-        script: r.var_bytes()?,
-        sequence: r.u32()?,
-    })
-}
-
-fn read_output<'a>(r: &mut Reader<'a>) -> Result<RawOutput<'a>, DecodeError> {
-    let start = r.pos();
-    let value = r.u64()?;
-    let script = r.var_bytes()?;
-    Ok(RawOutput {
-        raw: r.since(start)?,
-        value,
-        script,
-    })
-}
-
-/// A JoinSplit's `(vpub_old, vpub_new)`, the rest skipped.
-fn read_joinsplit(r: &mut Reader<'_>, proof_len: usize) -> Result<(u64, u64), DecodeError> {
-    let vpub_old = u64::from(Zatoshis::new(r.u64()?)?);
-    let vpub_new = u64::from(Zatoshis::new(r.u64()?)?);
-    r.skip(JOINSPLIT_REST_LEN)?;
-    r.skip(proof_len)?;
-    Ok((vpub_old, vpub_new))
-}
-
-fn read_spend_v4<'a>(r: &mut Reader<'a>) -> Result<RawSpend<'a>, DecodeError> {
-    let cv = r.take(32)?;
-    let anchor = Some(r.array()?);
-    let nullifier = r.array()?;
-    let rk = r.take(32)?;
-    r.skip(SPEND_V4_AUTH_LEN)?;
-    Ok(RawSpend {
-        cv,
-        anchor,
-        nullifier,
-        rk,
-    })
-}
-
-fn read_spend_v5<'a>(r: &mut Reader<'a>) -> Result<RawSpend<'a>, DecodeError> {
-    Ok(RawSpend {
-        cv: r.take(32)?,
-        anchor: None,
-        nullifier: r.array()?,
-        rk: r.take(32)?,
-    })
-}
-
-fn read_output_v4<'a>(r: &mut Reader<'a>) -> Result<RawSaplingOutput<'a>, DecodeError> {
-    let output = read_output_v5(r)?;
-    r.skip(GROTH_PROOF_LEN)?;
-    Ok(output)
-}
-
-fn read_output_v5<'a>(r: &mut Reader<'a>) -> Result<RawSaplingOutput<'a>, DecodeError> {
-    Ok(RawSaplingOutput {
-        cv: r.take(32)?,
-        note: read_note(r)?,
-    })
-}
-
-fn read_note<'a>(r: &mut Reader<'a>) -> Result<RawNote<'a>, DecodeError> {
-    Ok(RawNote {
-        cm: r.array()?,
-        epk: r.array()?,
-        enc_compact: r.array()?,
-        enc_memo: r.take(512)?,
-        enc_tail: r.take(16)?,
-        out: r.take(80)?,
-    })
-}
-
-fn read_action<'a>(r: &mut Reader<'a>) -> Result<RawAction<'a>, DecodeError> {
-    Ok(RawAction {
-        cv: r.take(32)?,
-        nullifier: r.array()?,
-        rk: r.take(32)?,
-        note: read_note(r)?,
-    })
-}
-
-/// The Orchard-shaped pools a v5/v6 branch admits.
-struct BranchPools {
-    orchard: bool,
-    ironwood: bool,
-}
-
-/// `None` for a branch id this build does not know; Orchard from NU5,
-/// Ironwood from NU6.3.
-fn branch_pools(branch: u32) -> Option<BranchPools> {
-    use zaino_consensus::branch_id::{
-        BLOSSOM, CANOPY, HEARTWOOD, NU5, NU6, NU6_1, NU6_2, NU6_3, NU7, NU8, OVERWINTER, SAPLING,
-    };
-    let (orchard, ironwood) = match branch {
-        SPROUT_BRANCH_ID | OVERWINTER | SAPLING | BLOSSOM | HEARTWOOD | CANOPY => (false, false),
-        NU5 | NU6 | NU6_1 | NU6_2 => (true, false),
-        NU6_3 | NU7 | NU8 => (true, true),
-        _ => return None,
-    };
-    Some(BranchPools { orchard, ironwood })
-}
-
-/// An Orchard or Ironwood bundle; `None` when it has no actions.
-fn read_orchard_bundle<'a>(
-    r: &mut Reader<'a>,
-    pool: ShieldedPool,
-) -> Result<Option<RawOrchard<'a>>, DecodeError> {
-    let actions = r.list(ACTION_LEN, read_action)?;
-    if actions.is_empty() {
-        return Ok(None);
-    }
-    let flags = r.u8()?;
-    let allowed = match pool {
-        ShieldedPool::Ironwood => FLAGS_SPENDS_OUTPUTS | FLAG_CROSS_ADDRESS,
-        ShieldedPool::Sapling | ShieldedPool::Orchard => FLAGS_SPENDS_OUTPUTS,
-    };
-    if flags & !allowed != 0 {
-        return Err(DecodeError::Flags { pool, flags });
-    }
-    let value_balance = r.i64()?;
-    let anchor = r.array()?;
-    r.var_bytes()?; // proofs
-    r.skip_each(actions.len(), SIGNATURE_LEN)?;
-    r.skip(SIGNATURE_LEN)?; // bindingSig
-    Ok(Some(RawOrchard {
-        actions,
-        flags,
-        value_balance,
-        anchor,
-    }))
-}
-
-/// Coinbase rules zebra applies at parse time: every coinbase input's script
-/// encodes a height, and a coinbase spends no Sapling notes. Answers the
-/// height a leading coinbase input encodes.
-fn check_coinbase(raw: &RawTx<'_>) -> Result<Option<Height>, DecodeError> {
     let mut leading = None;
     for (index, input) in raw.inputs.iter().enumerate() {
-        if input.is_coinbase() {
-            let height = coinbase_height(input.script)?;
+        if input.is_null_prevout() {
+            let height = coinbase_height(input.script.unwrap_or_default())?;
             if index == 0 {
                 leading = Some(height);
             }
         }
     }
-    let is_coinbase = matches!(raw.inputs.as_slice(), [input] if input.is_coinbase());
-    if is_coinbase && !raw.sapling.spends.is_empty() {
+    if raw.is_coinbase() && !raw.sapling.spends.is_empty() {
         return Err(DecodeError::CoinbaseSaplingSpend);
     }
     Ok(leading)
@@ -848,15 +507,20 @@ fn coinbase_height(script: &[u8]) -> Result<Height, DecodeError> {
     Ok(Height::try_from(height)?)
 }
 
-fn to_domain(raw: &RawTx<'_>, txid: [u8; 32]) -> Result<Transaction, DecodeError> {
+fn spent(input: &RawInput<'_>) -> TransparentInput {
+    TransparentInput {
+        prev_txid: TransactionId::from(input.prev_txid),
+        prev_index: input.prev_index,
+    }
+}
+
+fn to_domain(raw: &RawTransaction<'_>) -> Result<Transaction, DecodeError> {
     let inputs = raw
         .inputs
         .iter()
-        .filter(|input| !input.is_coinbase())
-        .map(|input| TransparentInput {
-            prev_txid: TransactionId::from(input.prev_txid),
-            prev_index: input.prev_index,
-        })
+        // a pre-v7 coinbase input spends nothing; v7 has no such input
+        .filter(|input| raw.v7.is_some() || !input.is_null_prevout())
+        .map(spent)
         .collect();
     let outputs = raw
         .outputs
@@ -868,19 +532,39 @@ fn to_domain(raw: &RawTx<'_>, txid: [u8; 32]) -> Result<Transaction, DecodeError
             })
         })
         .collect::<Result<_, DecodeError>>()?;
+    let pq_outputs = raw
+        .pq_outputs
+        .iter()
+        .map(|output| {
+            Ok(PqOutput {
+                value: Zatoshis::new(output.value)?,
+                lock: PqLock {
+                    format: output.format,
+                    scheme: output.scheme,
+                    commitment: output.commitment,
+                },
+            })
+        })
+        .collect::<Result<_, DecodeError>>()?;
+    // in v7 a pool's balance is its value pool delta, bundle or not
+    let balance = |bundle_type: u8, pre_v7: i64| {
+        let value = raw.v7.as_ref().map_or(pre_v7, |v7| v7.delta(bundle_type));
+        SignedZatoshis::try_new(value)
+    };
+    let orchard_balance =
+        |bundle: &Option<RawOrchard<'_>>| bundle.as_ref().map_or(0, |bundle| bundle.value_balance);
     Ok(Transaction {
-        txid: TransactionId::from(txid),
-        // v1–v6 have no PQ lists and no v7 data
+        txid: TransactionId::from(raw.txid()),
         transparent: TransparentData {
             inputs,
             outputs,
-            pq_inputs: Vec::new(),
-            pq_outputs: Vec::new(),
+            pq_inputs: raw.pq_inputs.iter().map(spent).collect(),
+            pq_outputs,
         },
         sprout: SproutData {
-            joinsplits: u32::try_from(raw.sprout.joinsplits).unwrap_or(u32::MAX),
+            joinsplits: u32::try_from(raw.sprout.joinsplits.len()).unwrap_or(u32::MAX),
             value_balance: SignedZatoshis::try_new(
-                i64::try_from(raw.sprout.value_balance).unwrap_or(i64::MAX),
+                i64::try_from(raw.sprout.value_balance()).unwrap_or(i64::MAX),
             )?,
         },
         sapling: SaplingData {
@@ -902,29 +586,62 @@ fn to_domain(raw: &RawTx<'_>, txid: [u8; 32]) -> Result<Transaction, DecodeError
                     enc_ciphertext: CompactCiphertext::from(output.note.enc_compact),
                 })
                 .collect(),
-            value_balance: SignedZatoshis::try_new(raw.sapling.value_balance)?,
+            value_balance: balance(bundle_type::SAPLING, raw.sapling.value_balance)?,
         },
-        orchard: orchard_to_domain(raw.orchard.as_ref())?,
-        ironwood: orchard_to_domain(raw.ironwood.as_ref())?,
-        v7: None,
+        orchard: OrchardData {
+            actions: actions(raw.orchard.as_ref()),
+            value_balance: balance(bundle_type::ORCHARD, orchard_balance(&raw.orchard))?,
+        },
+        ironwood: OrchardData {
+            actions: actions(raw.ironwood.as_ref()),
+            value_balance: balance(bundle_type::IRONWOOD, orchard_balance(&raw.ironwood))?,
+        },
+        v7: raw.v7.as_ref().map(v7_data).transpose()?,
     })
 }
 
-fn orchard_to_domain(bundle: Option<&RawOrchard<'_>>) -> Result<OrchardData, DecodeError> {
-    let Some(bundle) = bundle else {
-        return Ok(OrchardData::default());
+fn actions(bundle: Option<&RawOrchard<'_>>) -> Vec<OrchardAction> {
+    let actions = bundle.into_iter().flat_map(|bundle| &bundle.actions);
+    actions
+        .map(|action| OrchardAction {
+            nullifier: Nullifier::from(action.nullifier),
+            cmx: NoteCommitment::from(action.note.cm),
+            ephemeral_key: EphemeralKey::from(action.note.epk),
+            enc_ciphertext: CompactCiphertext::from(action.note.enc_compact),
+        })
+        .collect()
+}
+
+fn v7_data(v7: &raw::RawV7<'_>) -> Result<V7Data, DecodeError> {
+    let delta = |bundle_type| SignedZatoshis::try_new(v7.delta(bundle_type));
+    let coinbase = |coinbase: &raw::RawCoinbase<'_>| {
+        Ok::<_, DecodeError>(CoinbaseBundle {
+            block_height: Height::try_from(coinbase.block_height)?,
+            block_subsidy: Zatoshis::new(coinbase.block_subsidy)?,
+            lockbox_deposits: coinbase
+                .lockbox_deposits
+                .iter()
+                .map(|(id, value)| Ok((*id, Zatoshis::new(*value)?)))
+                .collect::<Result<_, DecodeError>>()?,
+            coinbase_data: coinbase.coinbase_data.to_vec(),
+            miner_signals: coinbase
+                .miner_signals
+                .iter()
+                .map(|(signal_code, level_of_support)| MinerSignal {
+                    signal_code: *signal_code,
+                    level_of_support: *level_of_support,
+                })
+                .collect(),
+            poll_digest: coinbase.poll_digest,
+        })
     };
-    Ok(OrchardData {
-        actions: bundle
-            .actions
-            .iter()
-            .map(|action| OrchardAction {
-                nullifier: Nullifier::from(action.nullifier),
-                cmx: NoteCommitment::from(action.note.cm),
-                ephemeral_key: EphemeralKey::from(action.note.epk),
-                enc_ciphertext: CompactCiphertext::from(action.note.enc_compact),
-            })
-            .collect(),
-        value_balance: SignedZatoshis::try_new(bundle.value_balance)?,
+    Ok(V7Data {
+        deltas: ValuePoolDeltas {
+            transparent: delta(bundle_type::TRANSPARENT)?,
+            coinbase: delta(bundle_type::COINBASE)?,
+            fee: delta(bundle_type::FEE)?,
+            nsm: delta(bundle_type::NSM)?,
+        },
+        coinbase: v7.coinbase.as_ref().map(coinbase).transpose()?,
     })
 }

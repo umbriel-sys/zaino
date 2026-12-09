@@ -99,6 +99,10 @@ pub enum FoldBlockError {
     /// No transactions; every block mines a coinbase.
     #[error("block has no transactions")]
     NoTransactions,
+    /// A v7 transaction: its stated fee and value pool deltas are not folded
+    /// by this build, and the implied fee would be wrong for it.
+    #[error("v7 transaction: this build's indexes do not fold its value pool deltas")]
+    V7,
     /// PQ transparent inputs or outputs, which no index of this build holds.
     #[error("{inputs} PQ inputs and {outputs} PQ outputs: this build's indexes hold none")]
     PqTransparent {
@@ -308,6 +312,9 @@ impl FoldTx {
         tx: &Transaction,
         prevouts: Option<Vec<TransparentOutput>>,
     ) -> Result<Self, FoldBlockError> {
+        if tx.v7.is_some() {
+            return Err(FoldBlockError::V7);
+        }
         Self::try_new(PreIndexCompactTx::from(tx), tx.pool_balances(), prevouts)
     }
 
@@ -390,6 +397,27 @@ mod tests {
         );
         let ok = FoldBlock::try_new(parts(header, vec![tx(0), spender])).expect("valid");
         assert_eq!(ok.transactions()[1].prevouts(), Some(&[output()][..]));
+    }
+
+    /// A v7 transaction is refused: its fee is stated, not implied.
+    #[test]
+    fn a_v7_transaction_is_refused() {
+        let tx = zaino_primitives::types::Transaction {
+            txid: TransactionId::from([1; 32]),
+            transparent: Default::default(),
+            sprout: Default::default(),
+            sapling: Default::default(),
+            orchard: Default::default(),
+            ironwood: Default::default(),
+            v7: Some(zaino_primitives::types::V7Data {
+                deltas: Default::default(),
+                coinbase: None,
+            }),
+        };
+        assert_eq!(
+            FoldTx::from_transaction(&tx, None).err(),
+            Some(FoldBlockError::V7)
+        );
     }
 
     /// PQ inputs or outputs are refused: no index holds them.

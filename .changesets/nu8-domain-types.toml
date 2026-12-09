@@ -54,3 +54,23 @@ description = """
 `getaddressutxos` writes an empty `script` for a PQ coin. The gRPC \
 `GetAddressUtxos` answers `UNIMPLEMENTED` for one: its reply has no PQ field \
 in this protocol version."""
+
+[[changes]]
+crate = "zaino-chain"
+kind = "internal"
+description = "Address UTXOs and deltas are built with the coin address and lock types."
+
+[[changes]]
+crate = "zaino-mempool"
+kind = "internal"
+description = "An entry's size estimate counts its PQ inputs and outputs."
+
+[[changes]]
+crate = "zaino-chain-head-service"
+kind = "internal"
+description = "Test fixtures construct `Transaction::v7`."
+
+[[changes]]
+crate = "zaino-proto"
+kind = "internal"
+description = "Test fixtures construct the compact transaction's PQ lists."
