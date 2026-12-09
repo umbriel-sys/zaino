@@ -9,7 +9,6 @@ ignore = [
     { id = "RUSTSEC-2025-0141", reason = "bincode is unmaintained: a dependency of zebra-state" },
     { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained: zebra-chain's public types use it" },
     { id = "RUSTSEC-2026-0542", reason = "humantime is unmaintained: a dependency of zebra-chain" },
-    { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek's AVX-512 backend only: Zaino does not build with it; a dependency of zebra-chain" },
 ]
 
 [licenses]
