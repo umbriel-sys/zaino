@@ -135,6 +135,10 @@ sha2 = "0.10"
 blake2 = "0.10"
 # Personalised BLAKE2b for ZIP 244 txids: the implementation `orchard` and `zcash_primitives` use.
 blake2b_simd = "1.0"
+# ZIP 316 unified-address encoding, for PQ lookup addresses: the versions
+# `zcash_address` links.
+bech32 = "0.11"
+f4jumble = "0.1"
 hex = "0.4"
 toml = "1.1"
 

@@ -122,6 +122,8 @@ pub fn transaction_from_zebra(
         sapling: sapling_from_zebra(tx)?,
         orchard: orchard_from_zebra(tx)?,
         ironwood: ironwood_from_zebra(tx)?,
+        // zebra-chain 17 has no v7 transaction
+        v7: None,
     })
 }
 
@@ -167,7 +169,13 @@ fn transparent_from_zebra(
         })
         .collect::<Result<Vec<_>, ConvertError>>()?;
 
-    Ok(TransparentData { inputs, outputs })
+    Ok(TransparentData {
+        inputs,
+        outputs,
+        // zebra-chain 17 has no PQ lists
+        pq_inputs: Vec::new(),
+        pq_outputs: Vec::new(),
+    })
 }
 
 fn sapling_from_zebra(

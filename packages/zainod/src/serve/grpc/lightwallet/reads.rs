@@ -13,7 +13,7 @@ use zaino_chain::{
 use zaino_primitives::types::rpc::TransactionVerbosity;
 use zaino_primitives::types::{
     BlockHash, Height, Network, PoolFilter, ShieldedPool, TransactionId, TransparentAddress,
-    Treestate, Utxo, Zatoshis,
+    TransparentLock, Treestate, Utxo, Zatoshis,
 };
 use zaino_proto::compact::{
     compact_block_to_wire, compact_tx_to_wire, pool_filter_from_wire, whole_compact_block_to_wire,
@@ -187,10 +187,16 @@ fn utxo_reply(utxo: Utxo) -> Result<GetAddressUtxosReply, tonic::Status> {
         address,
         txid,
         output_index,
-        script,
+        lock,
         satoshis,
         height,
     } = utxo;
+    // this protocol version's reply has no field for a PQ lock
+    let TransparentLock::Script(script) = lock else {
+        return Err(tonic::Status::unimplemented(
+            "Error: PQ coins are not served by this protocol version.",
+        ));
+    };
     Ok(GetAddressUtxosReply {
         address: String::from(address),
         txid: <[u8; 32]>::from(txid).to_vec(),

@@ -663,10 +663,13 @@ impl zaino_source::OneShotGetAddressUtxos for ZebraReadStateAdapter {
 
             result.push(Utxo {
                 address: TransparentAddress::try_new(address.to_string())
+                    .map(zaino_primitives::types::CoinAddress::Legacy)
                     .map_err(ReadStateError::invalid_data)?,
                 txid: zaino_primitives::types::TransactionId::from(txid.0),
                 output_index: location.output_index().index(),
-                script: Script::new(output.lock_script.as_raw_bytes().to_vec()),
+                lock: zaino_primitives::types::TransparentLock::Script(Script::new(
+                    output.lock_script.as_raw_bytes().to_vec(),
+                )),
                 satoshis: Zatoshis::new(u64::from(output.value()))
                     .map_err(ReadStateError::invalid_data)?,
                 height: Height::try_from(location.height().0)
@@ -1098,7 +1101,9 @@ fn address_delta(
         txid,
         index,
         height,
-        address: TransparentAddress::try_new(address).map_err(ReadStateError::invalid_data)?,
+        address: TransparentAddress::try_new(address)
+            .map(zaino_primitives::types::CoinAddress::Legacy)
+            .map_err(ReadStateError::invalid_data)?,
         block_index,
     }))
 }
@@ -1922,6 +1927,9 @@ impl zaino_source::OneShotGetBlockDeltas for ZebraReadStateAdapter {
                 index: tx_index as u32,
                 inputs,
                 outputs,
+                // zebra-chain 17 has no PQ lists
+                pq_inputs: Vec::new(),
+                pq_outputs: Vec::new(),
             });
         }
 

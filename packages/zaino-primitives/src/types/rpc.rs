@@ -52,7 +52,9 @@ mod transaction_verbose;
 mod tx_out;
 
 pub use address_deltas::{AddressDeltas, AddressDeltasRequest};
-pub use block_deltas::{BlockDelta, BlockDeltas, InputDelta, OutputDelta};
+pub use block_deltas::{
+    BlockDelta, BlockDeltas, InputDelta, OutputDelta, PqInputDelta, PqOutputDelta,
+};
 pub use block_header::{BlockHeaderVerbose, HeaderDisplay};
 pub use block_subsidy::{BlockSubsidy, FundingStream, LockboxStream};
 pub use chain_tip::{ChainTip, ChainTipStatus};
@@ -64,8 +66,9 @@ pub use spent_info::{SpentInfo, SpentOutpoint};
 pub use standard_fee::StandardFee;
 pub use subtree_roots::SubtreeRoots;
 pub use transaction_verbose::{
-    InputVerbose, JoinSplitVerbose, OrchardActionVerbose, OrchardFlagsVerbose, OrchardVerbose,
-    OutputVerbose, PrevoutVerbose, SaplingOutputVerbose, SaplingSpendVerbose, TransactionVerbose,
-    TransactionVerbosity,
+    CoinbaseVerbose, InputVerbose, JoinSplitVerbose, LockboxDepositVerbose, MinerPollVerbose,
+    OrchardActionVerbose, OrchardFlagsVerbose, OrchardVerbose, OutputVerbose, PqInputVerbose,
+    PqOutputVerbose, PrevoutVerbose, SaplingOutputVerbose, SaplingSpendVerbose, TransactionVerbose,
+    TransactionVerbosity, ValuePoolDeltaVerbose,
 };
 pub use tx_out::{ScriptPubKey, TxOut};

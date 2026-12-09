@@ -31,6 +31,11 @@ adapter is an optional accelerator, not an alternative.
   exactly as the adapter does, so the mock answers through the same parser.
   A side-chain placement (`height` −1 with 0 confirmations and a `blockhash`)
   is read as no height and no confirmations; any other negative is refused.
+  A v7 object's `pqvin`, `pqvout`, `valuePoolDeltas` and `coinbase` are read
+  as the validators write them.
+- `getaddressutxos` and `getaddressdeltas` entries may sit under a PQ lookup
+  address. A PQ coin is reported with an empty script and is read as the
+  lock its address names; one with a script is refused.
 - `raw_block.rs` — raw block bytes → domain `Block` through
   [`zaino-encoding`](../zaino-encoding/usage.md)'s decoder, plus the `Full`
   level's cross-check against zebra's own parse.

@@ -2068,10 +2068,10 @@ where
             .filter_map(|effect| {
                 let script = effect.credit.clone()?;
                 Some(Utxo {
-                    address: effect.address.clone(),
+                    address: effect.address.clone().into(),
                     txid: effect.txid,
                     output_index: effect.index,
-                    script,
+                    lock: zaino_primitives::types::TransparentLock::Script(script),
                     satoshis: effect.value,
                     height: effect.height,
                 })
@@ -2151,7 +2151,7 @@ where
                     txid: effect.txid,
                     index: effect.index,
                     height: effect.height,
-                    address: effect.address.clone(),
+                    address: effect.address.clone().into(),
                     block_index: Some(effect.position),
                 })
             })

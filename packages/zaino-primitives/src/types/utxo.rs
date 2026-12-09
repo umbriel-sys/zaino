@@ -1,18 +1,20 @@
 //! Unspent transparent output.
 
-use super::{Height, OutputIndex, Script, TransactionId, TransparentAddress, Zatoshis};
+use super::{CoinAddress, Height, OutputIndex, TransactionId, TransparentLock, Zatoshis};
 
-/// An unspent transparent output.
+/// An unspent transparent output, legacy or PQ.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Utxo {
-    /// The transparent address holding this output.
-    pub address: TransparentAddress,
+    /// The address holding this output: the canonical lookup address for a
+    /// PQ coin.
+    pub address: CoinAddress,
     /// The transaction containing this output.
     pub txid: TransactionId,
-    /// Output index within the transaction.
+    /// Output index within the transaction's outpoint space (legacy outputs
+    /// first).
     pub output_index: OutputIndex,
-    /// The output script.
-    pub script: Script,
+    /// What the output is locked to.
+    pub lock: TransparentLock,
     /// Value in zatoshis.
     pub satoshis: Zatoshis,
     /// Block height where this output was created.

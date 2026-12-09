@@ -225,6 +225,9 @@ impl<'a, R: BackendReader> Reader<'a, R> {
                         .by_ref()
                         .take(take(outputs_before, outputs_through)?)
                         .collect(),
+                    // a fold refuses PQ data, so the store holds none
+                    pq_inputs: Vec::new(),
+                    pq_outputs: Vec::new(),
                 };
                 (inputs_before, outputs_before) = (inputs_through, outputs_through);
                 Ok(tx)
@@ -518,6 +521,7 @@ mod tests {
             .map(|tx| TransparentData {
                 inputs: tx.compact().transparent_inputs.clone(),
                 outputs: tx.compact().transparent_outputs.clone(),
+                ..TransparentData::default()
             })
             .collect();
         let read = reader.transactions(height).expect("read").expect("present");

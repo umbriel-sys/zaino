@@ -268,6 +268,9 @@ impl<S: ServiceSource> ServiceSnapshot<S> {
                 index: tx_index,
                 inputs,
                 outputs,
+                // a fold refuses PQ data, so the store holds none
+                pq_inputs: Vec::new(),
+                pq_outputs: Vec::new(),
             });
         }
         let header = &block.header;

@@ -1,6 +1,6 @@
 //! Transparent address balance delta.
 
-use super::{Height, OutputIndex, SignedZatoshis, TransactionId, TransparentAddress};
+use super::{CoinAddress, Height, OutputIndex, SignedZatoshis, TransactionId};
 
 /// A single balance change for a transparent address.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -9,12 +9,14 @@ pub struct AddressDelta {
     pub satoshis: SignedZatoshis,
     /// The transaction that caused this delta.
     pub txid: TransactionId,
-    /// Input or output index within the transaction.
+    /// Input or output index within the transaction. For a PQ address a
+    /// receive's is the shared outpoint index and a spend's the position in
+    /// the PQ input list.
     pub index: OutputIndex,
     /// Block height where this delta occurred.
     pub height: Height,
-    /// The transparent address affected.
-    pub address: TransparentAddress,
+    /// The address affected.
+    pub address: CoinAddress,
     /// Zero-based position of the transaction within its containing block.
     ///
     /// `None` when the source cannot supply it. the legacy full node documents

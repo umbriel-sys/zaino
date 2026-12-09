@@ -12,8 +12,10 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
+bech32.workspace = true
 # The UTXO-set commitment's hash (feature `txout-commitment`).
 blake2 = { workspace = true, optional = true }
+f4jumble.workspace = true
 orchard = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive"], optional = true }
 sha2.workspace = true
@@ -42,5 +44,6 @@ incrementalmerkletree.workspace = true
 orchard.workspace = true
 proptest.workspace = true
 sapling-crypto.workspace = true
+serde_json.workspace = true
 zaino-consensus.workspace = true
 zebra-chain.workspace = true

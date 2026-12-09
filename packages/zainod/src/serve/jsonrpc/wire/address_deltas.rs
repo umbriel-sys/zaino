@@ -245,7 +245,9 @@ mod domain_tests {
             txid: domain::TransactionId::from(ASYMMETRIC),
             index: 2,
             height: Height::try_from(99u32).unwrap(),
-            address: TransparentAddress::try_new(MAINNET_P2PKH).expect("valid mainnet t1"),
+            address: TransparentAddress::try_new(MAINNET_P2PKH)
+                .expect("valid mainnet t1")
+                .into(),
             block_index: Some(4),
         }
     }

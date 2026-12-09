@@ -327,6 +327,9 @@ impl zaino_source::OneShotGetBlockDeltas for MockChain {
                 index,
                 inputs,
                 outputs,
+                // the mock builds no PQ inputs or outputs
+                pq_inputs: Vec::new(),
+                pq_outputs: Vec::new(),
             });
         }
         let header = &block.block.header;

@@ -32,11 +32,12 @@ use zaino_primitives::types::{
         NetworkInfo, NodeInfo, OutputDelta, PeerInfo, SpentInfo, StandardFee, TxOut,
     },
     AbsoluteChainWork, AddressBalance, AddressDelta, BlockCommitments, BlockConfirmations,
-    BlockHash, BlockchainInfo, CompactDifficulty, ConsensusBranchId, ConsensusBranchIds, Height,
-    MerkleRoot, Network, NetworkUpgradeInfo, NetworkUpgradeStatus, Script, SignedZatoshis,
-    SubtreeRoot, TransactionId, TransparentAddress, TransparentAddressError, TreeRoot,
-    TreeRootInfo, TreeRoots, TreeSize, TreeSizeOutOfRange, Treestate, TxConfirmations, Utxo,
-    ValuePoolBalance, Zatoshis, ZatoshisFlowSum,
+    BlockHash, BlockchainInfo, CoinAddress, CompactDifficulty, ConsensusBranchId,
+    ConsensusBranchIds, Height, MerkleRoot, Network, NetworkUpgradeInfo, NetworkUpgradeStatus,
+    PqLookupAddress, Script, SignedZatoshis, SubtreeRoot, TransactionId, TransparentAddress,
+    TransparentAddressError, TransparentLock, TreeRoot, TreeRootInfo, TreeRoots, TreeSize,
+    TreeSizeOutOfRange, Treestate, TxConfirmations, Utxo, ValuePoolBalance, Zatoshis,
+    ZatoshisFlowSum,
 };
 use zaino_source::MempoolTxMeta;
 
@@ -749,6 +750,33 @@ pub(crate) fn parse_address_balance(
     })
 }
 
+/// A coin's address as a validator reports it: a legacy address, else a PQ
+/// lookup address. A string that is neither fails as the legacy address it
+/// is not.
+pub(crate) fn coin_address(value: &serde_json::Value) -> Result<CoinAddress, ParseError> {
+    let text = as_str(value)?;
+    match TransparentAddress::try_new(text) {
+        Ok(address) => Ok(CoinAddress::Legacy(address)),
+        Err(not_legacy) => PqLookupAddress::parse_reported(text)
+            .map(CoinAddress::Pq)
+            .map_err(|_| not_legacy.into()),
+    }
+}
+
+/// What a `getaddressutxos` entry is locked to: its script, or for a PQ coin
+/// (reported under its lookup address with an empty script) the lock the
+/// address names.
+fn utxo_lock(address: &CoinAddress, script: Vec<u8>) -> Result<TransparentLock, ParseError> {
+    match address {
+        CoinAddress::Legacy(_) => Ok(TransparentLock::Script(Script::new(script))),
+        CoinAddress::Pq(lookup) if script.is_empty() => Ok(TransparentLock::Pq(lookup.lock())),
+        CoinAddress::Pq(_) => Err(ParseError::UnexpectedType {
+            expected: "an empty script for a PQ coin",
+            got: format!("{} script bytes", script.len()),
+        }),
+    }
+}
+
 /// Parse a `getaddressdeltas` response.
 pub(crate) fn parse_address_deltas(
     value: &serde_json::Value,
@@ -762,7 +790,7 @@ pub(crate) fn parse_address_deltas(
                 txid: as_txid(field(d, "txid")?)?,
                 index: as_u32(field(d, "index")?)?,
                 height: as_height(field(d, "height")?)?,
-                address: TransparentAddress::try_new(as_str(field(d, "address")?)?)?,
+                address: coin_address(field(d, "address")?)?,
                 // the legacy full node emits `blockindex`; a validator that does not is
                 // reported as not knowing it rather than as position zero.
                 block_index: match opt_field(d, "blockindex") {
@@ -779,14 +807,14 @@ pub(crate) fn parse_address_utxos(value: &serde_json::Value) -> Result<Vec<Utxo>
     as_array(value)?
         .iter()
         .map(|u| {
+            let address = coin_address(field(u, "address")?)?;
+            let script = hex::decode(as_str(field(u, "script")?)?)
+                .map_err(|e| ParseError::Hex(e.to_string()))?;
             Ok(Utxo {
-                address: TransparentAddress::try_new(as_str(field(u, "address")?)?)?,
+                lock: utxo_lock(&address, script)?,
+                address,
                 txid: as_txid(field(u, "txid")?)?,
                 output_index: as_u32(field(u, "outputIndex")?)?,
-                script: Script::new(
-                    hex::decode(as_str(field(u, "script")?)?)
-                        .map_err(|e| ParseError::Hex(e.to_string()))?,
-                ),
                 satoshis: Zatoshis::new(as_u64(field(u, "satoshis")?)?)
                     .map_err(|e| ParseError::Amount(e.to_string()))?,
                 height: as_height(field(u, "height")?)?,
@@ -1192,6 +1220,9 @@ pub(crate) fn parse_block_deltas(value: &serde_json::Value) -> Result<BlockDelta
                         index: as_u32(field(o, "index")?)?,
                     })
                 })?,
+                // no validator serves PQ entries in `getblockdeltas`
+                pq_inputs: Vec::new(),
+                pq_outputs: Vec::new(),
             })
         })?,
     })
@@ -1201,6 +1232,39 @@ pub(crate) fn parse_block_deltas(value: &serde_json::Value) -> Result<BlockDelta
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// A PQ coin is reported under its lookup address with an empty script,
+    /// and is read as the lock the address names; a legacy coin keeps its
+    /// script; a PQ coin with a script, or an address of neither kind, is
+    /// refused.
+    #[test]
+    fn utxos_of_both_kinds_parse() {
+        let key = zaino_primitives::types::PqKey {
+            scheme: 1,
+            commitment: [3; 32],
+        };
+        let lookup = PqLookupAddress::from_key(key, Network::Mainnet).expect("encodes");
+        let legacy = "t1Hsc1LR8yKnbbe3twRp88p6vFfC5t7DLbs";
+        let entry = |address: &str, script: &str| {
+            json!([{
+                "address": address, "txid": "11".repeat(32), "outputIndex": 2,
+                "script": script, "satoshis": 7, "height": 9,
+            }])
+        };
+
+        let pq = parse_address_utxos(&entry(lookup.as_str(), "")).expect("PQ coin parses");
+        assert_eq!(pq[0].address, CoinAddress::Pq(lookup.clone()));
+        assert_eq!(pq[0].lock, TransparentLock::Pq(lookup.lock()));
+
+        let coin = parse_address_utxos(&entry(legacy, "76a9")).expect("legacy coin parses");
+        assert_eq!(
+            coin[0].lock,
+            TransparentLock::Script(Script::new(vec![0x76, 0xa9]))
+        );
+
+        assert!(parse_address_utxos(&entry(lookup.as_str(), "76a9")).is_err());
+        assert!(parse_address_utxos(&entry("neither", "")).is_err());
+    }
 
     /// Pins zebrad's `getstandardfee` shape: integer zatoshis under
     /// `standard_fee`, and the estimator `version`.

@@ -4,12 +4,13 @@
 
 use zaino_primitives::types::{
     rpc::{
-        InputVerbose, JoinSplitVerbose, OrchardActionVerbose, OrchardFlagsVerbose, OrchardVerbose,
-        OutputVerbose, PrevoutVerbose, SaplingOutputVerbose, SaplingSpendVerbose, ScriptPubKey,
-        TransactionVerbose,
+        CoinbaseVerbose, InputVerbose, JoinSplitVerbose, LockboxDepositVerbose, MinerPollVerbose,
+        OrchardActionVerbose, OrchardFlagsVerbose, OrchardVerbose, OutputVerbose, PqInputVerbose,
+        PqOutputVerbose, PrevoutVerbose, SaplingOutputVerbose, SaplingSpendVerbose, ScriptPubKey,
+        TransactionVerbose, ValuePoolDeltaVerbose,
     },
-    BlockConfirmations, BlockTransactions, BlockTreeSizes, BlockVerbose, Height, Script,
-    SignedZatoshis, TransparentAddress, Zatoshis,
+    BlockConfirmations, BlockTransactions, BlockTreeSizes, BlockVerbose, Height, MinerSignal,
+    Script, SignedZatoshis, TransparentAddress, Zatoshis,
 };
 
 use super::{
@@ -130,6 +131,19 @@ pub fn parse_transaction_verbose(
         ironwood: opt_field(value, "ironwood")
             .map(parse_orchard)
             .transpose()?,
+        pq_inputs: parse_optional_list(value, "pqvin", parse_pq_input)?,
+        pq_outputs: parse_optional_list(value, "pqvout", parse_pq_output)?,
+        value_pool_deltas: opt_field(value, "valuePoolDeltas")
+            .map(|deltas| {
+                as_array(deltas)?
+                    .iter()
+                    .map(parse_value_pool_delta)
+                    .collect()
+            })
+            .transpose()?,
+        coinbase: opt_field(value, "coinbase")
+            .map(parse_coinbase)
+            .transpose()?,
         value_balance: opt_field(value, "valueBalanceZat")
             .map(signed_zatoshis)
             .transpose()?,
@@ -174,6 +188,73 @@ fn parse_input(value: &serde_json::Value) -> Result<InputVerbose, ParseError> {
         address: opt_field(value, "address").map(address).transpose()?,
         prevout: opt_field(value, "prevout")
             .map(|prevout| parse_prevout(prevout).map(Box::new))
+            .transpose()?,
+    })
+}
+
+/// A byte-sized field.
+fn as_u8(value: &serde_json::Value) -> Result<u8, ParseError> {
+    let wide = as_u32(value)?;
+    u8::try_from(wide).map_err(|_| ParseError::Overflow(u64::from(wide)))
+}
+
+fn parse_pq_input(value: &serde_json::Value) -> Result<PqInputVerbose, ParseError> {
+    Ok(PqInputVerbose {
+        txid: as_txid(field(value, "txid")?)?,
+        vout: as_u32(field(value, "vout")?)?,
+        script_sig: bytes(field(field(value, "scriptSig")?, "hex")?)?,
+        sequence: as_u32(field(value, "sequence")?)?,
+    })
+}
+
+fn parse_pq_output(value: &serde_json::Value) -> Result<PqOutputVerbose, ParseError> {
+    Ok(PqOutputVerbose {
+        value: zatoshis_field(value, "valueZat", "value")?,
+        n: as_u32(field(value, "n")?)?,
+        parameter_set: as_str(field(value, "parameterSet")?)?.to_owned(),
+        format: as_u8(field(value, "format")?)?,
+        scheme: as_u8(field(value, "scheme")?)?,
+        commitment: fixed(field(value, "commitment")?)?,
+    })
+}
+
+fn parse_value_pool_delta(value: &serde_json::Value) -> Result<ValuePoolDeltaVerbose, ParseError> {
+    Ok(ValuePoolDeltaVerbose {
+        bundle_type: as_u32(field(value, "bundleType")?)?,
+        bundle_variant: as_u32(field(value, "bundleVariant")?)?,
+        value: signed_zatoshis(field(value, "valueZat")?)?,
+    })
+}
+
+fn parse_coinbase(value: &serde_json::Value) -> Result<CoinbaseVerbose, ParseError> {
+    Ok(CoinbaseVerbose {
+        block_height: as_u32(field(value, "blockHeight")?)?,
+        block_subsidy: zatoshis_field(value, "blockSubsidyZat", "blockSubsidy")?,
+        lockbox_deposits: as_array(field(value, "lockboxDeposits")?)?
+            .iter()
+            .map(|deposit| {
+                Ok(LockboxDepositVerbose {
+                    lockbox_id: as_u32(field(deposit, "lockboxId")?)?,
+                    value: zatoshis_field(deposit, "valueZat", "value")?,
+                })
+            })
+            .collect::<Result<_, ParseError>>()?,
+        coinbase_data: bytes(field(value, "coinbaseData")?)?,
+        miner_poll: opt_field(value, "minerPoll")
+            .map(|poll| {
+                Ok::<_, ParseError>(MinerPollVerbose {
+                    poll_digest: fixed(field(poll, "pollDigest")?)?,
+                    signals: as_array(field(poll, "signals")?)?
+                        .iter()
+                        .map(|signal| {
+                            Ok(MinerSignal {
+                                signal_code: as_u8(field(signal, "signalCode")?)?,
+                                level_of_support: as_u8(field(signal, "levelOfSupport")?)?,
+                            })
+                        })
+                        .collect::<Result<_, ParseError>>()?,
+                })
+            })
             .transpose()?,
     })
 }
@@ -356,6 +437,86 @@ mod tests {
         let mempool = parse_transaction_verbose(&object(json!({ "in_active_chain": false })))
             .expect("mempool");
         assert_eq!(mempool.location(), TransactionLocation::Mempool);
+    }
+
+    /// The v7 keys, as the validators write them; a pre-v7 object has none.
+    #[test]
+    fn the_v7_keys_are_read() {
+        let plain = parse_transaction_verbose(&object(json!({}))).expect("pre-v7");
+        assert!(plain.pq_inputs.is_empty() && plain.pq_outputs.is_empty());
+        assert_eq!((plain.value_pool_deltas, plain.coinbase), (None, None));
+
+        let v7 = parse_transaction_verbose(&object(json!({
+            "pqvin": [{
+                "txid": "22".repeat(32), "vout": 3, "scriptSig": { "hex": "ab" },
+                "sequence": 7,
+            }],
+            "pqvout": [{
+                "value": 0.00000005, "valueZat": 5, "n": 1, "parameterSet": "bonsai",
+                "format": 0, "scheme": 1, "commitment": "33".repeat(32),
+            }],
+            "valuePoolDeltas": [
+                { "bundleType": 5, "bundleVariant": 0, "value": -0.00001, "valueZat": -1000 },
+            ],
+            "coinbase": {
+                "blockHeight": 9, "blockSubsidy": 0.00000008, "blockSubsidyZat": 8,
+                "lockboxDeposits": [{ "lockboxId": 1, "value": 0.00000002, "valueZat": 2 }],
+                "coinbaseData": "cd",
+                "minerPoll": {
+                    "pollDigest": "44".repeat(16),
+                    "signals": [{ "signalCode": 2, "levelOfSupport": 3 }],
+                },
+            },
+        })))
+        .expect("v7");
+        let zats = |value| Zatoshis::new(value).expect("in range");
+        assert_eq!(
+            v7.pq_inputs,
+            vec![PqInputVerbose {
+                txid: [0x22; 32].into(),
+                vout: 3,
+                script_sig: vec![0xab],
+                sequence: 7,
+            }]
+        );
+        assert_eq!(
+            v7.pq_outputs,
+            vec![PqOutputVerbose {
+                value: zats(5),
+                n: 1,
+                parameter_set: "bonsai".into(),
+                format: 0,
+                scheme: 1,
+                commitment: [0x33; 32],
+            }]
+        );
+        assert_eq!(
+            v7.value_pool_deltas,
+            Some(vec![ValuePoolDeltaVerbose {
+                bundle_type: 5,
+                bundle_variant: 0,
+                value: SignedZatoshis::try_new(-1000).expect("in range"),
+            }])
+        );
+        assert_eq!(
+            v7.coinbase,
+            Some(CoinbaseVerbose {
+                block_height: 9,
+                block_subsidy: zats(8),
+                lockbox_deposits: vec![LockboxDepositVerbose {
+                    lockbox_id: 1,
+                    value: zats(2),
+                }],
+                coinbase_data: vec![0xcd],
+                miner_poll: Some(MinerPollVerbose {
+                    poll_digest: [0x44; 16],
+                    signals: vec![MinerSignal {
+                        signal_code: 2,
+                        level_of_support: 3,
+                    }],
+                }),
+            })
+        );
     }
 
     /// `-1` and `0` are the side-chain pair and nothing else.

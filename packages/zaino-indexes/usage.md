@@ -96,7 +96,8 @@ A fold is pure: it reads nothing. Its input is a `FoldBlock`, the crate's
 own block vocabulary, built only through `FoldBlock::try_new(FoldBlockParts)`
 and `FoldTx::try_new` (or `FoldTx::from_transaction` from a parsed
 transaction), which refuse a block without a coinbase, a coinbase that
-spends, prevouts that (where given) do not pair one-to-one with a
+spends, a transaction with PQ inputs or outputs (no index holds them yet),
+prevouts that (where given) do not pair one-to-one with a
 transaction's transparent inputs, and frontiers or completed subtrees that disagree with
 the block's tree sizes. Beside its transactions a `FoldBlock` carries its
 consensus branch (`zaino_primitives::types::branch_at` over the validator's

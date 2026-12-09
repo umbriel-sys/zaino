@@ -2,7 +2,7 @@
 
 use crate::types::{
     AbsoluteChainWork, BlockConfirmations, BlockHash, BlockTime, CompactDifficulty, Difficulty,
-    EquihashNonce, Height, MerkleRoot, OutputIndex, SignedZatoshis, TransactionId,
+    EquihashNonce, Height, MerkleRoot, OutputIndex, PqLookupAddress, SignedZatoshis, TransactionId,
     TransparentAddress, TxIndex, Zatoshis,
 };
 
@@ -64,6 +64,37 @@ pub struct BlockDelta {
     pub inputs: Vec<InputDelta>,
     /// Attributable transparent outputs. Each adds value to an address.
     pub outputs: Vec<OutputDelta>,
+    /// PQ inputs (v7), in PQ input order. Each removes value from a PQ key.
+    pub pq_inputs: Vec<PqInputDelta>,
+    /// PQ outputs (v7), in PQ output order. Each adds value to a PQ key.
+    pub pq_outputs: Vec<PqOutputDelta>,
+}
+
+/// One PQ input, spending a PQ output.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PqInputDelta {
+    /// The lookup address of the key the spent output was locked to.
+    pub address: PqLookupAddress,
+    /// Value moved. Always negative.
+    pub satoshis: SignedZatoshis,
+    /// Position of this input within the transaction's PQ inputs.
+    pub index: OutputIndex,
+    /// Transaction containing the output being spent.
+    pub prev_txid: TransactionId,
+    /// The spent output's index in that transaction's outpoint space.
+    pub prev_output: OutputIndex,
+}
+
+/// One PQ output, paying a PQ key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PqOutputDelta {
+    /// The lookup address of the key paid.
+    pub address: PqLookupAddress,
+    /// Value moved.
+    pub satoshis: Zatoshis,
+    /// The output's index in the transaction's outpoint space (legacy
+    /// outputs first).
+    pub index: OutputIndex,
 }
 
 /// One transparent input, spending a previous output.

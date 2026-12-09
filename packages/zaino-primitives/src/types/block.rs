@@ -198,6 +198,7 @@ mod tests {
             sapling: Default::default(),
             orchard: Default::default(),
             ironwood: Default::default(),
+            v7: None,
         }
     }
 

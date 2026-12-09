@@ -15,8 +15,8 @@
 
 use super::{
     BlockHash, BlockTime, ChainMetadata, CompactCiphertext, CompactDifficulty, EphemeralKey,
-    NoteCommitment, Nullifier, OrchardAction, SaplingOutput, TransactionId, TransparentInput,
-    TransparentOutput, Zatoshis,
+    NoteCommitment, Nullifier, OrchardAction, PqOutput, SaplingOutput, TransactionId,
+    TransparentInput, TransparentOutput, Zatoshis,
 };
 
 /// An Orchard-shaped action (Orchard or Ironwood) as a compact transaction
@@ -38,6 +38,18 @@ pub struct ActionOutput {
     pub ephemeral_key: EphemeralKey,
     /// The first 52 bytes of the note ciphertext.
     pub enc_ciphertext: CompactCiphertext,
+}
+
+/// A PQ output as a compact transaction carries it: with its index in the
+/// transaction's outpoint space, which a read without the legacy outputs
+/// could not otherwise tell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CompactPqOutput {
+    /// Its outpoint index: the transaction's legacy output count plus its
+    /// position among the PQ outputs.
+    pub index: u32,
+    /// The output.
+    pub output: PqOutput,
 }
 
 impl From<&OrchardAction> for CompactAction {
@@ -87,8 +99,12 @@ pub struct PreIndexCompactTx {
     pub txid: TransactionId,
     /// Transparent inputs — outpoint only (no script/sequence).
     pub transparent_inputs: Vec<TransparentInput>,
-    /// Transparent outputs — value + lock script.
+    /// Legacy transparent outputs — value + lock script.
     pub transparent_outputs: Vec<TransparentOutput>,
+    /// PQ inputs (v7) — outpoint only.
+    pub pq_inputs: Vec<TransparentInput>,
+    /// PQ outputs (v7), each with its outpoint index.
+    pub pq_outputs: Vec<CompactPqOutput>,
     /// Sapling nullifiers (one per spend).
     pub sapling_nullifiers: Vec<Nullifier>,
     /// Sapling outputs — cmu + epk + enc_ciphertext head.
@@ -113,6 +129,10 @@ impl PreIndexCompactTx {
         if !pools.includes_transparent() {
             self.transparent_inputs.clear();
             self.transparent_outputs.clear();
+        }
+        if !pools.includes_pq_transparent() {
+            self.pq_inputs.clear();
+            self.pq_outputs.clear();
         }
         if !pools.includes(ShieldedPool::Sapling) {
             self.sapling_nullifiers.clear();
@@ -147,6 +167,8 @@ impl PreIndexCompactTx {
         self.sapling_outputs_unread > 0
             || !self.transparent_inputs.is_empty()
             || !self.transparent_outputs.is_empty()
+            || !self.pq_inputs.is_empty()
+            || !self.pq_outputs.is_empty()
             || !self.sapling_nullifiers.is_empty()
             || !self.sapling_outputs.is_empty()
             || !self.orchard_actions.is_empty()
@@ -202,6 +224,20 @@ impl From<&super::transaction::Transaction> for PreIndexCompactTx {
             txid: tx.txid,
             transparent_inputs: tx.transparent.inputs.clone(),
             transparent_outputs: tx.transparent.outputs.clone(),
+            pq_inputs: tx.transparent.pq_inputs.clone(),
+            pq_outputs: tx
+                .transparent
+                .pq_outputs
+                .iter()
+                .enumerate()
+                .map(|(j, output)| CompactPqOutput {
+                    // a transaction's outputs fit its size cap many times
+                    // over in a u32
+                    index: u32::try_from(tx.transparent.outputs.len().saturating_add(j))
+                        .unwrap_or(u32::MAX),
+                    output: *output,
+                })
+                .collect(),
             sapling_nullifiers: tx.sapling.spends.iter().map(|s| s.nullifier).collect(),
             sapling_outputs: tx.sapling.outputs.clone(),
             orchard_actions: tx.orchard.actions.iter().map(CompactAction::from).collect(),
@@ -276,6 +312,7 @@ mod tests {
                 actions: vec![action(2), action(3)],
                 ..Default::default()
             },
+            v7: None,
         };
 
         let compact = PreIndexCompactTx::from(&tx);

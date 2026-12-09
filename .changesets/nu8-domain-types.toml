@@ -1,0 +1,56 @@
+[[changes]]
+crate = "zaino-primitives"
+kind = "feature"
+description = """
+PQ transparent types (ZIP 273 draft): `PqLock`, `PqOutput`, `PqKey`, \
+`TransparentLock`, `TransparentCoin`, `CoinKey`, `CoinAddress`, `InputList`, \
+and `PqLookupAddress`, which parses and writes the Revision 2 lookup strings \
+(`tu`, `tutest`, `turegtest`) and is tested against the 74 shared vectors."""
+
+[[changes]]
+crate = "zaino-primitives"
+kind = "feature"
+description = """
+`PoolFilter` gains the PQ transparent selection (`with_pq_transparent`, \
+`includes_pq_transparent`), separate from the legacy transparent one; \
+`PoolFilter::all` includes it."""
+
+[[changes]]
+crate = "zaino-primitives"
+kind = "breaking"
+description = """
+v7 data on existing types. `Transaction` gains `v7` (`V7Data`: the value pool \
+deltas and the coinbase bundle); `TransparentData` and `PreIndexCompactTx` \
+gain `pq_inputs` and `pq_outputs`; `TransactionVerbose` gains `pq_inputs`, \
+`pq_outputs`, `value_pool_deltas` and `coinbase`; `BlockDelta` gains \
+`pq_inputs` and `pq_outputs`. `Utxo.script` is replaced by `Utxo.lock` \
+(`TransparentLock`), and `Utxo.address` and `AddressDelta.address` are a \
+`CoinAddress`."""
+migration = """
+Construct the new fields: empty lists and `None` for a transaction before v7. \
+Read a UTXO's script with `utxo.lock.script()`, which is `None` for a PQ coin, \
+and wrap a legacy address with `CoinAddress::Legacy` or `.into()`."""
+
+[[changes]]
+crate = "zaino-indexes"
+kind = "feature"
+description = """
+`FoldTx::try_new` refuses a transaction with PQ inputs or outputs \
+(`FoldBlockError::PqTransparent`): no index holds them yet."""
+
+[[changes]]
+crate = "zaino-source-zcash-rpc"
+kind = "feature"
+description = """
+Verbose transactions carry the validator's `pqvin`, `pqvout`, \
+`valuePoolDeltas` and `coinbase`. `getaddressutxos` and `getaddressdeltas` \
+entries under a PQ lookup address parse; a PQ coin with a non-empty script is \
+refused."""
+
+[[changes]]
+crate = "zainod"
+kind = "feature"
+description = """
+`getaddressutxos` writes an empty `script` for a PQ coin. The gRPC \
+`GetAddressUtxos` answers `UNIMPLEMENTED` for one: its reply has no PQ field \
+in this protocol version."""

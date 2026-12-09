@@ -429,6 +429,8 @@ mod tests {
                                 script: Script::new(script),
                             })
                             .collect(),
+                        pq_inputs: Vec::new(),
+                        pq_outputs: Vec::new(),
                         sapling_nullifiers: nullifiers.into_iter().map(Nullifier::from).collect(),
                         sapling_outputs: sapling
                             .into_iter()
@@ -525,6 +527,8 @@ mod tests {
             txid: TransactionId::from([7; 32]),
             transparent_inputs: Vec::new(),
             transparent_outputs: Vec::new(),
+            pq_inputs: Vec::new(),
+            pq_outputs: Vec::new(),
             sapling_nullifiers: vec![Nullifier::from([9; 32]); nullifiers],
             sapling_outputs: Vec::new(),
             orchard_actions: Vec::new(),
@@ -680,6 +684,8 @@ mod tests {
                 value: Zatoshis::new(50_000).expect("in range"),
                 script: Script::new(vec![0x76, 0xa9]),
             }],
+            pq_inputs: Vec::new(),
+            pq_outputs: Vec::new(),
             sapling_nullifiers: vec![Nullifier::from([0xcc; 32])],
             sapling_outputs: Vec::new(),
             orchard_actions: vec![action(1, true)],

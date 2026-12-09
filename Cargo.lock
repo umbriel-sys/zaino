@@ -6147,12 +6147,15 @@ dependencies = [
 name = "zaino-primitives"
 version = "0.5.0"
 dependencies = [
+ "bech32",
  "blake2",
+ "f4jumble",
  "incrementalmerkletree",
  "orchard",
  "proptest",
  "sapling-crypto",
  "serde",
+ "serde_json",
  "sha2 0.10.9",
  "thiserror 2.0.21",
  "zaino-consensus",

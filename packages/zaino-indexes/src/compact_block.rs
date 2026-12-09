@@ -374,6 +374,9 @@ impl<'a, R: BackendReader> Reader<'a, R> {
                     txid,
                     transparent_inputs: inputs,
                     transparent_outputs: outputs,
+                    // a fold refuses PQ data, so the store holds none
+                    pq_inputs: Vec::new(),
+                    pq_outputs: Vec::new(),
                     sapling_nullifiers: sapling_nullifiers
                         .by_ref()
                         .take(take(tx.sapling_spends))

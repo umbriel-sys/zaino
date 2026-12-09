@@ -99,6 +99,14 @@ pub enum FoldBlockError {
     /// No transactions; every block mines a coinbase.
     #[error("block has no transactions")]
     NoTransactions,
+    /// PQ transparent inputs or outputs, which no index of this build holds.
+    #[error("{inputs} PQ inputs and {outputs} PQ outputs: this build's indexes hold none")]
+    PqTransparent {
+        /// Its PQ inputs.
+        inputs: usize,
+        /// Its PQ outputs.
+        outputs: usize,
+    },
     /// The first transaction spends transparent inputs, so it is no coinbase.
     #[error("coinbase spends {inputs} transparent inputs")]
     CoinbaseSpends {
@@ -268,6 +276,12 @@ impl FoldTx {
                 return Err(FoldBlockError::ActionWithoutOutput { pool });
             }
         }
+        if !(compact.pq_inputs.is_empty() && compact.pq_outputs.is_empty()) {
+            return Err(FoldBlockError::PqTransparent {
+                inputs: compact.pq_inputs.len(),
+                outputs: compact.pq_outputs.len(),
+            });
+        }
         let inputs = compact.transparent_inputs.len();
         if let Some(prevouts) = &prevouts {
             if prevouts.len() != inputs {
@@ -376,6 +390,20 @@ mod tests {
         );
         let ok = FoldBlock::try_new(parts(header, vec![tx(0), spender])).expect("valid");
         assert_eq!(ok.transactions()[1].prevouts(), Some(&[output()][..]));
+    }
+
+    /// PQ inputs or outputs are refused: no index holds them.
+    #[test]
+    fn pq_transparent_data_is_refused() {
+        let mut spending = tx(1).compact;
+        spending.pq_inputs.push(input());
+        assert_eq!(
+            FoldTx::try_new(spending, PoolBalances::default(), None).err(),
+            Some(FoldBlockError::PqTransparent {
+                inputs: 1,
+                outputs: 0
+            })
+        );
     }
 
     /// A frontier must match its pool's tree size and carry one ommer per 1

@@ -215,6 +215,8 @@ mod tests {
                     satoshis: Zatoshis::new(5_000).unwrap(),
                     index: 0,
                 }],
+                pq_inputs: Vec::new(),
+                pq_outputs: Vec::new(),
             }],
             time: 1_700_000_000,
             median_time: 1_699_999_000,

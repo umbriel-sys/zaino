@@ -391,10 +391,15 @@ fn utxo_reply(utxo: zaino_primitives::types::Utxo) -> Result<GetAddressUtxosRepl
         address,
         txid,
         output_index,
-        script,
+        lock,
         satoshis,
         height,
     } = utxo;
+    let zaino_primitives::types::TransparentLock::Script(script) = lock else {
+        return Err(tonic::Status::unimplemented(
+            "Error: PQ coins are not served by this protocol version.",
+        ));
+    };
     Ok(GetAddressUtxosReply {
         address: String::from(address),
         txid: <[u8; 32]>::from(txid).to_vec(),

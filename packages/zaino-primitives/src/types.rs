@@ -29,6 +29,7 @@ mod note_commitment;
 mod nullifier;
 mod outpoint;
 mod pool_filter;
+mod pq;
 pub mod rpc;
 mod script;
 mod shielded_pool;
@@ -58,7 +59,8 @@ pub use block_verbose::{BlockTransactions, BlockTreeSizes, BlockVerbose, BlockVe
 pub use blockchain_info::{BlockchainInfo, ValuePoolBalance};
 pub use chain_state_epoch::ChainStateEpoch;
 pub use compact_block::{
-    ActionOutput, CompactAction, CompactBlock, PreIndexCompactBlock, PreIndexCompactTx,
+    ActionOutput, CompactAction, CompactBlock, CompactPqOutput, PreIndexCompactBlock,
+    PreIndexCompactTx,
 };
 pub use compact_ciphertext::{CompactCiphertext, CompactCiphertextLength};
 pub use compact_difficulty::{CompactDifficulty, CompactDifficultyError};
@@ -79,12 +81,17 @@ pub use note_commitment::NoteCommitment;
 pub use nullifier::Nullifier;
 pub use outpoint::Outpoint;
 pub use pool_filter::PoolFilter;
+pub use pq::{
+    CoinAddress, CoinKey, InputList, PqKey, PqLock, PqLookupAddress, PqLookupError,
+    TransparentLock, MAX_LOOKUP_LEN, PQ_RECEIVER_LEN, PQ_RECEIVER_TYPECODE,
+};
 pub use script::{classify_script, Script, ScriptType, TransparentAddressKey};
 pub use shielded_pool::ShieldedPool;
 pub use subtree_root::SubtreeRoot;
 pub use transaction::{
-    OrchardAction, OrchardData, PoolBalances, SaplingData, SaplingOutput, SaplingSpend, SproutData,
-    Transaction, TransparentData, TransparentInput, TransparentOutput,
+    CoinbaseBundle, MinerSignal, OrchardAction, OrchardData, PoolBalances, PositiveFeeDelta,
+    PqOutput, SaplingData, SaplingOutput, SaplingSpend, SproutData, Transaction, TransparentCoin,
+    TransparentData, TransparentInput, TransparentOutput, V7Data, ValuePoolDeltas,
 };
 pub use transaction_hash::TransactionId;
 pub use transaction_location::TransactionLocation;

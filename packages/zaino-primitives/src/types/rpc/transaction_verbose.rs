@@ -5,8 +5,8 @@
 //! hashes use their domain types.
 
 use crate::types::{
-    BlockConfirmations, BlockHash, Height, SignedZatoshis, TransactionId, TransactionLocation,
-    TransparentAddress, Zatoshis,
+    BlockConfirmations, BlockHash, Height, MinerSignal, SignedZatoshis, TransactionId,
+    TransactionLocation, TransparentAddress, Zatoshis,
 };
 
 use super::ScriptPubKey;
@@ -65,6 +65,17 @@ pub struct TransactionVerbose {
     pub orchard: Option<OrchardVerbose>,
     /// The Ironwood bundle.
     pub ironwood: Option<OrchardVerbose>,
+    /// PQ transparent inputs (`pqvin`, v7); empty when the transaction has
+    /// none.
+    pub pq_inputs: Vec<PqInputVerbose>,
+    /// PQ transparent outputs (`pqvout`, v7); empty when the transaction has
+    /// none.
+    pub pq_outputs: Vec<PqOutputVerbose>,
+    /// The value pool deltas of a v7 transaction, in encoding order
+    /// (`valuePoolDeltas`); `None` for an earlier version.
+    pub value_pool_deltas: Option<Vec<ValuePoolDeltaVerbose>>,
+    /// The coinbase bundle of a v7 coinbase (`coinbase`).
+    pub coinbase: Option<CoinbaseVerbose>,
     /// The Sapling value balance.
     pub value_balance: Option<SignedZatoshis>,
     /// Serialized size in bytes.
@@ -101,6 +112,81 @@ impl TransactionVerbose {
             (None, None) => TransactionLocation::Mempool,
         }
     }
+}
+
+/// A PQ transparent input (`pqvin`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PqInputVerbose {
+    /// The transaction that created the spent PQ output.
+    pub txid: TransactionId,
+    /// The spent output's index in that transaction's outpoint space.
+    pub vout: u32,
+    /// The input script. It has no `asm`.
+    pub script_sig: Vec<u8>,
+    /// The sequence number.
+    pub sequence: u32,
+}
+
+/// A PQ transparent output (`pqvout`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PqOutputVerbose {
+    /// The value.
+    pub value: Zatoshis,
+    /// The output's index in the outpoint space: it follows the legacy
+    /// outputs.
+    pub n: u32,
+    /// The validator's name for the format and scheme pair (`bonsai`).
+    pub parameter_set: String,
+    /// The format byte.
+    pub format: u8,
+    /// The scheme byte.
+    pub scheme: u8,
+    /// The commitment to the spending script.
+    pub commitment: [u8; 32],
+}
+
+/// One entry of a v7 transaction's value pool delta map.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ValuePoolDeltaVerbose {
+    /// The bundle type.
+    pub bundle_type: u32,
+    /// The bundle variant.
+    pub bundle_variant: u32,
+    /// The bundle's change to the transparent value pool.
+    pub value: SignedZatoshis,
+}
+
+/// The coinbase bundle of a v7 coinbase transaction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoinbaseVerbose {
+    /// The height of the block the transaction is mined in, as reported.
+    pub block_height: u32,
+    /// The block subsidy.
+    pub block_subsidy: Zatoshis,
+    /// The lockbox deposits, in ascending identifier order.
+    pub lockbox_deposits: Vec<LockboxDepositVerbose>,
+    /// Data the miner chose.
+    pub coinbase_data: Vec<u8>,
+    /// The miner's poll answer; `None` without signals.
+    pub miner_poll: Option<MinerPollVerbose>,
+}
+
+/// A v7 coinbase bundle's deposit into one lockbox.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LockboxDepositVerbose {
+    /// The lockbox identifier.
+    pub lockbox_id: u32,
+    /// The deposit.
+    pub value: Zatoshis,
+}
+
+/// A miner's answer to a poll, in a v7 coinbase bundle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MinerPollVerbose {
+    /// The poll's digest.
+    pub poll_digest: [u8; 16],
+    /// The signals, in ascending code order.
+    pub signals: Vec<MinerSignal>,
 }
 
 /// A transparent input.

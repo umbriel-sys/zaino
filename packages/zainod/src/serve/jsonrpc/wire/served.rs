@@ -429,7 +429,12 @@ impl AddressUtxoWire {
             address: String::from(utxo.address),
             txid: display_hex(utxo.txid.into()),
             output_index: utxo.output_index,
-            script: hex::encode(utxo.script.as_bytes()),
+            // a PQ coin has no script: served empty, as the validators do
+            script: utxo
+                .lock
+                .script()
+                .map(|script| hex::encode(script.as_bytes()))
+                .unwrap_or_default(),
             satoshis: u64::from(utxo.satoshis),
             height: utxo.height.into(),
         }
@@ -885,10 +890,10 @@ mod tests {
             "satoshis": 7, "height": 9,
         }]);
         let utxos = vec![Utxo {
-            address: TransparentAddress::try_new(P2PKH).expect("valid"),
+            address: TransparentAddress::try_new(P2PKH).expect("valid").into(),
             txid: [0x11; 32].into(),
             output_index: 2,
-            script: Script::new(vec![0x76, 0xa9]),
+            lock: Script::new(vec![0x76, 0xa9]).into(),
             satoshis: zats(7),
             height: height(9),
         }];

@@ -259,6 +259,44 @@ belong to whichever backend writes them, so a second backend can choose its own
 without this crate having already decided; a backend maps to and from its own
 tags at its persistence boundary.
 
+## PQ transparent outputs (NU8, ZIP 273 draft)
+
+A v7 transaction has two transparent output lists, and each has its own type,
+so a legacy list cannot hold a PQ lock:
+
+| type | is |
+|---|---|
+| `TransparentOutput` | a legacy output: a value and a `Script` |
+| `PqOutput` | a PQ output: a value and a `PqLock` (format, scheme, 32-byte commitment); it has no script |
+| `TransparentCoin` | either, for an outpoint whose kind is not known from context |
+| `TransparentLock` | what a reported `Utxo` is locked to: `Script` or `Pq` |
+| `PqKey` / `CoinKey` | what an index keys PQ coins, or coins of either kind, by |
+| `PqLookupAddress` / `CoinAddress` | the string a user gives or sees for a PQ key, or for either kind |
+
+Both lists share one outpoint space: PQ output `j` of a transaction with `k`
+legacy outputs is outpoint `k + j`. A compact transaction carries that index
+on each `CompactPqOutput`, since a read without the legacy outputs could not
+tell it. `InputList` says which input list spent an outpoint.
+
+```rust
+use zaino_primitives::types::{Network, PqLookupAddress};
+
+// Request input: refused unless it is a PQ lookup address of this network.
+let address = PqLookupAddress::parse(text, Network::Mainnet)?;
+let key = address.key();           // what the indexes hold coins under
+let shown = address.as_str();      // the canonical spelling, whatever was given
+```
+
+`PqLookupAddress::parse_reported` reads an address a validator wrote, on
+whichever network its prefix names. A lookup address names format 0 only;
+`lock()` is the lock of the coins it names.
+
+`Transaction::v7` holds what only a v7 transaction has: `ValuePoolDeltas`
+and, for a coinbase, its `CoinbaseBundle`. `V7Data::fee_paid` is the explicit
+fee, and refuses a positive fee delta. `PoolFilter::with_pq_transparent`
+selects the PQ lists of a compact read; the legacy transparent selection does
+not.
+
 ## The work quantity family
 
 Three quantities share the proof-of-work unit and are not interchangeable:

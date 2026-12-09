@@ -48,6 +48,8 @@ pub(crate) fn tx(n: u32) -> FoldTx {
         txid: TransactionId::from(txid),
         transparent_inputs: Vec::new(),
         transparent_outputs: Vec::new(),
+        pq_inputs: Vec::new(),
+        pq_outputs: Vec::new(),
         sapling_nullifiers: Vec::new(),
         sapling_outputs: Vec::new(),
         orchard_actions: Vec::new(),

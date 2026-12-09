@@ -136,10 +136,12 @@ impl zaino_source::OneShotGetAddressUtxos for MockChain {
             .into_iter()
             .map(|((txid, index), created, encoded)| {
                 Ok(Utxo {
-                    address: address(encoded)?,
+                    address: address(encoded)?.into(),
                     txid: *txid,
                     output_index: *index,
-                    script: created.output.script.clone(),
+                    lock: zaino_primitives::types::TransparentLock::Script(
+                        created.output.script.clone(),
+                    ),
                     satoshis: created.output.value,
                     height: created.height,
                 })
@@ -290,7 +292,7 @@ impl zaino_source::OneShotGetAddressDeltas for MockChain {
                     txid,
                     index,
                     height,
-                    address: address(encoded)?,
+                    address: address(encoded)?.into(),
                     block_index: Some(position),
                 });
                 Ok::<(), QueryError<GetAddressDeltasError>>(())

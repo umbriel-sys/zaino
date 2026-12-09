@@ -870,7 +870,13 @@ fn to_domain(raw: &RawTx<'_>, txid: [u8; 32]) -> Result<Transaction, DecodeError
         .collect::<Result<_, DecodeError>>()?;
     Ok(Transaction {
         txid: TransactionId::from(txid),
-        transparent: TransparentData { inputs, outputs },
+        // v1–v6 have no PQ lists and no v7 data
+        transparent: TransparentData {
+            inputs,
+            outputs,
+            pq_inputs: Vec::new(),
+            pq_outputs: Vec::new(),
+        },
         sprout: SproutData {
             joinsplits: u32::try_from(raw.sprout.joinsplits).unwrap_or(u32::MAX),
             value_balance: SignedZatoshis::try_new(
@@ -900,6 +906,7 @@ fn to_domain(raw: &RawTx<'_>, txid: [u8; 32]) -> Result<Transaction, DecodeError
         },
         orchard: orchard_to_domain(raw.orchard.as_ref())?,
         ironwood: orchard_to_domain(raw.ironwood.as_ref())?,
+        v7: None,
     })
 }
 
