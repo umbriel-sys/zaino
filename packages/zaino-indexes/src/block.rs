@@ -4,8 +4,9 @@
 
 pub use zaino_primitives::types::NoteFrontier;
 use zaino_primitives::types::{
-    BlockHeader, BlockRef, ConsensusBranchId, PoolBalances, PreIndexCompactTx, ShieldedPool,
-    Transaction, TransparentOutput, TreeRootInfo, TreeRoots,
+    BlockHeader, BlockRef, ConsensusBranchId, InputList, PoolBalances, PositiveFeeDelta, PqOutput,
+    PreIndexCompactTx, ShieldedPool, Transaction, TransparentCoin, TransparentOutput, TreeRootInfo,
+    TreeRoots, Zatoshis,
 };
 
 use crate::index::FoldError;
@@ -90,7 +91,17 @@ pub(crate) const SUBTREE_LEAVES: u64 = 1 << 16;
 pub struct FoldTx {
     compact: PreIndexCompactTx,
     balances: PoolBalances,
-    prevouts: Option<Vec<TransparentOutput>>,
+    /// The fee a v7 transaction states; `None` before v7, where it is implied.
+    stated_fee: Option<Zatoshis>,
+    prevouts: Option<Prevouts>,
+}
+
+/// What a transaction's inputs spend: a legacy coin per legacy input and a
+/// PQ coin per PQ input, each in its list's order.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Prevouts {
+    legacy: Vec<TransparentOutput>,
+    pq: Vec<PqOutput>,
 }
 
 /// Why parts do not make a [`FoldBlock`].
@@ -99,31 +110,34 @@ pub enum FoldBlockError {
     /// No transactions; every block mines a coinbase.
     #[error("block has no transactions")]
     NoTransactions,
-    /// A v7 transaction: its stated fee and value pool deltas are not folded
-    /// by this build, and the implied fee would be wrong for it.
-    #[error("v7 transaction: this build's indexes do not fold its value pool deltas")]
-    V7,
-    /// PQ transparent inputs or outputs, which no index of this build holds.
-    #[error("{inputs} PQ inputs and {outputs} PQ outputs: this build's indexes hold none")]
-    PqTransparent {
-        /// Its PQ inputs.
-        inputs: usize,
-        /// Its PQ outputs.
-        outputs: usize,
-    },
+    /// A v7 transaction whose fee delta has the wrong sign for a fee paid.
+    #[error("v7 fee: {0}")]
+    Fee(#[from] PositiveFeeDelta),
     /// The first transaction spends transparent inputs, so it is no coinbase.
     #[error("coinbase spends {inputs} transparent inputs")]
     CoinbaseSpends {
-        /// Its inputs.
+        /// Its inputs, legacy and PQ.
         inputs: usize,
     },
-    /// Prevouts do not pair one-to-one with a transaction's inputs.
-    #[error("{prevouts} prevouts for {inputs} transparent inputs")]
+    /// Prevouts do not pair one-to-one with the inputs of one list.
+    #[error("{prevouts} prevouts for {inputs} {list:?} transparent inputs")]
     Prevouts {
-        /// The transaction's inputs.
+        /// The input list.
+        list: InputList,
+        /// The transaction's inputs in that list.
         inputs: usize,
-        /// The prevouts given.
+        /// The prevouts given for it.
         prevouts: usize,
+    },
+    /// An input spends a coin of the other kind: inconsistent validator
+    /// data (ZIP 273: a legacy input spends a legacy coin, a PQ input a PQ
+    /// coin).
+    #[error("{list:?} input {input} spends a coin of the other kind")]
+    CoinKind {
+        /// The input's list.
+        list: InputList,
+        /// Its position in that list.
+        input: usize,
     },
     /// A frontier for a pool with no tree, or not matching its tree size.
     #[error("{pool} frontier does not match the block's tree")]
@@ -159,8 +173,11 @@ impl FoldBlock {
             frontiers,
             subtrees,
         } = parts;
+        // the coinbase is the first transaction, whatever its version
         let coinbase = transactions.first().ok_or(FoldBlockError::NoTransactions)?;
-        let inputs = coinbase.compact.transparent_inputs.len();
+        let compact = &coinbase.compact;
+        let inputs = compact.transparent_inputs.iter().chain(&compact.pq_inputs);
+        let inputs = inputs.count();
         if inputs != 0 {
             return Err(FoldBlockError::CoinbaseSpends { inputs });
         }
@@ -280,42 +297,107 @@ impl FoldTx {
                 return Err(FoldBlockError::ActionWithoutOutput { pool });
             }
         }
-        if !(compact.pq_inputs.is_empty() && compact.pq_outputs.is_empty()) {
-            return Err(FoldBlockError::PqTransparent {
-                inputs: compact.pq_inputs.len(),
-                outputs: compact.pq_outputs.len(),
-            });
+        let unresolved = Self {
+            compact,
+            balances,
+            stated_fee: None,
+            prevouts: None,
+        };
+        match prevouts {
+            Some(legacy) => unresolved.resolved(Prevouts {
+                legacy,
+                pq: Vec::new(),
+            }),
+            None => Ok(unresolved),
         }
-        let inputs = compact.transparent_inputs.len();
-        if let Some(prevouts) = &prevouts {
-            if prevouts.len() != inputs {
+    }
+
+    /// This transaction with `prevouts`, checked to pair one-to-one with
+    /// each input list.
+    fn resolved(self, prevouts: Prevouts) -> Result<Self, FoldBlockError> {
+        let lists = [
+            (
+                InputList::Legacy,
+                self.compact.transparent_inputs.len(),
+                prevouts.legacy.len(),
+            ),
+            (
+                InputList::Pq,
+                self.compact.pq_inputs.len(),
+                prevouts.pq.len(),
+            ),
+        ];
+        for (list, inputs, prevouts) in lists {
+            if inputs != prevouts {
                 return Err(FoldBlockError::Prevouts {
+                    list,
                     inputs,
-                    prevouts: prevouts.len(),
+                    prevouts,
                 });
             }
         }
         Ok(Self {
-            compact,
-            balances,
-            prevouts,
+            prevouts: Some(prevouts),
+            ..self
         })
     }
 
-    /// This transaction with `prevouts` resolved, paired with its inputs.
+    /// This transaction with its legacy inputs' `prevouts` resolved; one
+    /// with PQ inputs needs [`with_coins`](Self::with_coins).
     pub fn with_prevouts(self, prevouts: Vec<TransparentOutput>) -> Result<Self, FoldBlockError> {
-        Self::try_new(self.compact, self.balances, Some(prevouts))
+        self.resolved(Prevouts {
+            legacy: prevouts,
+            pq: Vec::new(),
+        })
     }
 
-    /// A parsed transaction with its prevouts, `None` where not resolved.
+    /// This transaction with every input's spent coin resolved: `coins`
+    /// pairs with the legacy inputs, then the PQ inputs. A coin of the other
+    /// kind is refused.
+    pub fn with_coins(self, coins: Vec<TransparentCoin>) -> Result<Self, FoldBlockError> {
+        let legacy_inputs = self.compact.transparent_inputs.len();
+        let mut prevouts = Prevouts::default();
+        for (at, coin) in coins.into_iter().enumerate() {
+            match (coin, at.checked_sub(legacy_inputs)) {
+                (TransparentCoin::Legacy(output), None) => prevouts.legacy.push(output),
+                (TransparentCoin::Pq(output), Some(_)) => prevouts.pq.push(output),
+                (TransparentCoin::Pq(_), None) => {
+                    return Err(FoldBlockError::CoinKind {
+                        list: InputList::Legacy,
+                        input: at,
+                    })
+                }
+                (TransparentCoin::Legacy(_), Some(input)) => {
+                    return Err(FoldBlockError::CoinKind {
+                        list: InputList::Pq,
+                        input,
+                    })
+                }
+            }
+        }
+        self.resolved(prevouts)
+    }
+
+    /// A parsed transaction with its spent coins (see
+    /// [`with_coins`](Self::with_coins)), `None` where not resolved. A v7
+    /// transaction's stated fee is kept.
     pub fn from_transaction(
         tx: &Transaction,
-        prevouts: Option<Vec<TransparentOutput>>,
+        coins: Option<Vec<TransparentCoin>>,
     ) -> Result<Self, FoldBlockError> {
-        if tx.v7.is_some() {
-            return Err(FoldBlockError::V7);
+        let unresolved = Self {
+            stated_fee: tx.v7.as_ref().map(|v7| v7.fee_paid()).transpose()?,
+            ..Self::try_new(PreIndexCompactTx::from(tx), tx.pool_balances(), None)?
+        };
+        match coins {
+            Some(coins) => unresolved.with_coins(coins),
+            None => Ok(unresolved),
         }
-        Self::try_new(PreIndexCompactTx::from(tx), tx.pool_balances(), prevouts)
+    }
+
+    /// The fee a v7 transaction states; `None` before v7.
+    pub fn stated_fee(&self) -> Option<Zatoshis> {
+        self.stated_fee
     }
 
     /// The compact form: txid, transparent inputs and outputs, shielded
@@ -329,18 +411,37 @@ impl FoldTx {
         self.balances
     }
 
-    /// What each transparent input spends, in input order; `None` where not
-    /// resolved.
+    /// What each legacy transparent input spends, in input order; `None`
+    /// where not resolved.
     pub fn prevouts(&self) -> Option<&[TransparentOutput]> {
-        self.prevouts.as_deref()
+        self.prevouts
+            .as_ref()
+            .map(|prevouts| prevouts.legacy.as_slice())
     }
 
-    /// The prevouts `index`'s fold reads, or [`FoldError::Unresolved`].
+    /// What each PQ input spends, in PQ input order; `None` where not
+    /// resolved.
+    pub fn pq_prevouts(&self) -> Option<&[PqOutput]> {
+        self.prevouts
+            .as_ref()
+            .map(|prevouts| prevouts.pq.as_slice())
+    }
+
+    /// The legacy prevouts `index`'s fold reads, or
+    /// [`FoldError::Unresolved`].
     pub(crate) fn resolved_prevouts(
         &self,
         index: &'static str,
     ) -> Result<&[TransparentOutput], FoldError> {
         self.prevouts().ok_or(FoldError::Unresolved { index })
+    }
+
+    /// The PQ prevouts `index`'s fold reads, or [`FoldError::Unresolved`].
+    pub(crate) fn resolved_pq_prevouts(
+        &self,
+        index: &'static str,
+    ) -> Result<&[PqOutput], FoldError> {
+        self.pq_prevouts().ok_or(FoldError::Unresolved { index })
     }
 }
 
@@ -376,6 +477,7 @@ mod tests {
         assert_eq!(
             FoldTx::try_new(spending.clone(), PoolBalances::default(), Some(Vec::new())).err(),
             Some(FoldBlockError::Prevouts {
+                list: InputList::Legacy,
                 inputs: 1,
                 prevouts: 0
             })
@@ -399,38 +501,93 @@ mod tests {
         assert_eq!(ok.transactions()[1].prevouts(), Some(&[output()][..]));
     }
 
-    /// A v7 transaction is refused: its fee is stated, not implied.
+    /// A v7 transaction keeps the fee it states; a positive fee delta is
+    /// refused; an earlier version states none.
     #[test]
-    fn a_v7_transaction_is_refused() {
-        let tx = zaino_primitives::types::Transaction {
+    fn a_v7_transaction_keeps_its_stated_fee() {
+        use zaino_primitives::types::{SignedZatoshis, V7Data, ValuePoolDeltas};
+        let v7 = |fee: i64| zaino_primitives::types::Transaction {
             txid: TransactionId::from([1; 32]),
             transparent: Default::default(),
             sprout: Default::default(),
             sapling: Default::default(),
             orchard: Default::default(),
             ironwood: Default::default(),
-            v7: Some(zaino_primitives::types::V7Data {
-                deltas: Default::default(),
+            v7: Some(V7Data {
+                deltas: ValuePoolDeltas {
+                    fee: SignedZatoshis::try_new(fee).expect("in range"),
+                    ..ValuePoolDeltas::default()
+                },
                 coinbase: None,
             }),
         };
-        assert_eq!(
-            FoldTx::from_transaction(&tx, None).err(),
-            Some(FoldBlockError::V7)
-        );
+        let stated = FoldTx::from_transaction(&v7(-700), None).expect("valid");
+        assert_eq!(stated.stated_fee().map(u64::from), Some(700));
+        let resolved = stated.with_prevouts(Vec::new()).expect("no inputs");
+        assert_eq!(resolved.stated_fee().map(u64::from), Some(700));
+        assert!(matches!(
+            FoldTx::from_transaction(&v7(5), None),
+            Err(FoldBlockError::Fee(_))
+        ));
+        assert_eq!(tx(1).stated_fee(), None);
     }
 
-    /// PQ inputs or outputs are refused: no index holds them.
+    /// Coins pair with the legacy inputs, then the PQ inputs, each of its
+    /// input's kind; a PQ input is no coinbase's.
     #[test]
-    fn pq_transparent_data_is_refused() {
+    fn coins_pair_with_both_input_lists() {
+        use zaino_primitives::types::{PqLock, PqOutput};
+        let pq = PqOutput {
+            value: Zatoshis::new(9).expect("in range"),
+            lock: PqLock {
+                format: 0,
+                scheme: 1,
+                commitment: [3; 32],
+            },
+        };
         let mut spending = tx(1).compact;
+        spending.transparent_inputs.push(input());
         spending.pq_inputs.push(input());
+        let unresolved =
+            || FoldTx::try_new(spending.clone(), PoolBalances::default(), None).expect("valid");
+        let legacy = TransparentCoin::Legacy(output());
+        let paired = unresolved()
+            .with_coins(vec![legacy.clone(), TransparentCoin::Pq(pq)])
+            .expect("paired");
+        assert_eq!(paired.prevouts(), Some(&[output()][..]));
+        assert_eq!(paired.pq_prevouts(), Some(&[pq][..]));
         assert_eq!(
-            FoldTx::try_new(spending, PoolBalances::default(), None).err(),
-            Some(FoldBlockError::PqTransparent {
-                inputs: 1,
-                outputs: 0
+            unresolved()
+                .with_coins(vec![TransparentCoin::Pq(pq), TransparentCoin::Pq(pq)])
+                .err(),
+            Some(FoldBlockError::CoinKind {
+                list: InputList::Legacy,
+                input: 0
             })
+        );
+        assert_eq!(
+            unresolved().with_coins(vec![legacy.clone(), legacy]).err(),
+            Some(FoldBlockError::CoinKind {
+                list: InputList::Pq,
+                input: 0
+            })
+        );
+        assert_eq!(
+            unresolved().with_prevouts(vec![output()]).err(),
+            Some(FoldBlockError::Prevouts {
+                list: InputList::Pq,
+                inputs: 1,
+                prevouts: 0
+            })
+        );
+
+        let mut pq_only = tx(0).compact;
+        pq_only.pq_inputs.push(input());
+        let first = FoldTx::try_new(pq_only, PoolBalances::default(), None).expect("valid");
+        let header = block(1).header().clone();
+        assert_eq!(
+            FoldBlock::try_new(parts(header, vec![first])).err(),
+            Some(FoldBlockError::CoinbaseSpends { inputs: 1 })
         );
     }
 

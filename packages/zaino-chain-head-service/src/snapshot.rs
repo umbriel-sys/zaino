@@ -830,7 +830,14 @@ impl ChainHeadTransactionService for PersistentSnapshot {
         let mut spenders: HashMap<Outpoint, SpenderLocation> = HashMap::new();
         for block in self.trunk.iter() {
             for (slot, transaction) in block.block.transactions().iter().enumerate() {
-                for (input_index, input) in (0u32..).zip(&transaction.transparent.inputs) {
+                let transparent = &transaction.transparent;
+                let legacy = (0u32..).zip(&transparent.inputs);
+                let pq = (0u32..).zip(&transparent.pq_inputs);
+                use zaino_primitives::types::InputList;
+                let inputs = legacy
+                    .map(|input| (InputList::Legacy, input))
+                    .chain(pq.map(|input| (InputList::Pq, input)));
+                for (list, (input_index, input)) in inputs {
                     spenders.insert(
                         Outpoint {
                             txid: input.prev_txid,
@@ -841,6 +848,7 @@ impl ChainHeadTransactionService for PersistentSnapshot {
                             txid: transaction.txid,
                             tx_index: tx_index(slot),
                             input_index,
+                            list,
                         },
                     );
                 }

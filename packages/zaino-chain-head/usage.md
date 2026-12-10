@@ -188,6 +188,13 @@ answers `ChainHeadError::Failed` with the reason. `ChainHeadSnapshot::capabiliti
 snapshot builds. `address_effects` reads at most the query's `limit` rows
 (receives and spends) and past it refuses with `ChainHeadError::TooManyRows`.
 
+The transparent ports cover both kinds of coin (ZIP 273). A query names
+`CoinKey`s: an address's key, or a PQ coin's scheme and commitment. A located
+output carries its `TransparentLock` (a script, or a PQ lock); a PQ spend's
+`input_index` is its place among the transaction's PQ inputs.
+`PrevoutSource::previous_outputs` answers a `TransparentCoin`, and
+`SpenderLocation::list` says which input list spent an outpoint.
+
 ## What the chain head is not
 
 It is not an index. It holds a bounded window and nothing below it, never reads

@@ -96,10 +96,12 @@ A fold is pure: it reads nothing. Its input is a `FoldBlock`, the crate's
 own block vocabulary, built only through `FoldBlock::try_new(FoldBlockParts)`
 and `FoldTx::try_new` (or `FoldTx::from_transaction` from a parsed
 transaction), which refuse a block without a coinbase, a coinbase that
-spends, a transaction with PQ inputs or outputs (no index holds them yet),
-a v7 transaction (`from_transaction`: its stated fee is not folded yet),
-prevouts that (where given) do not pair one-to-one with a
-transaction's transparent inputs, and frontiers or completed subtrees that disagree with
+spends (legacy or PQ inputs: the coinbase is the first transaction, whatever
+its version), prevouts that (where given) do not pair one-to-one with each of
+a transaction's two transparent input lists, a spent coin of the other kind
+than its input (`FoldTx::with_coins` takes the legacy inputs' coins then the
+PQ inputs'; `with_prevouts` is the legacy-only form), a v7 transaction whose
+fee delta is positive, and frontiers or completed subtrees that disagree with
 the block's tree sizes. Beside its transactions a `FoldBlock` carries its
 consensus branch (`zaino_primitives::types::branch_at` over the validator's
 schedule, so every historic block has the branch it was mined under), its
@@ -129,13 +131,13 @@ block). The treestate and subtree-root calls themselves stay with the caller.
 | I-01 | `headers` | height → header, cumulative chain work and the block's serialized size (`headers`, layout v2, `headers_2`); hash → height (`heights`) |
 | I-02 | `txids` | height → transaction count and txids in block order (`txids`); `Reader::txid(height, index)` is two field reads via `Layout::element_range`, the location → txid lookup the other indexes resolve through |
 | I-03 | `txid_location` | txid → (height, tx index) (`txid_location`); `Reader::positions` batches through `get_batch` |
-| I-04 | `transparent` | per height, three columns in wire form: `t_layout` (per tx, cumulative input and output counts), `t_in` (36-byte prevouts), `t_out` (value then script, as a variable-element list); `Reader::output(position, vout)` reads five small fields, never a record |
+| I-04 | `transparent` | per height, three columns (format 2, `transparent_2`): `t_layout` (per tx, cumulative counts of legacy inputs, legacy outputs, PQ inputs and PQ outputs), `t_in` (36-byte prevouts, a transaction's legacy inputs then its PQ inputs), `t_out` (per transaction its legacy outputs then its PQ outputs, the order of the outpoint index space both share; each its kind, value, then script or PQ lock, as a variable-element list); `Reader::output(position, vout)` answers the `TransparentCoin` at an outpoint index from five small fields, never a record |
 | I-05 | `compact_block` | the shielded axes as fixed-width element sequences (`sapling_nf`, `sapling_out`, `orchard_nf`, `orchard_out`, `ironwood_nf`, `ironwood_out`; no per-element index), plus `layout` per height: four `u32` column starts, then per tx four `u16` counts and the `u64` fee; a pool filter reads exactly its columns; `Reader::transactions(layout, txids, transparent, pools)` assembles a block's compact transactions, fees included, for the store and the head alike |
 | I-08 | `chain_metadata` | height → per pool (Sapling, Orchard, Ironwood) a present flag, tree root and cumulative size; a pool before activation is absent, never an empty tree; `Reader::size` is two field reads |
-| I-09 | `spent` | outpoint → spender (height, tx index, input index); `Reader::spenders` batches |
-| I-10 | `address_history` | one row per receive and per spend, keyed address hash, script type, height, tx index, io index, kind (big-endian, so an address's history is one key range in chain order), valued by the amount; P2PKH and P2SH only; `Reader::events` streams bounded chunks over a height range and never materialises a whole history |
+| I-09 | `spent` | outpoint → spender (height, tx index, the input's position in its list, and the list: legacy or PQ; format 2, `spent_2`); `Reader::spenders` batches |
+| I-10 | `address_history` | one row per receive and per spend, keyed address hash, script type, height, tx index, io index, kind (big-endian, so an address's history is one key range in chain order), valued by the amount; P2PKH and P2SH only; a second namespace holds PQ coins keyed scheme, commitment, then the same position (format 2, `address_history_2`), a receive at its outpoint index and a spend at its place among the PQ inputs; `Reader::events(CoinKey, ..)` streams bounded chunks over a height range and never materialises a whole history |
 
-| I-11 | `tx_out_set` | `gettxoutsetinfo` at every height: the `TxOutSetAccumulator` per height (64 B, one read), over zcashd's set (all unspent transparent outputs but `OP_RETURN` and oversized scripts, never genesis); the fold state holds each transaction's remaining counted outputs, persisted as `txid ‖ remaining` rows and rebuilt and cross-checked against `transactions` on resume; `Reader::remaining(txids)` reads them, one bounded scan each |
+| I-11 | `tx_out_set` | `gettxoutsetinfo` at every height: the `TxOutSetAccumulator` per height (64 B, one read), over zcashd's set (all unspent transparent outputs but `OP_RETURN` and oversized scripts, never genesis) and, from NU8, every unspent PQ coin under its own 78-byte entry (format 2, `tx_out_set_2`); the fold state holds each transaction's remaining counted outputs, persisted as `txid ‖ remaining` rows and rebuilt and cross-checked against `transactions` on resume; `Reader::remaining(txids)` reads them, one bounded scan each |
 | C2 | `tree_state` | every pool's note commitment tree at every height, built from the validator's per-block frontiers and subtree roots with no hashing (D-68): each block-end frontier's nodes once, keyed (level, index); completed 2¹⁶ subtree roots with their completing heights; per height each pool's size (absent before activation). The fold checks each frontier's leaf against the block's last note, the size change against the notes added, shared nodes against the previous frontier, and subtrees against the size change; `Reader::frontier` is at most 33 lookups |
 | C6 | `history_tree` | the ZIP 221 chain history tree: every MMR node of every epoch in one global `nodes` sequence (`zcash_history` entries, each epoch contiguous), and per height the block's branch, its epoch's start and length; V1/V2/V3 nodes by branch, an unknown branch refused; every Heartwood and Canopy header's commitment checked against the root of the blocks before it; `Reader::root(height)` rebuilds from at most 32 peaks; `history_tree::peaks(length)` and `inclusion_path(leaf, length)` give the positions of a tree's peaks and of the siblings proving a leaf |
 

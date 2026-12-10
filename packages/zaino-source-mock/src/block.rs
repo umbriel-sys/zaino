@@ -29,8 +29,8 @@ pub struct Spendable {
     /// Ordinary transactions' outputs left unspent: txid, index, value.
     pub(crate) ordinary: Vec<([u8; 32], u32, u64)>,
     /// The coinbases of the last `COINBASE_MATURITY` blocks, genesis
-    /// excluded, oldest first: height, txid.
-    pub(crate) coinbases: std::collections::VecDeque<(u32, [u8; 32])>,
+    /// excluded, oldest first: height, txid, the miner outputs' values.
+    pub(crate) coinbases: std::collections::VecDeque<(u32, [u8; 32], Vec<u64>)>,
     /// PQ coins ordinary transactions left unspent: txid, outpoint index,
     /// value.
     pub(crate) pq: Vec<([u8; 32], u32, u64)>,

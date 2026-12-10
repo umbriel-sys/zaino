@@ -18,7 +18,7 @@ use zaino_chain_store::{
 };
 use zaino_primitives::txout_commitment::TxOutSetAccumulator;
 use zaino_primitives::types::{
-    BlockRef, Outpoint, PoolFrontier, ShieldedPool, TransactionId, TransparentOutput,
+    BlockRef, Outpoint, PoolFrontier, ShieldedPool, TransactionId, TransparentCoin,
 };
 
 /// The store as what the chain head's extensions seed from.
@@ -78,7 +78,7 @@ where
         &self,
         root: BlockRef,
         outpoints: &[Outpoint],
-    ) -> Result<Vec<Option<TransparentOutput>>, SeedError> {
+    ) -> Result<Vec<Option<TransparentCoin>>, SeedError> {
         self.holding(root)
             .await?
             .outputs_by_outpoint(outpoints)

@@ -458,7 +458,23 @@ impl<S: MempoolSource> super::MempoolService<S> {
 
                 let compact = match zaino_encoding::parse_transaction(&serialized_tx) {
                     Ok(transaction) if transaction.txid == meta.txid => {
-                        PreIndexCompactTx::from(&transaction)
+                        // a v7 transaction states its fee; before v7 it needs
+                        // the spent outputs, which a mempool entry lacks
+                        let stated = transaction.v7.as_ref().map(|v7| v7.fee_paid());
+                        match stated.transpose() {
+                            Ok(fee) => PreIndexCompactTx {
+                                fee,
+                                ..PreIndexCompactTx::from(&transaction)
+                            },
+                            Err(error) => {
+                                tracing::error!(
+                                    txid = %meta.txid,
+                                    %error,
+                                    "mempool transaction states no payable fee; not admitted"
+                                );
+                                return Ok(Fetched::Undecodable(meta.txid));
+                            }
+                        }
                     }
                     Ok(transaction) => {
                         tracing::error!(

@@ -2,10 +2,16 @@
 //! wire form (D-24c).
 //!
 //! Three columns, one record each per height:
-//! - `t_layout`: per transaction, the cumulative input and output counts
-//!   through it, so a transaction's slice of the other two is two offsets;
-//! - `t_in`: every input's prevout (txid, index), 36 bytes;
-//! - `t_out`: every output's value (`u64` little-endian) then script.
+//! - `t_layout`: per transaction, the cumulative counts through it of legacy
+//!   inputs, legacy outputs, PQ inputs and PQ outputs, so a transaction's
+//!   slice of the other two is two offsets;
+//! - `t_in`: every input's prevout (txid, index), 36 bytes: per transaction
+//!   its legacy inputs, then its PQ inputs;
+//! - `t_out`: every output, per transaction its legacy outputs then its PQ
+//!   outputs, which is the order of the one outpoint index space both kinds
+//!   share (ZIP 273). Each is its kind, its value (`u64` little-endian),
+//!   then a legacy output's script or a PQ output's format, scheme and
+//!   commitment.
 //!
 //! The one transparent-by-location store: compact blocks compose their
 //! transparent axis from it, and prevouts resolve through it.
@@ -14,8 +20,8 @@ use std::collections::BTreeMap;
 
 use zaino_persistence::{sequence_key, BackendReader, Namespace, WriteOp};
 use zaino_primitives::types::{
-    BlockRef, BlockTxPosition, Height, OutputIndex, Script, TransparentData, TransparentInput,
-    TransparentOutput, Zatoshis,
+    BlockRef, BlockTxPosition, Height, OutputIndex, PqLock, PqOutput, Script, TransparentCoin,
+    TransparentData, TransparentInput, TransparentOutput, Zatoshis,
 };
 
 use crate::block::FoldBlock;
@@ -34,28 +40,35 @@ const T_LAYOUT: Namespace = Namespace::new("t_layout");
 const T_IN: Namespace = Namespace::new("t_in");
 const T_OUT: Namespace = Namespace::new("t_out");
 
-/// Bytes of a `t_layout` element: inputs then outputs through the
-/// transaction, `u32` little-endian each.
-const SPAN_BYTES: usize = 8;
-/// Bytes of an output's value, ahead of its script.
+/// Bytes of a `t_layout` element: legacy inputs, legacy outputs, PQ inputs
+/// and PQ outputs through the transaction, `u32` little-endian each.
+const SPAN_BYTES: usize = 16;
+/// Bytes of an output's value, after its kind.
 const VALUE_BYTES: usize = 8;
+/// Bytes every output starts with: its kind, then its value.
+const KIND_AND_VALUE_BYTES: usize = 9;
+/// An output's kind, its first byte.
+const KIND_LEGACY: u8 = 0;
+const KIND_PQ: u8 = 1;
+/// Bytes of a PQ output after its value: format, scheme, commitment.
+const PQ_LOCK_BYTES: usize = 34;
 
-/// Per transaction, cumulative input and output counts.
+/// Per transaction, cumulative counts of each input and output list.
 pub const LAYOUT: Declared<Layout> = Layout::new(
     "t_layout",
-    1,
+    2,
     &[Field::fixed("count", 4), Field::var("spans")],
 );
 /// Every input's prevout, in block order.
 pub const INPUTS: Declared<Layout> = Layout::new(
     "t_in",
-    1,
+    2,
     &[Field::fixed("count", 4), Field::var("prevouts")],
 );
-/// Every output, in block order: offsets then (value, script) items.
+/// Every output, in block order: offsets then (kind, value, lock) items.
 pub const OUTPUTS: Declared<Layout> = Layout::new(
     "t_out",
-    1,
+    2,
     &[Field::fixed("count", 4), Field::var("outputs")],
 );
 const COUNT: usize = 0;
@@ -66,7 +79,7 @@ const LIST_START: usize = 4;
 /// The schema: the three columns.
 pub const SCHEMA: Schema = Schema::new(
     NAME,
-    1,
+    2,
     &[
         NamespaceLayout::sequence(T_LAYOUT, &LAYOUT),
         NamespaceLayout::sequence(T_IN, &INPUTS),
@@ -102,28 +115,53 @@ impl Index for Transparent {
         let mut spans = Vec::with_capacity(block.transactions().len().saturating_mul(SPAN_BYTES));
         let mut prevouts = Vec::new();
         let mut outputs = Vec::new();
-        let (mut inputs_through, mut outputs_through) = (0usize, 0usize);
+        // legacy inputs, legacy outputs, PQ inputs, PQ outputs
+        let mut through = [0usize; 4];
         for tx in block.transactions() {
             let compact = tx.compact();
-            for input in &compact.transparent_inputs {
+            for input in compact.transparent_inputs.iter().chain(&compact.pq_inputs) {
                 prevouts.extend_from_slice(&outpoint_bytes(outpoint(input)));
             }
             for output in &compact.transparent_outputs {
-                let mut item =
-                    Vec::with_capacity(VALUE_BYTES.saturating_add(output.script.as_bytes().len()));
+                let mut item = vec![KIND_LEGACY];
                 item.extend_from_slice(&u64::from(output.value).to_le_bytes());
                 item.extend_from_slice(output.script.as_bytes());
                 outputs.push(item);
             }
-            inputs_through = inputs_through
-                .checked_add(compact.transparent_inputs.len())
-                .ok_or(LayoutError::Overflow)?;
-            outputs_through = outputs_through
-                .checked_add(compact.transparent_outputs.len())
-                .ok_or(LayoutError::Overflow)?;
-            spans.extend_from_slice(&codec::count(inputs_through)?.to_le_bytes());
-            spans.extend_from_slice(&codec::count(outputs_through)?.to_le_bytes());
+            for (at, pq) in compact.pq_outputs.iter().enumerate() {
+                // the shared index space is this column's order
+                let index = compact.transparent_outputs.len().checked_add(at);
+                if index.map(codec::count).transpose()? != Some(pq.index) {
+                    return Err(FoldError::continuity(
+                        NAME,
+                        format!("PQ output {at} of {} is index {}", compact.txid, pq.index),
+                    ));
+                }
+                let lock = pq.output.lock;
+                let mut item = vec![KIND_PQ];
+                item.extend_from_slice(&u64::from(pq.output.value).to_le_bytes());
+                item.extend_from_slice(&[lock.format, lock.scheme]);
+                item.extend_from_slice(&lock.commitment);
+                outputs.push(item);
+            }
+            let added = [
+                compact.transparent_inputs.len(),
+                compact.transparent_outputs.len(),
+                compact.pq_inputs.len(),
+                compact.pq_outputs.len(),
+            ];
+            for (through, added) in through.iter_mut().zip(added) {
+                *through = through.checked_add(added).ok_or(LayoutError::Overflow)?;
+                spans.extend_from_slice(&codec::count(*through)?.to_le_bytes());
+            }
         }
+        let [legacy_inputs, legacy_outputs, pq_inputs, pq_outputs] = through;
+        let inputs_through = legacy_inputs
+            .checked_add(pq_inputs)
+            .ok_or(LayoutError::Overflow)?;
+        let outputs_through = legacy_outputs
+            .checked_add(pq_outputs)
+            .ok_or(LayoutError::Overflow)?;
         let items: Vec<&[u8]> = outputs.iter().map(Vec::as_slice).collect();
         let tx_count = codec::count(block.transactions().len())?;
         let reference = block.reference();
@@ -207,29 +245,40 @@ impl<'a, R: BackendReader> Reader<'a, R> {
         .map(output)
         .collect::<Result<Vec<_>, _>>()?;
         let (mut prevouts, mut outputs) = (prevouts.into_iter(), outputs.into_iter());
-        let (mut inputs_before, mut outputs_before) = (0usize, 0usize);
+        let mut before = [0usize; 4];
+        let wrong_kind =
+            || FoldError::continuity(NAME, format!("an output of the wrong kind at {height}"));
         spans
             .map(|span| {
-                let (inputs_through, outputs_through) = span_counts(span)?;
-                let take = |before: usize, through: usize| {
-                    through.checked_sub(before).ok_or_else(|| {
+                let through = span_parts(span)?;
+                let mut counts = [0usize; 4];
+                for ((count, before), through) in counts.iter_mut().zip(before).zip(through) {
+                    *count = through.checked_sub(before).ok_or_else(|| {
                         FoldError::continuity(NAME, format!("layout runs backwards at {height}"))
-                    })
-                };
+                    })?;
+                }
+                let [legacy_inputs, legacy_outputs, pq_inputs, pq_outputs] = counts;
                 let tx = TransparentData {
-                    inputs: prevouts
-                        .by_ref()
-                        .take(take(inputs_before, inputs_through)?)
-                        .collect(),
+                    inputs: prevouts.by_ref().take(legacy_inputs).collect(),
+                    pq_inputs: prevouts.by_ref().take(pq_inputs).collect(),
                     outputs: outputs
                         .by_ref()
-                        .take(take(outputs_before, outputs_through)?)
-                        .collect(),
-                    // a fold refuses PQ data, so the store holds none
-                    pq_inputs: Vec::new(),
-                    pq_outputs: Vec::new(),
+                        .take(legacy_outputs)
+                        .map(|coin| match coin {
+                            TransparentCoin::Legacy(output) => Ok(output),
+                            TransparentCoin::Pq(_) => Err(wrong_kind()),
+                        })
+                        .collect::<Result<_, _>>()?,
+                    pq_outputs: outputs
+                        .by_ref()
+                        .take(pq_outputs)
+                        .map(|coin| match coin {
+                            TransparentCoin::Pq(output) => Ok(output),
+                            TransparentCoin::Legacy(_) => Err(wrong_kind()),
+                        })
+                        .collect::<Result<_, _>>()?,
                 };
-                (inputs_before, outputs_before) = (inputs_through, outputs_through);
+                before = through;
                 Ok(tx)
             })
             .collect::<Result<Vec<_>, FoldError>>()
@@ -250,7 +299,7 @@ impl<'a, R: BackendReader> Reader<'a, R> {
     pub fn outputs(
         &self,
         wanted: &[(BlockTxPosition, OutputIndex)],
-    ) -> Result<Vec<Option<TransparentOutput>>, FoldError> {
+    ) -> Result<Vec<Option<TransparentCoin>>, FoldError> {
         let mut by_height: BTreeMap<Height, Vec<usize>> = BTreeMap::new();
         for (slot, (position, _)) in wanted.iter().enumerate() {
             by_height.entry(position.height).or_default().push(slot);
@@ -332,13 +381,14 @@ impl<'a, R: BackendReader> Reader<'a, R> {
         Ok(found)
     }
 
-    /// Output `vout` of the transaction at `position`: a handful of field
+    /// Output `vout` of the transaction at `position`, of either kind: `vout`
+    /// is the outpoint index, legacy outputs then PQ outputs. A handful of field
     /// reads, never a whole record. `None` where there is no such output.
     pub fn output(
         &self,
         position: BlockTxPosition,
         vout: OutputIndex,
-    ) -> Result<Option<TransparentOutput>, FoldError> {
+    ) -> Result<Option<TransparentCoin>, FoldError> {
         let key = key(position.height);
         let Some(tx_count) = self.count(T_LAYOUT, &LAYOUT?, &key)? else {
             return Ok(None);
@@ -415,16 +465,26 @@ fn outpoint(input: &TransparentInput) -> zaino_primitives::types::Outpoint {
     }
 }
 
+/// A span's four counts: legacy inputs, legacy outputs, PQ inputs, PQ
+/// outputs.
+fn span_parts(span: &[u8]) -> Result<[usize; 4], FoldError> {
+    let span = codec::array::<SPAN_BYTES>(span, "span")?;
+    let mut parts = [0usize; 4];
+    for (part, bytes) in parts.iter_mut().zip(span.chunks_exact(4)) {
+        *part = usize::try_from(le_u32(bytes, "span")?).map_err(|_| LayoutError::Overflow)?;
+    }
+    Ok(parts)
+}
+
+/// A span's inputs and outputs of both kinds: its transaction's end in the
+/// `t_in` and `t_out` lists.
 fn span_counts(span: &[u8]) -> Result<(usize, usize), FoldError> {
-    let (inputs, outputs) = span.split_at_checked(4).ok_or(LayoutError::FieldWidth {
-        field: "span",
-        expected: SPAN_BYTES,
-        actual: span.len(),
-    })?;
-    let to_usize = |bytes, field| -> Result<usize, FoldError> {
-        usize::try_from(le_u32(bytes, field)?).map_err(|_| FoldError::from(LayoutError::Overflow))
-    };
-    Ok((to_usize(inputs, "inputs")?, to_usize(outputs, "outputs")?))
+    let [legacy_inputs, legacy_outputs, pq_inputs, pq_outputs] = span_parts(span)?;
+    let sum = |legacy: usize, pq: usize| legacy.checked_add(pq).ok_or(LayoutError::Overflow);
+    Ok((
+        sum(legacy_inputs, pq_inputs)?,
+        sum(legacy_outputs, pq_outputs)?,
+    ))
 }
 
 fn prevout(bytes: &[u8]) -> Result<TransparentInput, FoldError> {
@@ -440,21 +500,40 @@ fn prevout(bytes: &[u8]) -> Result<TransparentInput, FoldError> {
     })
 }
 
-fn output(bytes: &[u8]) -> Result<TransparentOutput, FoldError> {
-    let (value, script) = bytes
-        .split_at_checked(VALUE_BYTES)
-        .ok_or(LayoutError::Truncated {
-            field: "value",
-            needed: VALUE_BYTES,
-            len: bytes.len(),
-        })?;
+fn output(bytes: &[u8]) -> Result<TransparentCoin, FoldError> {
+    let truncated = LayoutError::Truncated {
+        field: "output",
+        needed: KIND_AND_VALUE_BYTES,
+        len: bytes.len(),
+    };
+    let (kind, rest) = bytes.split_first().ok_or(truncated)?;
+    let (value, lock) = rest.split_at_checked(VALUE_BYTES).ok_or(truncated)?;
     let value = le_u64(value, "value")?;
     let value = Zatoshis::new(value)
         .map_err(|_| FoldError::continuity(NAME, format!("stored value {value}")))?;
-    Ok(TransparentOutput {
-        value,
-        script: Script::from(script.to_vec()),
-    })
+    match *kind {
+        KIND_LEGACY => Ok(TransparentCoin::Legacy(TransparentOutput {
+            value,
+            script: Script::from(lock.to_vec()),
+        })),
+        KIND_PQ => {
+            let lock = codec::array::<PQ_LOCK_BYTES>(lock, "pq_lock")?;
+            let (header, commitment) = lock.split_at(2);
+            let [format, scheme] = codec::array::<2>(header, "pq_lock")?;
+            Ok(TransparentCoin::Pq(PqOutput {
+                value,
+                lock: PqLock {
+                    format,
+                    scheme,
+                    commitment: codec::array::<32>(commitment, "commitment")?,
+                },
+            }))
+        }
+        other => Err(FoldError::continuity(
+            NAME,
+            format!("stored output kind {other}"),
+        )),
+    }
 }
 
 #[cfg(test)]
@@ -534,8 +613,8 @@ mod tests {
             let at = BlockTxPosition::new(height, tx_index);
             for (vout, output) in (0u32..).zip(&tx.outputs) {
                 assert_eq!(
-                    reader.output(at, vout).expect("read").as_ref(),
-                    Some(output)
+                    reader.output(at, vout).expect("read"),
+                    Some(TransparentCoin::Legacy(output.clone()))
                 );
             }
             let past = codec::count(tx.outputs.len()).expect("small");
@@ -573,13 +652,13 @@ mod tests {
         );
     }
 
-    /// The schema digest every `transparent_1` directory carries.
+    /// The schema digest every `transparent_2` directory carries.
     #[test]
     fn the_schema_digest_is_golden() {
         const GOLDEN: [u8; 32] = [
-            0xf6, 0x4a, 0xcb, 0xf8, 0x66, 0x91, 0x9d, 0xea, 0xa4, 0xa7, 0xcc, 0x2e, 0x4a, 0x9a,
-            0xdc, 0x88, 0x2d, 0x13, 0x44, 0x07, 0x90, 0x0e, 0x67, 0x6a, 0x9f, 0x42, 0xdd, 0x29,
-            0xa9, 0x49, 0x9d, 0x1a,
+            0xa3, 0xd6, 0x49, 0xee, 0x48, 0x53, 0xf9, 0x84, 0xe7, 0x6b, 0x79, 0x36, 0x04, 0xd2,
+            0x5b, 0xbb, 0xea, 0xbf, 0x6d, 0xd6, 0xa0, 0x6a, 0xf3, 0x6d, 0x70, 0x55, 0x68, 0x3e,
+            0xd8, 0x8a, 0x3a, 0x9e,
         ];
         let digest = SCHEMA.digest().expect("declared");
         assert_eq!(
@@ -588,7 +667,7 @@ mod tests {
             "{:02x?}",
             digest.as_bytes()
         );
-        assert_eq!(SCHEMA.dir_name(), "transparent_1");
+        assert_eq!(SCHEMA.dir_name(), "transparent_2");
     }
 
     /// Every declaration is valid, each column's list after its count.

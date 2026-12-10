@@ -18,7 +18,7 @@ use zaino_indexes::{CompletedSubtree, FoldBlock, FoldBlockParts, FoldTx, PoolFro
     feature = "compact_blocks"
 ))]
 use zaino_primitives::types::Outpoint;
-use zaino_primitives::types::{branch_at, BlockRef, NetworkUpgradeInfo, TransparentOutput};
+use zaino_primitives::types::{branch_at, BlockRef, NetworkUpgradeInfo, TransparentCoin};
 
 #[cfg(any(
     feature = "txout_set",
@@ -29,12 +29,13 @@ use super::below;
 use super::Failure;
 use crate::snapshot::PersistentSnapshot;
 
-/// `block` as fold input. `prevouts`: per transaction, in input order, where
-/// the extension folds them; `trees`: what the validator reported.
+/// `block` as fold input. `prevouts`: per transaction, the coin each legacy
+/// input then each PQ input spends, where the extension folds them; `trees`:
+/// what the validator reported.
 pub(crate) fn fold_block(
     block: &ChainHeadBlock,
     schedule: &[NetworkUpgradeInfo],
-    prevouts: Option<&[Vec<TransparentOutput>]>,
+    prevouts: Option<&[Vec<TransparentCoin>]>,
     trees: (PoolFrontiers, Vec<CompletedSubtree>),
 ) -> Result<FoldBlock, Failure> {
     let transactions = block
@@ -76,7 +77,8 @@ pub(crate) fn below_as_of(enabled: &super::Enabled, root: BlockRef) -> BlockRef 
     }
 }
 
-/// Each transaction's prevouts, in input order: an output created inside the
+/// Each transaction's spent coins, its legacy inputs' then its PQ inputs',
+/// each in input order: an output created inside the
 /// window is read from the block that created it on `block`'s own ancestry
 /// (located through the `transactions` view of the parent); one created
 /// below the window is asked of `below`, as of `as_of`.
@@ -91,13 +93,18 @@ pub(crate) async fn prevouts(
     locate: impl Fn(&Outpoint) -> Result<Option<zaino_primitives::types::BlockTxPosition>, Failure>,
     below: &dyn below::Prevouts,
     as_of: BlockRef,
-) -> Result<Vec<Vec<TransparentOutput>>, Failure> {
+) -> Result<Vec<Vec<TransparentCoin>>, Failure> {
     let own = own_outputs(block);
-    let mut resolved: Vec<Vec<Option<TransparentOutput>>> = Vec::new();
+    let mut resolved: Vec<Vec<Option<TransparentCoin>>> = Vec::new();
     let mut unresolved: Vec<(usize, usize, Outpoint)> = Vec::new();
     for (tx_slot, tx) in block.block.transactions().iter().enumerate() {
-        let mut outputs = Vec::with_capacity(tx.transparent.inputs.len());
-        for (input_slot, input) in tx.transparent.inputs.iter().enumerate() {
+        let inputs = tx
+            .transparent
+            .inputs
+            .iter()
+            .chain(&tx.transparent.pq_inputs);
+        let mut outputs = Vec::new();
+        for (input_slot, input) in inputs.enumerate() {
             let outpoint = Outpoint {
                 txid: input.prev_txid,
                 index: input.prev_index,
@@ -171,7 +178,7 @@ fn created_at(
     block: &ChainHeadBlock,
     position: zaino_primitives::types::BlockTxPosition,
     outpoint: Outpoint,
-) -> Result<TransparentOutput, Failure> {
+) -> Result<TransparentCoin, Failure> {
     graph
         .ancestor_at(&block.hash(), position.height)
         .and_then(|creator| {
@@ -180,12 +187,7 @@ fn created_at(
                 .transactions()
                 .get(usize::try_from(position.tx_index).ok()?)
         })
-        .and_then(|tx| {
-            tx.transparent
-                .outputs
-                .get(usize::try_from(outpoint.index).ok()?)
-        })
-        .cloned()
+        .and_then(|tx| tx.transparent.coin(outpoint.index))
         .ok_or_else(|| {
             Failure(format!(
                 "{}:{} is located at {position:?}, which holds no such output",
@@ -206,7 +208,12 @@ pub(crate) fn below_root_txids(
     let own = own_outputs(block);
     let mut seen: HashMap<zaino_primitives::types::TransactionId, ()> = HashMap::new();
     for tx in block.block.transactions() {
-        for input in &tx.transparent.inputs {
+        for input in tx
+            .transparent
+            .inputs
+            .iter()
+            .chain(&tx.transparent.pq_inputs)
+        {
             let outpoint = Outpoint {
                 txid: input.prev_txid,
                 index: input.prev_index,
@@ -228,16 +235,16 @@ pub(crate) fn below_root_txids(
     feature = "address_history",
     feature = "compact_blocks"
 ))]
-fn own_outputs(block: &ChainHeadBlock) -> HashMap<Outpoint, TransparentOutput> {
+fn own_outputs(block: &ChainHeadBlock) -> HashMap<Outpoint, TransparentCoin> {
     let mut outputs = HashMap::new();
     for tx in block.block.transactions() {
-        for (index, output) in (0u32..).zip(&tx.transparent.outputs) {
+        for (index, coin) in tx.transparent.coins() {
             outputs.insert(
                 Outpoint {
                     txid: tx.txid,
                     index,
                 },
-                output.clone(),
+                coin,
             );
         }
     }

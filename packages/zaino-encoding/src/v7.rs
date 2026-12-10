@@ -111,7 +111,7 @@ pub(super) fn read<'a>(
     last = None;
     for _ in 0..r.count(MIN_BUNDLE_LEN)? {
         let bundle_type = read_bundle_id(r, BundleMap::Effects, &mut last)?;
-        let (declared, end) = bundle_end(r)?;
+        let (declared, start) = bundle_start(r)?;
         match bundle_type {
             TRANSPARENT => {
                 read_transparent(r, raw)?;
@@ -122,13 +122,13 @@ pub(super) fn read<'a>(
             ORCHARD => raw.orchard = Some(read_orchard(r, ShieldedPool::Orchard)?),
             _ => raw.ironwood = Some(read_orchard(r, ShieldedPool::Ironwood)?),
         }
-        check_end(r, bundle_type, declared, end)?;
+        check_end(r, bundle_type, declared, start)?;
     }
 
     last = None;
     for _ in 0..r.count(MIN_BUNDLE_LEN)? {
         let bundle_type = read_bundle_id(r, BundleMap::Auth, &mut last)?;
-        let (declared, end) = bundle_end(r)?;
+        let (declared, start) = bundle_start(r)?;
         let without_effect = DecodeError::AuthWithoutEffect(bundle_type);
         match bundle_type {
             TRANSPARENT => {
@@ -152,7 +152,7 @@ pub(super) fn read<'a>(
                 bundle.auth = Some(read_orchard_auth(r, bundle_type, bundle.actions.len())?);
             }
         }
-        check_end(r, bundle_type, declared, end)?;
+        check_end(r, bundle_type, declared, start)?;
     }
 
     // the shielded balancing values are the pools' deltas (ZIP 248)
@@ -202,25 +202,27 @@ fn read_bundle_id(
     Ok(bundle_type)
 }
 
-/// `nBundleDataLen` and where its payload ends.
-fn bundle_end(r: &mut Reader<'_>) -> Result<(usize, usize), DecodeError> {
+/// `nBundleDataLen` and where its payload starts.
+fn bundle_start(r: &mut Reader<'_>) -> Result<(usize, usize), DecodeError> {
     let declared = r.count(1)?;
-    Ok((declared, r.pos().saturating_add(declared)))
+    Ok((declared, r.pos()))
 }
 
-/// A recognised payload is consumed exactly.
+/// A recognised payload, which started at `start`, is consumed exactly.
 fn check_end(
     r: &Reader<'_>,
     bundle_type: u8,
     declared: usize,
-    end: usize,
+    start: usize,
 ) -> Result<(), DecodeError> {
-    match r.pos() == end {
+    let consumed = r.pos().checked_sub(start);
+    let consumed = consumed.ok_or(DecodeError::OutOfRange("bundle payload"))?;
+    match consumed == declared {
         true => Ok(()),
         false => Err(DecodeError::BundleLength {
             bundle_type,
             declared,
-            consumed: r.pos().saturating_add(declared).saturating_sub(end),
+            consumed,
         }),
     }
 }
@@ -304,7 +306,10 @@ fn read_coinbase<'a>(r: &mut Reader<'a>) -> Result<RawCoinbase<'a>, DecodeError>
         if lockbox_deposits.last().is_some_and(|(last, _)| id <= *last) {
             return Err(DecodeError::Coinbase("lockboxId not strictly ascending"));
         }
-        deposited = deposited.saturating_add(value);
+        // a total past u64 is past any subsidy
+        deposited = deposited.checked_add(value).ok_or(DecodeError::Coinbase(
+            "lockbox deposits exceed blockSubsidy",
+        ))?;
         lockbox_deposits.push((id, value));
     }
     if deposited > block_subsidy {

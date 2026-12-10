@@ -59,7 +59,8 @@ use raw::{
 };
 use reader::Reader;
 
-pub use encode::{CoinbaseAmounts, EncodeError};
+pub use digest::DigestError;
+pub use encode::{CoinbaseAmounts, CompactSizeOverflow, EncodeError};
 pub use render::{render_transaction, script_pub_key, Placement, Prevout, RenderError};
 pub use v7::{bundle_type, BundleMap, MAX_COINBASE_DATA_LEN, PQ_FORMAT, PQ_SCHEME};
 
@@ -246,6 +247,12 @@ pub enum DecodeError {
     /// A v7 coinbase bundle outside its encoding rules.
     #[error("coinbase bundle: {0}")]
     Coinbase(&'static str),
+    /// A count or sum past what its domain type holds.
+    #[error("{0} out of range")]
+    OutOfRange(&'static str),
+    /// The transaction's id could not be computed.
+    #[error("digest: {0}")]
+    Digest(#[from] DigestError),
     /// The parts did not form a block.
     #[error("block: {0}")]
     Block(#[from] BlockError),
@@ -457,7 +464,10 @@ fn check_coinbase(raw: &RawTransaction<'_>) -> Result<Option<Height>, DecodeErro
     let mut leading = None;
     for (index, input) in raw.inputs.iter().enumerate() {
         if input.is_null_prevout() {
-            let height = coinbase_height(input.script.unwrap_or_default())?;
+            // every input before v7 carries its script
+            let script = input.script;
+            let script = script.ok_or(DecodeError::CoinbaseScript("absent"))?;
+            let height = coinbase_height(script)?;
             if index == 0 {
                 leading = Some(height);
             }
@@ -558,7 +568,7 @@ fn to_domain(raw: &RawTransaction<'_>) -> Result<Transaction, DecodeError> {
     let orchard_balance =
         |bundle: &Option<RawOrchard<'_>>| bundle.as_ref().map_or(0, |bundle| bundle.value_balance);
     Ok(Transaction {
-        txid: TransactionId::from(raw.txid()),
+        txid: TransactionId::from(raw.txid()?),
         transparent: TransparentData {
             inputs,
             outputs,
@@ -566,9 +576,13 @@ fn to_domain(raw: &RawTransaction<'_>) -> Result<Transaction, DecodeError> {
             pq_outputs,
         },
         sprout: SproutData {
-            joinsplits: u32::try_from(raw.sprout.joinsplits.len()).unwrap_or(u32::MAX),
+            joinsplits: u32::try_from(raw.sprout.joinsplits.len())
+                .map_err(|_| DecodeError::OutOfRange("JoinSplit count"))?,
             value_balance: SignedZatoshis::try_new(
-                i64::try_from(raw.sprout.value_balance()).unwrap_or(i64::MAX),
+                raw.sprout
+                    .value_balance()
+                    .and_then(|balance| i64::try_from(balance).ok())
+                    .ok_or(DecodeError::OutOfRange("Sprout value balance"))?,
             )?,
         },
         sapling: SaplingData {

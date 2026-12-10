@@ -24,7 +24,7 @@ pub(crate) trait Prevouts: Send + Sync {
         &'a self,
         root: BlockRef,
         outpoints: &'a [zaino_primitives::types::Outpoint],
-    ) -> BoxFuture<'a, Result<Vec<Option<zaino_primitives::types::TransparentOutput>>, SeedError>>;
+    ) -> BoxFuture<'a, Result<Vec<Option<zaino_primitives::types::TransparentCoin>>, SeedError>>;
 }
 
 #[cfg(any(
@@ -37,7 +37,7 @@ impl<T: zaino_chain_head::PrevoutSource> Prevouts for T {
         &'a self,
         root: BlockRef,
         outpoints: &'a [zaino_primitives::types::Outpoint],
-    ) -> BoxFuture<'a, Result<Vec<Option<zaino_primitives::types::TransparentOutput>>, SeedError>>
+    ) -> BoxFuture<'a, Result<Vec<Option<zaino_primitives::types::TransparentCoin>>, SeedError>>
     {
         Box::pin(zaino_chain_head::PrevoutSource::previous_outputs(
             self, root, outpoints,

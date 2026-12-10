@@ -445,6 +445,11 @@ if !is_unspendable(script) {
 }
 ```
 
+A PQ coin (ZIP 273) is always counted, under an entry of its own: 78 bytes
+(`canonical_pq_entry`: outpoint, value, format, scheme, commitment) hashed
+under `TXOUT_SET_PQ_DOMAIN_TAG`, through `apply_added_pq_output` and
+`apply_removed_pq_output`.
+
 ## Zebra conversions: feature `zebra`
 
 Off by default, so the crate stays dependency-free for everyone else. With it,

@@ -3,7 +3,7 @@
 use super::DecodeError;
 
 /// Largest CompactSize the zcash encoding accepts.
-const MAX_COMPACT_SIZE: u64 = 0x0200_0000;
+pub(super) const MAX_COMPACT_SIZE: u64 = 0x0200_0000;
 
 /// A cursor that hands out borrowed slices and fails, never panics, on short input.
 pub(super) struct Reader<'a> {
@@ -105,7 +105,7 @@ impl<'a> Reader<'a> {
             Some(total) if total <= remaining => Ok(()),
             _ => Err(DecodeError::CountExceedsData {
                 offset: self.pos,
-                count: u64::try_from(count).unwrap_or(u64::MAX),
+                count: u64::try_from(count).map_err(|_| DecodeError::OutOfRange("count"))?,
                 remaining,
             }),
         }

@@ -8,8 +8,7 @@ use common::{chain, local, remote, TIP};
 use zaino_chain::{BlockId, ChainCapability};
 use zaino_indexes::IndexId;
 use zaino_primitives::types::rpc::{
-    AddressDeltas, AddressDeltasRequest, BlockSubsidy, SpentOutpoint, StandardFee,
-    TransactionVerbosity,
+    AddressDeltas, AddressDeltasRequest, SpentOutpoint, StandardFee, TransactionVerbosity,
 };
 use zaino_primitives::types::{
     BlockHash, BlockRef, BlockVerbosity, Height, TransparentAddress, Zatoshis,
@@ -17,7 +16,7 @@ use zaino_primitives::types::{
 use zaino_service::{Capability, ServiceError, Spend};
 use zaino_source::{
     OneShotGetAddressDeltas as _, OneShotGetBlockDeltas as _, OneShotGetBlockHeader as _,
-    OneShotGetBlockVerboseByHash as _, OneShotGetRawBlockByHash as _,
+    OneShotGetBlockSubsidy as _, OneShotGetBlockVerboseByHash as _, OneShotGetRawBlockByHash as _,
     OneShotGetRawBlockHeader as _, OneShotGetSpentInfo as _, OneShotGetTxOut as _, UtxoPage,
 };
 use zaino_source_mock::{CallArg, MockChain, NodeFacts, MINER_SCRIPT};
@@ -266,7 +265,7 @@ async fn address_utxos_are_paged_with_the_tip() {
         zaino_primitives::types::Network::Regtest,
     )
     .expect("a standard script");
-    let addresses = [miner];
+    let addresses = [zaino_primitives::types::CoinAddress::Legacy(miner)];
     let (all, tip) = snapshot
         .address_utxos(&addresses, UtxoPage::default())
         .await
@@ -326,7 +325,7 @@ async fn address_deltas_are_local_and_clamped_to_the_tip() {
     assert!(!expected.is_empty());
     let asked = chain.calls("get_address_deltas");
     let request = |start, end, chain_info| AddressDeltasRequest::Filtered {
-        addresses: vec![miner.clone()],
+        addresses: vec![miner.clone().into()],
         start,
         end,
         chain_info,
@@ -365,7 +364,7 @@ async fn address_deltas_are_local_and_clamped_to_the_tip() {
     let asked_after_oracle = chain.calls("get_address_deltas");
     assert_eq!(
         snapshot
-            .address_deltas(AddressDeltasRequest::Address(miner))
+            .address_deltas(AddressDeltasRequest::Address(miner.into()))
             .await
             .expect("answers"),
         AddressDeltas::Simple(whole),
@@ -384,24 +383,18 @@ async fn address_deltas_are_local_and_clamped_to_the_tip() {
 #[tokio::test]
 async fn passthrough_reads_ask_the_validator() {
     let zat = |value| Zatoshis::new(value).expect("in range");
-    let subsidy = BlockSubsidy {
-        miner: zat(250_000_000),
-        founders: zat(0),
-        funding_streams_total: zat(50_000_000),
-        lockbox_total: zat(0),
-        total_block_subsidy: zat(300_000_000),
-        funding_streams: Vec::new(),
-        lockbox_streams: Vec::new(),
-    };
     // zebrad's ZIP 317 marginal fee on a test network
     let fee = StandardFee {
         fee_per_action: zat(1_000),
         version: 0,
     };
-    let chain = common::chain_with(NodeFacts {
-        subsidy: Some(subsidy.clone()),
-        ..NodeFacts::regtest()
-    });
+    let chain = common::chain_with(NodeFacts::regtest());
+    // the tip's subsidy: post-Blossom, past regtest's first halving
+    let subsidy = chain
+        .get_block_subsidy(height(TIP))
+        .await
+        .expect("the validator's");
+    assert_eq!(subsidy.total_block_subsidy, zat(312_500_000));
     let service = local(&chain).await;
     let snapshot = service.snapshot();
     let pinned = hash_at(&chain, 150);

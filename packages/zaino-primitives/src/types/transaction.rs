@@ -170,6 +170,37 @@ pub struct TransparentData {
     pub pq_outputs: Vec<PqOutput>,
 }
 
+impl TransparentData {
+    /// The coin output `index` creates, in the one outpoint space both kinds
+    /// share: legacy outputs first, then PQ outputs (ZIP 273).
+    pub fn coin(&self, index: OutputIndex) -> Option<TransparentCoin> {
+        let index = usize::try_from(index).ok()?;
+        match self.outputs.get(index) {
+            Some(output) => Some(TransparentCoin::Legacy(output.clone())),
+            None => {
+                let index = index.checked_sub(self.outputs.len())?;
+                self.pq_outputs.get(index).copied().map(TransparentCoin::Pq)
+            }
+        }
+    }
+
+    /// Its PQ outputs with their outpoint indices: after the legacy outputs.
+    pub fn pq_coins(&self) -> impl Iterator<Item = (OutputIndex, PqOutput)> + '_ {
+        let legacy = self.outputs.iter().map(|_| None);
+        let pq = self.pq_outputs.iter().copied().map(Some);
+        (0..)
+            .zip(legacy.chain(pq))
+            .filter_map(|(index, output)| Some((index, output?)))
+    }
+
+    /// Every coin it creates with its outpoint index, in index order.
+    pub fn coins(&self) -> impl Iterator<Item = (OutputIndex, TransparentCoin)> + '_ {
+        let legacy = self.outputs.iter().cloned().map(TransparentCoin::Legacy);
+        let pq = self.pq_outputs.iter().copied().map(TransparentCoin::Pq);
+        (0..).zip(legacy.chain(pq))
+    }
+}
+
 /// A transparent input: reference to a previous output being spent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TransparentInput {
@@ -206,6 +237,18 @@ pub enum TransparentCoin {
     Legacy(TransparentOutput),
     /// A PQ output.
     Pq(PqOutput),
+}
+
+impl From<TransparentOutput> for TransparentCoin {
+    fn from(output: TransparentOutput) -> Self {
+        Self::Legacy(output)
+    }
+}
+
+impl From<PqOutput> for TransparentCoin {
+    fn from(output: PqOutput) -> Self {
+        Self::Pq(output)
+    }
 }
 
 impl TransparentCoin {

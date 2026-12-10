@@ -227,16 +227,8 @@ impl From<&super::transaction::Transaction> for PreIndexCompactTx {
             pq_inputs: tx.transparent.pq_inputs.clone(),
             pq_outputs: tx
                 .transparent
-                .pq_outputs
-                .iter()
-                .enumerate()
-                .map(|(j, output)| CompactPqOutput {
-                    // a transaction's outputs fit its size cap many times
-                    // over in a u32
-                    index: u32::try_from(tx.transparent.outputs.len().saturating_add(j))
-                        .unwrap_or(u32::MAX),
-                    output: *output,
-                })
+                .pq_coins()
+                .map(|(index, output)| CompactPqOutput { index, output })
                 .collect(),
             sapling_nullifiers: tx.sapling.spends.iter().map(|s| s.nullifier).collect(),
             sapling_outputs: tx.sapling.outputs.clone(),

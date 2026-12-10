@@ -317,6 +317,7 @@ pub struct Shape {
     tip: Option<u32>,
     running: bool,
     extended: bool,
+    schedule: Arc<[NetworkUpgradeInfo]>,
 }
 
 /// A rig over `chain`: the store unbuilt, the head's window the fast depth
@@ -330,10 +331,18 @@ pub fn rig(chain: MockChain) -> Shape {
         tip: None,
         running: false,
         extended: false,
+        schedule: schedule(),
     }
 }
 
 impl Shape {
+    /// On `activations`, for a chain built on other than the default
+    /// schedule.
+    pub fn scheduled(mut self, activations: &Activations) -> Self {
+        self.schedule = Arc::from(activations.upgrades());
+        self
+    }
+
     /// The store built through `top`.
     pub fn store_to(mut self, top: u32) -> Self {
         self.store_to = Some(top);
@@ -378,7 +387,7 @@ impl Shape {
             &store_config(self.indexes),
             InMemoryStorage::new(),
             Arc::new(chain.clone()),
-            schedule(),
+            Arc::clone(&self.schedule),
         )
         .await
         .expect("the store boots over in-memory storage");
@@ -406,7 +415,7 @@ impl Shape {
             (false, true) => {
                 let indexes = Arc::new(StoreIndexes::new(store.clone()));
                 let head = ChainHeadService::builder(source, config, CancellationToken::new())
-                    .extensions(schedule(), Some(indexes.clone()))
+                    .extensions(Arc::clone(&self.schedule), Some(indexes.clone()))
                     .with_transactions()
                     .with_txout_set(Arc::clone(&indexes))
                     .with_address_history(Arc::clone(&indexes))

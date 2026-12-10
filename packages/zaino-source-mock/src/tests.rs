@@ -118,6 +118,7 @@ async fn a_synthetic_chain_keeps_the_whole_contract() {
         .await
         .expect("address index");
     contract::chain_info(&chain).await.expect("chain info");
+    contract::issuance(&chain).await.expect("issuance");
     contract::node_status(&chain).await.expect("node status");
     chain.serve_to(7);
     contract::mempool(&chain).await.expect("mempool");
@@ -181,7 +182,13 @@ fn every_block_shape_passes_full_verification() {
     let activations = Activations::none()
         .at(Upgrade::Overwinter, 2)
         .at(Upgrade::Sapling, 3)
+        .at(Upgrade::Blossom, 3)
+        .at(Upgrade::Heartwood, 3)
+        .at(Upgrade::Canopy, 3)
         .at(Upgrade::Nu5, 103)
+        .at(Upgrade::Nu6, 104)
+        .at(Upgrade::Nu6_1, 105)
+        .at(Upgrade::Nu6_2, 105)
         .at(Upgrade::Nu6_3, 105);
     let blocks = ChainBuilder::with(crate::NodeFacts::regtest(), activations)
         .blocks(2)
@@ -331,10 +338,12 @@ fn every_treestate_has_its_reported_root() {
         (root.try_into().expect("32 bytes"), tree.size() as u64)
     }
 
+    // Ironwood from height 2: NU6.1 onward follows NU6
     let mut builder = ChainBuilder::with(
         crate::NodeFacts::regtest(),
         Activations::through(Upgrade::Nu6_3, 1),
-    );
+    )
+    .block(BlockSpec::default());
     for notes in [1, 2, 3, 0, 7, 64, 129] {
         builder = builder.block(
             BlockSpec::spends(1)
@@ -343,7 +352,8 @@ fn every_treestate_has_its_reported_root() {
                 .notes(ShieldedPool::Ironwood, notes),
         );
     }
-    for block in builder.into_blocks().iter().skip(1) {
+    // from height 2, where every pool is active
+    for block in builder.into_blocks().iter().skip(2) {
         let pools = [
             (&block.trees.sapling, &block.tree_roots.sapling, true),
             (&block.trees.orchard, &block.tree_roots.orchard, false),
@@ -463,7 +473,8 @@ fn the_schedule_configures_a_regtest_node() {
             heights.nu6_3,
             heights.nu7
         ),
-        (Some(1), Some(1), Some(7), None)
+        (Some(1), Some(2), Some(7), None),
+        "NU6.1 onward follows the NU6 that funds its lockbox"
     );
     assert_eq!(Activations::none().activation_heights().sapling, None);
 }
@@ -564,42 +575,19 @@ async fn the_call_log_records_ports_and_arguments() {
 
 /// As zebrad: regtest's `getdifficulty` is its limit against itself;
 /// `getstandardfee` is ZIP 317's marginal fee, absent from a node without the
-/// method; the subsidy is answered past the tip, and from NU7 only up to the
-/// block after it.
+/// method (the subsidy: `subsidy_tests`).
 #[tokio::test]
 async fn node_state_is_answered_as_zebrad_computes_it() {
-    use crate::{Activations, NodeFacts, Upgrade};
-    use zaino_primitives::types::{rpc::BlockSubsidy, Zatoshis};
+    use crate::{Activations, NodeFacts};
     use zaino_source::{
-        GetBlockSubsidyError, GetStandardFeeError, OneShotGetBlockSubsidy as _,
-        OneShotGetDifficulty as _, OneShotGetStandardFee as _,
+        GetStandardFeeError, OneShotGetDifficulty as _, OneShotGetStandardFee as _,
     };
-    let subsidy = BlockSubsidy {
-        miner: Zatoshis::ZERO,
-        founders: Zatoshis::ZERO,
-        funding_streams_total: Zatoshis::ZERO,
-        lockbox_total: Zatoshis::ZERO,
-        total_block_subsidy: Zatoshis::ZERO,
-        funding_streams: Vec::new(),
-        lockbox_streams: Vec::new(),
-    };
-    let facts = || NodeFacts {
-        subsidy: Some(subsidy.clone()),
-        ..NodeFacts::regtest()
-    };
-    let chain = ChainBuilder::with(facts(), Activations::default())
+    let chain = ChainBuilder::with(NodeFacts::regtest(), Activations::default())
         .blocks(3)
         .build();
     assert_eq!(chain.get_difficulty().await.expect("answered"), 1.0);
     let fee = chain.get_standard_fee().await.expect("answered");
     assert_eq!((fee.fee_per_action.as_u64(), fee.version), (1_000, 0));
-    assert_eq!(
-        chain
-            .get_block_subsidy(height(500))
-            .await
-            .expect("any height"),
-        subsidy
-    );
 
     let zcashd = ChainBuilder::with(
         NodeFacts {
@@ -612,20 +600,6 @@ async fn node_state_is_answered_as_zebrad_computes_it() {
     assert!(matches!(
         zcashd.get_standard_fee().await,
         Err(QueryError::Domain(GetStandardFeeError::Unsupported))
-    ));
-
-    let reissuing = ChainBuilder::with(facts(), Activations::default().at(Upgrade::Nu7, 2))
-        .blocks(3)
-        .build();
-    reissuing
-        .get_block_subsidy(height(4))
-        .await
-        .expect("the block after the tip");
-    assert!(matches!(
-        reissuing.get_block_subsidy(height(5)).await,
-        Err(QueryError::Domain(GetBlockSubsidyError::HeightNotReached(
-            _
-        )))
     ));
 }
 

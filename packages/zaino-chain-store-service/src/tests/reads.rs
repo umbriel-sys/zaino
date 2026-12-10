@@ -17,8 +17,9 @@ use zaino_persistence::in_memory::InMemoryStorage;
 use zaino_primitives::txout_commitment::{commitment_address, is_unspendable};
 use zaino_primitives::types::frontier_from_legacy_tree;
 use zaino_primitives::types::{
-    Block, BlockTxPosition, CompactBlock, Height, Outpoint, PoolFrontier, PreIndexCompactTx,
-    ShieldedPool, TransactionId, TransparentAddressKey, TransparentOutput,
+    Block, BlockTxPosition, CoinKey, CompactBlock, Height, InputList, Outpoint, PoolFrontier,
+    PreIndexCompactTx, ShieldedPool, TransactionId, TransparentAddressKey, TransparentCoin,
+    TransparentOutput,
 };
 use zaino_source_mock::{MockChain, MINER_SCRIPT, RECIPIENT_SCRIPT};
 
@@ -329,7 +330,7 @@ async fn indexes_ahead_of_the_watermark_answer_only_up_to_it() {
     );
     for script in [&MINER_SCRIPT[..], &RECIPIENT_SCRIPT[..]] {
         let query = TransparentHistoryQuery {
-            addresses: vec![TransparentAddressKey::from_script(script)],
+            addresses: vec![TransparentAddressKey::from_script(script).into()],
             start: height(0),
             end: tip,
             limit: usize::MAX,
@@ -415,7 +416,10 @@ fn ground_truth(
                     txid: input.prev_txid,
                     index: input.prev_index,
                 };
-                spenders.insert(spent, SpenderRef::new(position, tx.txid, input_index));
+                spenders.insert(
+                    spent,
+                    SpenderRef::new(position, tx.txid, input_index, InputList::Legacy),
+                );
             }
             for (index, output) in (0u32..).zip(&tx.transparent.outputs) {
                 created.push((
@@ -457,9 +461,9 @@ async fn transactions_and_outputs_match_the_chain() {
 
     let (created, spenders) = ground_truth(&all);
     let outpoints: Vec<Outpoint> = created.iter().map(|(outpoint, _)| *outpoint).collect();
-    let expected_full: Vec<Option<TransparentOutput>> = created
+    let expected_full: Vec<Option<TransparentCoin>> = created
         .iter()
-        .map(|(_, output)| Some(output.clone()))
+        .map(|(_, output)| Some(TransparentCoin::Legacy(output.clone())))
         .collect();
     let mut with_unknown = outpoints.clone();
     with_unknown.push(Outpoint {
@@ -568,8 +572,8 @@ async fn address_effects_are_refused_past_the_row_limit() {
     let reader = store.reader();
     let query = |limit| TransparentHistoryQuery {
         addresses: vec![
-            TransparentAddressKey::from_script(&MINER_SCRIPT[..]),
-            TransparentAddressKey::from_script(&RECIPIENT_SCRIPT[..]),
+            TransparentAddressKey::from_script(&MINER_SCRIPT[..]).into(),
+            TransparentAddressKey::from_script(&RECIPIENT_SCRIPT[..]).into(),
         ],
         start: height(0),
         end: tip_of(&chain).height,
@@ -606,9 +610,9 @@ async fn a_store_without_the_spent_index_answers_outputs_by_outpoint() {
     let reader = store.reader();
     let (created, _) = ground_truth(&blocks(&chain));
     let outpoints: Vec<Outpoint> = created.iter().map(|(outpoint, _)| *outpoint).collect();
-    let expected: Vec<Option<TransparentOutput>> = created
+    let expected: Vec<Option<TransparentCoin>> = created
         .into_iter()
-        .map(|(_, output)| Some(output))
+        .map(|(_, output)| Some(TransparentCoin::Legacy(output)))
         .collect();
     assert_eq!(
         reader.outputs_by_outpoint(&outpoints).await.expect("read"),
@@ -638,7 +642,7 @@ async fn address_effects_match_the_chain() {
         })
         .collect();
     for script in [&MINER_SCRIPT[..], &RECIPIENT_SCRIPT[..]] {
-        let key = TransparentAddressKey::from_script(script);
+        let key = CoinKey::Legacy(TransparentAddressKey::from_script(script));
         for (start, end) in [(height(0), tip), (height(101), height(104))] {
             let effects = reader
                 .address_effects(&TransparentHistoryQuery {
@@ -688,7 +692,10 @@ async fn address_effects_match_the_chain() {
             assert_eq!(read_spends, spends, "{start}..={end} spends");
             for output in &effects.outputs {
                 assert_eq!(output.address, key);
-                assert_eq!(output.output, created[&output.outpoint]);
+                assert_eq!(
+                    output.output,
+                    TransparentCoin::Legacy(created[&output.outpoint].clone())
+                );
                 assert_eq!(output.txid, output.outpoint.txid);
             }
             for spend in &effects.spends {
@@ -698,7 +705,8 @@ async fn address_effects_match_the_chain() {
                     Some(&SpenderRef::new(
                         spend.position,
                         spend.txid,
-                        spend.input_index
+                        spend.input_index,
+                        InputList::Legacy
                     )),
                     spenders.get(&spend.outpoint)
                 );
@@ -768,15 +776,19 @@ async fn history_reads_follow_their_epoch() {
     let (store, _) = built(&chain).await;
     let reader = store.reader();
     let tip = tip_of(&chain).height;
-    let mut previous: Option<u32> = None;
+    let mut previous: Option<zaino_chain_store::HistoryEpoch> = None;
     for at in 1..=u32::from(tip) {
         let epoch = reader
             .history_epoch(height(at))
             .await
             .expect("read")
             .unwrap_or_else(|| panic!("Heartwood is active from height 1, none after {at}"));
-        assert!(previous.is_none_or(|length| epoch.length > length), "{at}");
-        previous = Some(epoch.length);
+        // an epoch grows until the next upgrade starts another
+        let grows = previous
+            .as_ref()
+            .is_none_or(|before| epoch.length > before.length || epoch.branch != before.branch);
+        assert!(grows, "{at}");
+        previous = Some(epoch);
         let root = reader
             .history_root(height(at))
             .await

@@ -493,6 +493,8 @@ impl From<zaino_service::ServiceError> for ChainIndexError {
             }
             error @ (Error::MissingBlock(_)
             | Error::MissingPrevout { .. }
+            | Error::PrevoutKind { .. }
+            | Error::PqAddress(_)
             | Error::AmountOutOfRange { .. }
             | Error::HeightOverflow(_)
             | Error::SpendCountMismatch { .. }

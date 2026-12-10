@@ -12,7 +12,7 @@ use zaino_chain::{
 };
 use zaino_primitives::types::rpc::TransactionVerbosity;
 use zaino_primitives::types::{
-    BlockHash, Height, Network, PoolFilter, ShieldedPool, TransactionId, TransparentAddress,
+    BlockHash, CoinAddress, Height, Network, PoolFilter, ShieldedPool, TransactionId,
     TransparentLock, Treestate, Utxo, Zatoshis,
 };
 use zaino_proto::compact::{
@@ -108,7 +108,7 @@ fn invalid_pool_type() -> tonic::Status {
 
 /// The addresses of an address-index request, checked as zebrad checks
 /// them.
-fn checked_addresses(addresses: &[String]) -> Result<Vec<TransparentAddress>, Refusal> {
+fn checked_addresses(addresses: &[String]) -> Result<Vec<CoinAddress>, Refusal> {
     crate::serve::addresses::checked_addresses(addresses).map_err(Refusal::rejected_query)
 }
 

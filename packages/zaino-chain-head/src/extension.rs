@@ -10,7 +10,7 @@ use core::future::Future;
 
 use zaino_primitives::txout_commitment::TxOutSetAccumulator;
 use zaino_primitives::types::{
-    BlockRef, ConsensusBranchId, Outpoint, PoolFrontier, TransactionId, TransparentOutput,
+    BlockRef, ConsensusBranchId, Outpoint, PoolFrontier, TransactionId, TransparentCoin,
 };
 
 /// Why a question below the root was not answered.
@@ -41,13 +41,13 @@ pub trait StoreTip: Send + Sync + 'static {
 
 /// The outputs the window's inputs spend from below the root.
 pub trait PrevoutSource: Send + Sync + 'static {
-    /// The outputs `outpoints` name as of `root`, in the order asked; `None`
-    /// where the creating transaction is not held.
+    /// The coins `outpoints` name as of `root`, legacy or PQ, in the order
+    /// asked; `None` where the creating transaction is not held.
     fn previous_outputs(
         &self,
         root: BlockRef,
         outpoints: &[Outpoint],
-    ) -> impl Future<Output = Result<Vec<Option<TransparentOutput>>, SeedError>> + Send;
+    ) -> impl Future<Output = Result<Vec<Option<TransparentCoin>>, SeedError>> + Send;
 }
 
 /// How many counted outputs a transaction still had unspent at the root

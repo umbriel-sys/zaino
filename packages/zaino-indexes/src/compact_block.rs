@@ -19,9 +19,9 @@ use zaino_persistence::{
     sequence_key, BackendReader, Namespace, ScanDirection, ScanRange, WriteOp,
 };
 use zaino_primitives::types::{
-    ActionOutput, BlockRef, CompactAction, CompactCiphertext, EphemeralKey, Height, NoteCommitment,
-    Nullifier, PoolFilter, PreIndexCompactTx, SaplingOutput, ShieldedPool, SignedZatoshis,
-    TransactionId, TransparentData, Zatoshis,
+    ActionOutput, BlockRef, CompactAction, CompactCiphertext, CompactPqOutput, EphemeralKey,
+    Height, NoteCommitment, Nullifier, PoolFilter, PreIndexCompactTx, SaplingOutput, ShieldedPool,
+    SignedZatoshis, TransactionId, TransparentData, Zatoshis,
 };
 
 use crate::block::{FoldBlock, FoldTx};
@@ -360,23 +360,34 @@ impl<'a, R: BackendReader> Reader<'a, R> {
             (sapling_nullifiers.into_iter(), sapling_outputs.into_iter());
         let (mut orchard_actions, mut ironwood_actions) =
             (orchard_actions.into_iter(), ironwood_actions.into_iter());
-        Ok(txids
+        txids
             .into_iter()
             .zip(&layout.txs)
             .zip(transparent)
             .map(|((txid, tx), axis)| {
                 let take = |count: u16| usize::from(count);
+                // a PQ output's index counts the legacy outputs, read or not
+                let first_pq = codec::count(axis.outputs.len())?;
+                let (pq_inputs, pq_outputs) = match pools.includes_pq_transparent() {
+                    true => (
+                        axis.pq_inputs,
+                        (first_pq..)
+                            .zip(axis.pq_outputs)
+                            .map(|(index, output)| CompactPqOutput { index, output })
+                            .collect(),
+                    ),
+                    false => (Vec::new(), Vec::new()),
+                };
                 let (inputs, outputs) = match pools.includes_transparent() {
                     true => (axis.inputs, axis.outputs),
                     false => (Vec::new(), Vec::new()),
                 };
-                PreIndexCompactTx {
+                Ok(PreIndexCompactTx {
                     txid,
                     transparent_inputs: inputs,
                     transparent_outputs: outputs,
-                    // a fold refuses PQ data, so the store holds none
-                    pq_inputs: Vec::new(),
-                    pq_outputs: Vec::new(),
+                    pq_inputs,
+                    pq_outputs,
                     sapling_nullifiers: sapling_nullifiers
                         .by_ref()
                         .take(take(tx.sapling_spends))
@@ -398,9 +409,9 @@ impl<'a, R: BackendReader> Reader<'a, R> {
                         true => tx.sapling_outputs,
                         false => 0,
                     },
-                }
+                })
             })
-            .collect())
+            .collect()
     }
 
     /// `count` actions of `pool` (Orchard or Ironwood) from position `start`;
@@ -615,9 +626,13 @@ fn tx_layout(bytes: &[u8]) -> Result<TxLayout, FoldError> {
     Ok(layout)
 }
 
-/// A transaction's fee: transparent in, less transparent out, plus every
-/// shielded pool's balance. A negative fee is refused.
+/// A transaction's fee. A v7 transaction states it (ZIP 248); before v7 it
+/// is implied: transparent in, less transparent out, plus every shielded
+/// pool's balance. A negative fee is refused.
 fn fee(tx: &FoldTx) -> Result<Zatoshis, FoldError> {
+    if let Some(stated) = tx.stated_fee() {
+        return Ok(stated);
+    }
     let sum = |values: &[zaino_primitives::types::TransparentOutput]| -> Option<i128> {
         values.iter().try_fold(0i128, |total, output| {
             total.checked_add(i128::from(u64::from(output.value)))

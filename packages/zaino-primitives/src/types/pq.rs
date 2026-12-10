@@ -101,6 +101,18 @@ pub enum CoinKey {
     Pq(PqKey),
 }
 
+impl From<TransparentAddressKey> for CoinKey {
+    fn from(key: TransparentAddressKey) -> Self {
+        Self::Legacy(key)
+    }
+}
+
+impl From<PqKey> for CoinKey {
+    fn from(key: PqKey) -> Self {
+        Self::Pq(key)
+    }
+}
+
 /// Which of a transaction's two transparent input lists an input is in. Each
 /// list is numbered from zero.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -231,6 +243,11 @@ impl PqLookupAddress {
         self.key
     }
 
+    /// Whether it is `network`'s address: its prefix is that network's.
+    pub fn is_for(&self, network: Network) -> bool {
+        Self::from_key(self.key, network).is_ok_and(|own| own.canonical == self.canonical)
+    }
+
     /// The canonical string.
     pub fn as_str(&self) -> &str {
         &self.canonical
@@ -254,6 +271,14 @@ pub enum CoinAddress {
 }
 
 impl CoinAddress {
+    /// Whether a node on `network` can hold coins under it.
+    pub fn is_for(&self, network: Network) -> bool {
+        match self {
+            Self::Legacy(address) => address.is_for(network),
+            Self::Pq(address) => address.is_for(network),
+        }
+    }
+
     /// The key an index holds its coins under.
     pub fn key(&self) -> CoinKey {
         match self {

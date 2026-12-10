@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use zaino_primitives::types::TransparentAddress;
+use zaino_primitives::types::{CoinAddress, TransparentAddress};
 use zcash_address::{ConversionError, TryFromAddress, ZcashAddress};
 use zcash_protocol::consensus::NetworkType;
 
@@ -52,7 +52,7 @@ fn is_tex(address: &str) -> bool {
 
 /// The addresses of a request: at most [`MAX_REQUEST_ADDRESSES`], each a
 /// transparent P2PKH or P2SH address, each once and in the order sent.
-pub fn checked_addresses(addresses: &[String]) -> Result<Vec<TransparentAddress>, AddressesError> {
+pub fn checked_addresses(addresses: &[String]) -> Result<Vec<CoinAddress>, AddressesError> {
     if addresses.len() > MAX_REQUEST_ADDRESSES {
         return Err(AddressesError::TooMany);
     }
@@ -70,7 +70,7 @@ pub fn checked_addresses(addresses: &[String]) -> Result<Vec<TransparentAddress>
                 }
             })?;
         if seen.insert(parsed.clone()) {
-            checked.push(parsed);
+            checked.push(CoinAddress::Legacy(parsed));
         }
     }
     Ok(checked)
@@ -83,7 +83,7 @@ mod tests {
     const P2PKH: &str = "t1Hsc1LR8yKnbbe3twRp88p6vFfC5t7DLbs";
     const TEX: &str = "textest1qyqszqgpqyqszqgpqyqszqgpqyqszqgpfcjgfy";
 
-    fn check(addresses: &[&str]) -> Result<Vec<TransparentAddress>, AddressesError> {
+    fn check(addresses: &[&str]) -> Result<Vec<CoinAddress>, AddressesError> {
         checked_addresses(
             &addresses
                 .iter()
@@ -96,7 +96,7 @@ mod tests {
     /// else that is not transparent is named; the list is bounded.
     #[test]
     fn addresses_are_checked_as_zebrad_checks_them() {
-        let address = TransparentAddress::try_new(P2PKH).expect("valid");
+        let address = CoinAddress::Legacy(TransparentAddress::try_new(P2PKH).expect("valid"));
         assert_eq!(check(&[P2PKH, P2PKH]), Ok(vec![address]));
         assert_eq!(check(&[TEX]), Err(AddressesError::Tex));
         assert_eq!(

@@ -47,6 +47,18 @@ pub enum ServiceError {
     /// A height at or below this snapshot's tip has no block or header.
     #[error("no block at {0}, at or below the tip")]
     MissingBlock(Height),
+    /// A block's input spends a coin of the other kind: a legacy input a PQ
+    /// coin, or a PQ input a legacy one.
+    #[error("the input {outpoint:?} of {spender} spends a coin of the other kind")]
+    PrevoutKind {
+        /// The output spent.
+        outpoint: Outpoint,
+        /// The spending transaction.
+        spender: TransactionId,
+    },
+    /// A PQ key has no lookup address on this network.
+    #[error("PQ lookup address: {0}")]
+    PqAddress(String),
     /// A block's input spends an output Zaino does not hold.
     #[error("the input {outpoint:?} of {spender} spends no output Zaino holds")]
     MissingPrevout {

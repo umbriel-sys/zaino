@@ -33,9 +33,9 @@ use tokio::sync::watch;
 use zaino_chain_store::{HistoryEpoch, PoolFilter, TxOutSetAccumulator};
 use zaino_primitives::types::{
     rpc::{ChainTip, TransactionVerbosity},
-    AddressBalance, AddressDelta, BlockHash, BlockHeader, BlockRef, ChainStateEpoch, CompactBlock,
-    Height, Outpoint, ShieldedPool, SubtreeIndex, SubtreeRoot, TransactionId, TransparentAddress,
-    TransparentOutput, Treestate, Utxo,
+    AddressBalance, AddressDelta, BlockHash, BlockHeader, BlockRef, ChainStateEpoch, CoinAddress,
+    CompactBlock, Height, Outpoint, ShieldedPool, SubtreeIndex, SubtreeRoot, TransactionId,
+    TransparentCoin, Treestate, Utxo,
 };
 use zaino_source::{TransactionAnswer, UtxoPage};
 
@@ -276,7 +276,8 @@ pub trait ForkReconcile: Send + Sync {
 // Implemented only where the providers can supply them. A composition whose
 // store lacks the backing index does not get these impls at all.
 
-/// Transparent address history.
+/// Transparent address history, of legacy addresses and PQ lookup addresses
+/// alike.
 ///
 /// An address never paid is an empty answer; an invalid request is
 /// [`Rejected`](crate::ChainViewError::Rejected).
@@ -284,21 +285,21 @@ pub trait AddressRead: Send + Sync {
     /// The total transparent balance of these addresses.
     fn address_balance(
         &self,
-        addresses: &[TransparentAddress],
+        addresses: &[CoinAddress],
     ) -> impl Future<Output = Result<AddressBalance>> + Send;
 
     /// The `page` of these addresses' unspent transparent outputs, in chain
     /// order.
     fn address_utxos(
         &self,
-        addresses: &[TransparentAddress],
+        addresses: &[CoinAddress],
         page: UtxoPage,
     ) -> impl Future<Output = Result<Vec<Utxo>>> + Send;
 
     /// The transactions touching these addresses within `start..=end`.
     fn address_txids(
         &self,
-        addresses: &[TransparentAddress],
+        addresses: &[CoinAddress],
         start: Height,
         end: Height,
     ) -> impl Future<Output = Result<Vec<TransactionId>>> + Send;
@@ -306,7 +307,7 @@ pub trait AddressRead: Send + Sync {
     /// The balance changes of these addresses within `start..=end`.
     fn address_deltas(
         &self,
-        addresses: &[TransparentAddress],
+        addresses: &[CoinAddress],
         start: Height,
         end: Height,
     ) -> impl Future<Output = Result<Vec<AddressDelta>>> + Send;
@@ -330,8 +331,8 @@ pub trait SpendRead: Send + Sync {
 
 /// The outputs transparent inputs spend.
 pub trait PrevoutRead: Send + Sync {
-    /// The output each outpoint names on the snapshot's best chain, in the
-    /// order asked: value and script. `None` where no best-chain transaction
+    /// The coin each outpoint names on the snapshot's best chain, legacy or
+    /// PQ, in the order asked. `None` where no best-chain transaction
     /// creates it.
     ///
     /// Local only: the store below the seam, the window above it. A hole
@@ -339,7 +340,7 @@ pub trait PrevoutRead: Send + Sync {
     fn previous_outputs(
         &self,
         outpoints: &[Outpoint],
-    ) -> impl Future<Output = Result<Vec<Option<TransparentOutput>>>> + Send;
+    ) -> impl Future<Output = Result<Vec<Option<TransparentCoin>>>> + Send;
 }
 
 /// The unspent transparent output set's running totals.

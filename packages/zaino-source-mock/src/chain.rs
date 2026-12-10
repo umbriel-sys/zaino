@@ -57,8 +57,9 @@ pub struct NodeFacts {
     pub relay_fee: zaino_primitives::types::Zatoshis,
     /// `getblockchaininfo`'s size on disk.
     pub size_on_disk: u64,
-    /// The subsidy answered for a height; `None` = a fault.
-    pub subsidy: Option<zaino_primitives::types::rpc::BlockSubsidy>,
+    /// The network's lockbox funding streams, with `upgrades` the schedule
+    /// its subsidies follow.
+    pub lockbox_streams: crate::LockboxStreams,
     /// Whether `getstandardfee` is answered, as zebrad does; zcashd has no
     /// such method (`Unsupported`).
     pub standard_fee: bool,
@@ -138,6 +139,11 @@ pub struct Call {
 }
 
 impl NodeFacts {
+    /// The consensus schedule the node runs.
+    pub(crate) fn schedule(&self) -> crate::Activations {
+        crate::Activations::of_upgrades(&self.upgrades).with_lockbox_streams(self.lockbox_streams)
+    }
+
     /// A regtest node on the default schedule, with no peers.
     pub fn regtest() -> Self {
         Self::of(Network::Regtest)
@@ -156,7 +162,7 @@ impl NodeFacts {
             pay_tx_fee: zaino_primitives::types::Zatoshis::ZERO,
             relay_fee: zaino_primitives::types::Zatoshis::ZERO,
             size_on_disk: 0,
-            subsidy: None,
+            lockbox_streams: crate::LockboxStreams::default(),
             standard_fee: true,
             chainwork: true,
             chain_tips: false,

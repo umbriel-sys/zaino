@@ -62,7 +62,7 @@ pub use config::MempoolConfig;
 pub use entry::MempoolEntry;
 pub use error::MempoolError;
 pub use ports::{Mempool, MempoolSource};
-pub use snapshot::{reversed_txid_key, MempoolCompleteness, MempoolSnapshot};
+pub use snapshot::{reversed_txid_key, MempoolCompleteness, MempoolSnapshot, Spender};
 pub use update::MempoolUpdate;
 
 #[cfg(feature = "tip_aware_mempool")]

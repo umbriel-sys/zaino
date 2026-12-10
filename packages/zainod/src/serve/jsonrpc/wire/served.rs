@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 use zaino_address::ValidatedAddress;
 use zaino_primitives::types::{
     rpc::{NetworkInfo, NodeInfo, SubtreeRoots},
-    AbsoluteChainWork, AddressBalance, BlockRef, BlockchainInfo, NetworkUpgradeStatus,
-    PoolTreestate, ShieldedPool, TransparentAddress, Treestate, Utxo, ValuePoolBalance,
+    AbsoluteChainWork, AddressBalance, BlockRef, BlockchainInfo, CoinAddress, NetworkUpgradeStatus,
+    PoolTreestate, ShieldedPool, TransparentLock, Treestate, Utxo, ValuePoolBalance,
 };
 use zaino_service::BlockHashAt;
 
@@ -294,7 +294,7 @@ pub enum AddressesRequestWire {
 
 impl AddressesRequestWire {
     /// The addresses asked about, checked.
-    pub fn into_domain(self) -> Result<Vec<TransparentAddress>, AddressesError> {
+    pub fn into_domain(self) -> Result<Vec<CoinAddress>, AddressesError> {
         checked_addresses(&match self {
             Self::Addresses { addresses } => addresses,
             Self::Address(address) => vec![address],
@@ -314,7 +314,7 @@ pub struct AddressTxIdsRequestWire {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AddressTxIdsRequest {
     /// The addresses asked about.
-    pub addresses: Vec<TransparentAddress>,
+    pub addresses: Vec<CoinAddress>,
     /// The lowest height, as sent.
     pub start: Option<u32>,
     /// The highest height, as sent.
@@ -358,7 +358,7 @@ pub enum AddressUtxosRequestWire {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AddressUtxosRequest {
     /// The addresses asked about.
-    pub addresses: Vec<TransparentAddress>,
+    pub addresses: Vec<CoinAddress>,
     /// Whether to answer with the tip the page describes.
     pub chain_info: bool,
     /// The lowest height listed.
@@ -429,12 +429,11 @@ impl AddressUtxoWire {
             address: String::from(utxo.address),
             txid: display_hex(utxo.txid.into()),
             output_index: utxo.output_index,
-            // a PQ coin has no script: served empty, as the validators do
-            script: utxo
-                .lock
-                .script()
-                .map(|script| hex::encode(script.as_bytes()))
-                .unwrap_or_default(),
+            script: match &utxo.lock {
+                TransparentLock::Script(script) => hex::encode(script.as_bytes()),
+                // a PQ coin has no script: the validators write it empty
+                TransparentLock::Pq(_) => String::new(),
+            },
             satoshis: u64::from(utxo.satoshis),
             height: utxo.height.into(),
         }
@@ -890,7 +889,9 @@ mod tests {
             "satoshis": 7, "height": 9,
         }]);
         let utxos = vec![Utxo {
-            address: TransparentAddress::try_new(P2PKH).expect("valid").into(),
+            address: zaino_primitives::types::TransparentAddress::try_new(P2PKH)
+                .expect("valid")
+                .into(),
             txid: [0x11; 32].into(),
             output_index: 2,
             lock: Script::new(vec![0x76, 0xa9]).into(),
@@ -915,7 +916,8 @@ mod tests {
     /// refuses with its codes' causes.
     #[test]
     fn address_requests_read_zebrads_forms() {
-        let address = TransparentAddress::try_new(P2PKH).expect("valid");
+        use zaino_primitives::types::TransparentAddress;
+        let address = CoinAddress::Legacy(TransparentAddress::try_new(P2PKH).expect("valid"));
         let read = |json: serde_json::Value| {
             serde_json::from_value::<AddressesRequestWire>(json)
                 .expect("reads")

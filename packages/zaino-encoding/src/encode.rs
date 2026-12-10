@@ -1,10 +1,11 @@
 //! The v7 encoder: a [`RawTransaction`] back to its bytes.
 
-use super::digest::{has_transparent, has_transparent_auth};
+use super::digest::{has_transparent, has_transparent_auth, DigestError};
 use super::raw::{
     RawCoinbase, RawDelta, RawInput, RawOrchard, RawOutput, RawPqOutput, RawSapling, RawSignature,
     RawSprout, RawTransaction, RawV7, TxVersion, V7_GROUP_ID,
 };
+use super::reader::MAX_COMPACT_SIZE;
 use super::v7::bundle_type::{COINBASE, FEE, IRONWOOD, ORCHARD, SAPLING, TRANSPARENT};
 use super::DecodeError;
 
@@ -24,6 +25,16 @@ pub enum EncodeError {
     /// The coinbase amounts do not make a coinbase delta.
     #[error("coinbase amounts out of range")]
     CoinbaseAmounts,
+    /// A field every v7 transaction encodes is absent; the lock time is one
+    /// where the transaction has an input.
+    #[error("no {0}")]
+    MissingField(&'static str),
+    /// A count or length no CompactSize holds.
+    #[error(transparent)]
+    Size(#[from] CompactSizeOverflow),
+    /// The transaction's digests cannot be computed.
+    #[error(transparent)]
+    Digest(#[from] DigestError),
     /// The encoding is not one the decoder reads.
     #[error("encodes to an invalid transaction: {0}")]
     Invalid(#[from] DecodeError),
@@ -154,13 +165,16 @@ impl<'a> RawTransaction<'a> {
         else {
             return Err(EncodeError::NotV7);
         };
+        let missing = EncodeError::MissingField;
         let mut out = Vec::new();
         out.extend(self.header.to_le_bytes());
-        out.extend(self.version_group_id.unwrap_or(V7_GROUP_ID).to_le_bytes());
+        let group = self.version_group_id.ok_or(missing("version group id"))?;
+        out.extend(group.to_le_bytes());
         out.extend(branch.to_le_bytes());
-        out.extend(self.expiry_height.unwrap_or_default().to_le_bytes());
+        let expiry = self.expiry_height.ok_or(missing("expiry height"))?;
+        out.extend(expiry.to_le_bytes());
 
-        compact_size(&mut out, v7.deltas.len());
+        compact_size(&mut out, v7.deltas.len())?;
         for delta in &v7.deltas {
             out.extend([delta.bundle_type, 0]);
             out.extend(delta.value.to_le_bytes());
@@ -170,53 +184,55 @@ impl<'a> RawTransaction<'a> {
         let mut auth = Vec::new();
         if has_transparent(self) {
             let mut payload = Vec::new();
-            compact_size(&mut payload, self.inputs.len());
+            compact_size(&mut payload, self.inputs.len())?;
             self.inputs
                 .iter()
                 .for_each(|input| input_effects(&mut payload, input));
-            compact_size(&mut payload, self.outputs.len());
+            compact_size(&mut payload, self.outputs.len())?;
             for output in &self.outputs {
                 payload.extend(output.value.to_le_bytes());
-                var_bytes(&mut payload, output.script);
+                var_bytes(&mut payload, output.script)?;
             }
-            pq_effects(&mut payload, &self.pq_inputs, &self.pq_outputs);
+            pq_effects(&mut payload, &self.pq_inputs, &self.pq_outputs)?;
+            // the field exists exactly when there is an input of either kind
             if !(self.inputs.is_empty() && self.pq_inputs.is_empty()) {
-                payload.extend(self.lock_time.unwrap_or_default().to_le_bytes());
+                let lock_time = self.lock_time.ok_or(missing("lock time"))?;
+                payload.extend(lock_time.to_le_bytes());
             }
             effects.push((TRANSPARENT, payload));
             if has_transparent_auth(self) {
                 let mut payload = Vec::new();
                 for input in self.inputs.iter().chain(&self.pq_inputs) {
                     let missing = EncodeError::MissingAuth("a transparent input");
-                    var_bytes(&mut payload, input.sighash_info.ok_or(missing.clone())?);
-                    var_bytes(&mut payload, input.script.ok_or(missing)?);
+                    var_bytes(&mut payload, input.sighash_info.ok_or(missing.clone())?)?;
+                    var_bytes(&mut payload, input.script.ok_or(missing)?)?;
                 }
                 auth.push((TRANSPARENT, payload));
             }
         }
         if let Some(coinbase) = &v7.coinbase {
             let mut payload = Vec::new();
-            coinbase_payload(&mut payload, coinbase);
+            coinbase_payload(&mut payload, coinbase)?;
             effects.push((COINBASE, payload));
         }
         if !self.sapling.is_empty() {
-            effects.push((SAPLING, sapling_effects(&self.sapling)));
+            effects.push((SAPLING, sapling_effects(&self.sapling)?));
             if let Some(payload) = sapling_auth(&self.sapling)? {
                 auth.push((SAPLING, payload));
             }
         }
         for (bundle_type, bundle) in [(ORCHARD, &self.orchard), (IRONWOOD, &self.ironwood)] {
             let Some(bundle) = bundle else { continue };
-            effects.push((bundle_type, orchard_effects(bundle)));
+            effects.push((bundle_type, orchard_effects(bundle)?));
             if let Some(payload) = orchard_auth(bundle)? {
                 auth.push((bundle_type, payload));
             }
         }
         for map in [effects, auth] {
-            compact_size(&mut out, map.len());
+            compact_size(&mut out, map.len())?;
             for (bundle_type, payload) in map {
                 out.extend([bundle_type, 0]);
-                var_bytes(&mut out, &payload);
+                var_bytes(&mut out, &payload)?;
             }
         }
         RawTransaction::parse(&out)?;
@@ -224,31 +240,41 @@ impl<'a> RawTransaction<'a> {
     }
 }
 
+/// A count or length past the largest CompactSize the protocol admits, which
+/// no decoder reads back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("a count or length exceeds the largest CompactSize")]
+pub struct CompactSizeOverflow;
+
 /// Appends the CompactSize encoding of `n`.
-pub(super) fn compact_size(out: &mut Vec<u8>, n: usize) {
-    // a usize is at most 64 bits on every supported target
-    let n = u64::try_from(n).unwrap_or(u64::MAX);
-    match (u8::try_from(n), u16::try_from(n), u32::try_from(n)) {
-        (Ok(small), _, _) if small < 0xfd => out.push(small),
-        (_, Ok(short), _) => {
+pub(super) fn compact_u32(out: &mut Vec<u8>, n: u32) -> Result<(), CompactSizeOverflow> {
+    if u64::from(n) > MAX_COMPACT_SIZE {
+        return Err(CompactSizeOverflow);
+    }
+    match (u8::try_from(n), u16::try_from(n)) {
+        (Ok(small), _) if small < 0xfd => out.push(small),
+        (_, Ok(short)) => {
             out.push(0xfd);
             out.extend(short.to_le_bytes());
         }
-        (_, _, Ok(word)) => {
-            out.push(0xfe);
-            out.extend(word.to_le_bytes());
-        }
         _ => {
-            out.push(0xff);
+            out.push(0xfe);
             out.extend(n.to_le_bytes());
         }
     }
+    Ok(())
+}
+
+/// Appends the CompactSize encoding of a count or length.
+pub(super) fn compact_size(out: &mut Vec<u8>, n: usize) -> Result<(), CompactSizeOverflow> {
+    compact_u32(out, u32::try_from(n).map_err(|_| CompactSizeOverflow)?)
 }
 
 /// Appends a CompactSize-prefixed byte string.
-fn var_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
-    compact_size(out, bytes.len());
+pub(super) fn var_bytes(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), CompactSizeOverflow> {
+    compact_size(out, bytes.len())?;
     out.extend(bytes);
+    Ok(())
 }
 
 /// Appends a v7 input's effecting data: outpoint and sequence.
@@ -260,35 +286,43 @@ fn input_effects(out: &mut Vec<u8>, input: &RawInput<'_>) {
 
 /// Appends the PQ lists as the transparent bundle serializes them: both
 /// counts always, `00 00` when empty.
-pub(super) fn pq_effects(out: &mut Vec<u8>, inputs: &[RawInput<'_>], outputs: &[RawPqOutput]) {
-    compact_size(out, inputs.len());
+pub(super) fn pq_effects(
+    out: &mut Vec<u8>,
+    inputs: &[RawInput<'_>],
+    outputs: &[RawPqOutput],
+) -> Result<(), CompactSizeOverflow> {
+    compact_size(out, inputs.len())?;
     inputs.iter().for_each(|input| input_effects(out, input));
-    compact_size(out, outputs.len());
+    compact_size(out, outputs.len())?;
     for output in outputs {
         out.extend(output.value.to_le_bytes());
         out.extend([output.format, output.scheme]);
         out.extend(output.commitment);
     }
+    Ok(())
 }
 
 /// Appends a coinbase bundle's effecting data.
-pub(super) fn coinbase_payload(out: &mut Vec<u8>, coinbase: &RawCoinbase<'_>) {
+pub(super) fn coinbase_payload(
+    out: &mut Vec<u8>,
+    coinbase: &RawCoinbase<'_>,
+) -> Result<(), CompactSizeOverflow> {
     out.extend(coinbase.block_height.to_le_bytes());
     out.extend(coinbase.block_subsidy.to_le_bytes());
-    compact_size(out, coinbase.lockbox_deposits.len());
+    compact_size(out, coinbase.lockbox_deposits.len())?;
     for (id, value) in &coinbase.lockbox_deposits {
-        // a u32 is at most 32 bits
-        compact_size(out, usize::try_from(*id).unwrap_or(usize::MAX));
+        compact_u32(out, *id)?;
         out.extend(value.to_le_bytes());
     }
-    var_bytes(out, coinbase.coinbase_data);
-    compact_size(out, coinbase.miner_signals.len());
+    var_bytes(out, coinbase.coinbase_data)?;
+    compact_size(out, coinbase.miner_signals.len())?;
     for (code, level) in &coinbase.miner_signals {
         out.extend([*code, *level]);
     }
     if let Some(digest) = coinbase.poll_digest {
         out.extend(digest);
     }
+    Ok(())
 }
 
 fn note(out: &mut Vec<u8>, note: &super::raw::RawNote<'_>) {
@@ -300,27 +334,27 @@ fn note(out: &mut Vec<u8>, note: &super::raw::RawNote<'_>) {
     out.extend(note.out);
 }
 
-fn sapling_effects(sapling: &RawSapling<'_>) -> Vec<u8> {
+fn sapling_effects(sapling: &RawSapling<'_>) -> Result<Vec<u8>, CompactSizeOverflow> {
     let mut out = Vec::new();
-    compact_size(&mut out, sapling.spends.len());
+    compact_size(&mut out, sapling.spends.len())?;
     for spend in &sapling.spends {
         out.extend(spend.cv);
         out.extend(spend.nullifier);
         out.extend(spend.rk);
     }
-    compact_size(&mut out, sapling.outputs.len());
+    compact_size(&mut out, sapling.outputs.len())?;
     for output in &sapling.outputs {
         out.extend(output.cv);
         note(&mut out, &output.note);
     }
-    out
+    Ok(out)
 }
 
 fn signature(out: &mut Vec<u8>, signature: &RawSignature<'_>) -> Result<(), EncodeError> {
     let info = signature
         .sighash_info
         .ok_or(EncodeError::MissingAuth("a signature"))?;
-    var_bytes(out, info);
+    var_bytes(out, info)?;
     out.extend(signature.signature);
     Ok(())
 }
@@ -346,9 +380,9 @@ fn sapling_auth(sapling: &RawSapling<'_>) -> Result<Option<Vec<u8>>, EncodeError
     Ok(Some(out))
 }
 
-fn orchard_effects(bundle: &RawOrchard<'_>) -> Vec<u8> {
+fn orchard_effects(bundle: &RawOrchard<'_>) -> Result<Vec<u8>, CompactSizeOverflow> {
     let mut out = Vec::new();
-    compact_size(&mut out, bundle.actions.len());
+    compact_size(&mut out, bundle.actions.len())?;
     for action in &bundle.actions {
         out.extend(action.cv);
         out.extend(action.nullifier);
@@ -356,7 +390,7 @@ fn orchard_effects(bundle: &RawOrchard<'_>) -> Vec<u8> {
         note(&mut out, &action.note);
     }
     out.push(bundle.flags);
-    out
+    Ok(out)
 }
 
 fn orchard_auth(bundle: &RawOrchard<'_>) -> Result<Option<Vec<u8>>, EncodeError> {
@@ -365,7 +399,7 @@ fn orchard_auth(bundle: &RawOrchard<'_>) -> Result<Option<Vec<u8>>, EncodeError>
     };
     let mut out = Vec::new();
     out.extend(auth.anchor);
-    var_bytes(&mut out, auth.proofs);
+    var_bytes(&mut out, auth.proofs)?;
     for sig in &auth.spend_sigs {
         signature(&mut out, sig)?;
     }

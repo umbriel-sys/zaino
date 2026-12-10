@@ -146,15 +146,13 @@ pub struct RawSprout<'a> {
 }
 
 impl RawSprout<'_> {
-    /// The JoinSplits' net value (`vpub_new - vpub_old`, summed).
-    pub fn value_balance(&self) -> i128 {
-        // each value is at most the money supply, so an i128 sum cannot overflow
-        self.joinsplits
-            .iter()
-            .map(|joinsplit| {
-                i128::from(joinsplit.vpub_new).saturating_sub(i128::from(joinsplit.vpub_old))
-            })
-            .fold(0i128, i128::saturating_add)
+    /// The JoinSplits' net value (`vpub_new - vpub_old`, summed); `None`
+    /// where the sum leaves an `i128`.
+    pub fn value_balance(&self) -> Option<i128> {
+        self.joinsplits.iter().try_fold(0i128, |total, joinsplit| {
+            let net = i128::from(joinsplit.vpub_new).checked_sub(i128::from(joinsplit.vpub_old))?;
+            total.checked_add(net)
+        })
     }
 }
 

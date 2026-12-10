@@ -99,15 +99,95 @@ impl Upgrade {
     }
 }
 
-/// Network-upgrade activation heights.
+/// The shares of each block subsidy a network's funding streams deposit
+/// into the lockboxes, in hundredths: a regtest node configured with a
+/// deferred stream from its NU6 height and an FDLDF stream from its NU8
+/// height.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LockboxStreams {
+    /// The deferred development fund lockbox's share, from NU6 (ZIP 1015).
+    pub deferred: u64,
+    /// The FDLDF lockbox's share, from NU8 (ZIP 1018).
+    pub fdldf: u64,
+}
+
+impl Default for LockboxStreams {
+    /// ZIP 1015's deferred share and no FDLDF stream.
+    fn default() -> Self {
+        Self {
+            deferred: 12,
+            fdldf: 0,
+        }
+    }
+}
+
+/// What the NU6.1 activation block disburses from the deferred lockbox
+/// (ZIP 271), in zatoshis: Zakura requires a disbursement on every network.
+pub const LOCKBOX_DISBURSEMENT: u64 = 1;
+/// The P2SH address the disbursement pays.
+pub const LOCKBOX_DISBURSEMENT_ADDRESS: &str = "t2RnBRiqrN1nW4ecZs1Fj3WWjNdnSs4kiX8";
+
+/// A schedule no validator runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScheduleError {
+    /// An upgrade is scheduled without one before it.
+    Skips {
+        /// The upgrade scheduled.
+        scheduled: Upgrade,
+        /// The earlier upgrade missing.
+        missing: Upgrade,
+    },
+    /// An upgrade activates below one before it.
+    Order {
+        /// The earlier upgrade.
+        earlier: Upgrade,
+        /// The later upgrade, scheduled below it.
+        later: Upgrade,
+    },
+    /// NU6.1 activates without a deferred lockbox funded from an earlier
+    /// NU6: its activation block could not disburse.
+    UnfundedLockbox,
+    /// The lockbox streams take more than the whole subsidy.
+    Streams(LockboxStreams),
+}
+
+impl core::fmt::Display for ScheduleError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Skips { scheduled, missing } => write!(
+                f,
+                "{} is scheduled without {}",
+                scheduled.name(),
+                missing.name()
+            ),
+            Self::Order { earlier, later } => {
+                write!(f, "{} activates below {}", later.name(), earlier.name())
+            }
+            Self::UnfundedLockbox => write!(
+                f,
+                "NU6.1 needs NU6 at a lower height and a deferred lockbox stream"
+            ),
+            Self::Streams(streams) => write!(
+                f,
+                "lockbox streams of {} and {} hundredths exceed the subsidy",
+                streams.deferred, streams.fdldf
+            ),
+        }
+    }
+}
+
+/// A network's consensus schedule: its upgrade activation heights and its
+/// lockbox funding streams.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Activations {
     heights: Vec<(Upgrade, u32)>,
+    streams: LockboxStreams,
 }
 
 impl Default for Activations {
-    /// Every upgrade through NU6.2 at height 1, as a regtest node runs:
-    /// genesis is pre-Overwinter; Sapling and Orchard active, no Ironwood.
+    /// [`Activations::through`] NU6.2 from height 1, as a regtest node
+    /// runs: genesis is pre-Overwinter; Sapling and Orchard active, no
+    /// Ironwood.
     fn default() -> Self {
         Self::through(Upgrade::Nu6_2, 1)
     }
@@ -118,17 +198,94 @@ impl Activations {
     pub fn none() -> Self {
         Self {
             heights: Vec::new(),
+            streams: LockboxStreams::default(),
         }
     }
 
-    /// Every upgrade up to and including `last` at `height`.
+    /// The same schedule with `streams`.
+    pub fn with_lockbox_streams(self, streams: LockboxStreams) -> Self {
+        Self { streams, ..self }
+    }
+
+    /// The height `upgrade` itself activates at.
+    pub fn activation(&self, upgrade: Upgrade) -> Option<u32> {
+        let scheduled = self.heights.iter().find(|(at, _)| *at == upgrade);
+        scheduled.map(|(_, height)| *height)
+    }
+
+    /// Whether zebrad and Zakura would both run the schedule: every upgrade
+    /// below the last scheduled one is scheduled, none below one before it,
+    /// and NU6.1 follows an NU6 that funds the deferred lockbox, so its
+    /// activation block can disburse [`LOCKBOX_DISBURSEMENT`].
+    pub fn validate(&self) -> Result<(), ScheduleError> {
+        let mut earlier: Option<(Upgrade, Option<u32>)> = None;
+        for upgrade in Upgrade::ALL {
+            let at = self.activation(upgrade);
+            match (earlier, at) {
+                (Some((missing, None)), Some(_)) => {
+                    return Err(ScheduleError::Skips {
+                        scheduled: upgrade,
+                        missing,
+                    })
+                }
+                (Some((before, Some(below))), Some(at)) if at < below => {
+                    return Err(ScheduleError::Order {
+                        earlier: before,
+                        later: upgrade,
+                    })
+                }
+                _ => {}
+            }
+            earlier = Some((upgrade, at));
+        }
+        let streams = self.streams;
+        let shares = streams.deferred.checked_add(streams.fdldf);
+        if shares.is_none_or(|shares| shares > 100) {
+            return Err(ScheduleError::Streams(streams));
+        }
+        let funded = |nu6_1: u32| {
+            streams.deferred > 0 && self.activation(Upgrade::Nu6).is_some_and(|nu6| nu6 < nu6_1)
+        };
+        match self.activation(Upgrade::Nu6_1) {
+            Some(nu6_1) if !funded(nu6_1) => Err(ScheduleError::UnfundedLockbox),
+            _ => Ok(()),
+        }
+    }
+
+    /// The lockbox funding streams.
+    pub fn lockbox_streams(&self) -> LockboxStreams {
+        self.streams
+    }
+
+    /// The first height at which `upgrade` or a later one is in force.
+    pub fn since(&self, upgrade: Upgrade) -> Option<u32> {
+        self.heights
+            .iter()
+            .filter(|(scheduled, _)| *scheduled >= upgrade)
+            .map(|(_, height)| *height)
+            .min()
+    }
+
+    /// Whether `upgrade` or a later one is in force at `height`.
+    pub fn from(&self, upgrade: Upgrade, height: u32) -> bool {
+        self.in_force(height).is_some_and(|now| now >= upgrade)
+    }
+
+    /// Every upgrade up to and including `last`: through NU6 at `height`,
+    /// and from NU6.1 at the height above it, once NU6 has funded the
+    /// lockbox NU6.1's activation block disburses from.
     pub fn through(last: Upgrade, height: u32) -> Self {
+        let at = |upgrade: Upgrade| match upgrade >= Upgrade::Nu6_1 {
+            true => height.saturating_add(1),
+            false => height,
+        };
         Self {
             heights: Upgrade::ALL
                 .into_iter()
                 .filter(|upgrade| *upgrade <= last)
-                .map(|upgrade| (upgrade, height))
+                .map(|upgrade| (upgrade, at(upgrade)))
                 .collect(),
+            streams: LockboxStreams::default(),
         }
     }
 
@@ -181,9 +338,10 @@ impl Activations {
         }
     }
 
-    /// The schedule a validator reported.
+    /// The schedule a validator reported, with no lockbox streams.
     pub(crate) fn of_upgrades(upgrades: &[NetworkUpgradeInfo]) -> Self {
         Self {
+            streams: LockboxStreams::default(),
             heights: Upgrade::ALL
                 .into_iter()
                 .filter_map(|upgrade| {

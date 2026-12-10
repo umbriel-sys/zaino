@@ -27,9 +27,9 @@ use zaino_indexes::{
 };
 use zaino_persistence::BackendReader;
 use zaino_primitives::types::{
-    AbsoluteChainWork, BlockHash, BlockRef, BlockTxPosition, ChainMetadata, CompactBlock,
+    AbsoluteChainWork, BlockHash, BlockRef, BlockTxPosition, ChainMetadata, CoinKey, CompactBlock,
     ConsensusBranchId, Height, Network, Outpoint, PoolFrontier, ShieldedPool, SubtreeRoot,
-    TransactionId, TransparentData, TransparentOutput, TreeRoot, TreeRoots, TreeSize,
+    TransactionId, TransparentCoin, TransparentData, TreeRoot, TreeRoots, TreeSize,
 };
 
 /// Blocks per compact chunk read on the blocking pool.
@@ -413,7 +413,12 @@ impl<R: BackendReader> Snapshot<R> {
                 let txid = self
                     .txid_at(spender.position, capability)?
                     .ok_or_else(|| missing(IndexId::Txids, format!("{:?}", spender.position)))?;
-                Ok(Some(SpenderRef::new(spender.position, txid, spender.input)))
+                Ok(Some(SpenderRef::new(
+                    spender.position,
+                    txid,
+                    spender.input,
+                    spender.list,
+                )))
             })
             .collect()
     }
@@ -421,7 +426,7 @@ impl<R: BackendReader> Snapshot<R> {
     fn outputs_by_outpoint(
         &self,
         outpoints: &[Outpoint],
-    ) -> Result<Vec<Option<TransparentOutput>>, ChainStoreError> {
+    ) -> Result<Vec<Option<TransparentCoin>>, ChainStoreError> {
         let capability = StoreCapability::SpentOutputs;
         let mut txids: Vec<TransactionId> =
             outpoints.iter().map(|outpoint| outpoint.txid).collect();
@@ -538,23 +543,38 @@ impl<R: BackendReader> Snapshot<R> {
                     };
                     match event.kind {
                         address_history::EventKind::Received => {
-                            let output = io
-                                .and_then(|io| tx.outputs.get(io))
-                                .ok_or_else(|| absent("output"))?;
+                            // the shared outpoint index: legacy outputs,
+                            // then PQ outputs
+                            let output = match address {
+                                CoinKey::Legacy(_) => io
+                                    .and_then(|io| tx.outputs.get(io))
+                                    .cloned()
+                                    .map(TransparentCoin::Legacy),
+                                CoinKey::Pq(_) => io
+                                    .and_then(|io| io.checked_sub(tx.outputs.len()))
+                                    .and_then(|io| tx.pq_outputs.get(io))
+                                    .copied()
+                                    .map(TransparentCoin::Pq),
+                            };
                             effects.outputs.push(LocatedOutput {
                                 address: *address,
                                 outpoint: Outpoint {
                                     txid,
                                     index: event.index,
                                 },
-                                output: output.clone(),
+                                output: output.ok_or_else(|| absent("output"))?,
                                 position: event.position,
                                 txid,
                             })
                         }
                         address_history::EventKind::Spent => {
+                            // a spend's index is in its own input list
+                            let inputs = match address {
+                                CoinKey::Legacy(_) => &tx.inputs,
+                                CoinKey::Pq(_) => &tx.pq_inputs,
+                            };
                             let input = io
-                                .and_then(|io| tx.inputs.get(io))
+                                .and_then(|io| inputs.get(io))
                                 .ok_or_else(|| absent("input"))?;
                             effects.spends.push(LocatedSpend {
                                 address: *address,
@@ -847,7 +867,7 @@ impl<R: BackendReader + Sync + 'static> SpentOutputIndex for StoreReader<R> {
     async fn outputs_by_outpoint(
         &self,
         outpoints: &[Outpoint],
-    ) -> Result<Vec<Option<TransparentOutput>>, ChainStoreError> {
+    ) -> Result<Vec<Option<TransparentCoin>>, ChainStoreError> {
         timed("outputs_by_outpoint", || {
             self.snapshot.outputs_by_outpoint(outpoints)
         })

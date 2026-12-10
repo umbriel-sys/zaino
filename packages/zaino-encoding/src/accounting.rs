@@ -30,15 +30,7 @@ pub enum AccountingError {
 /// The coin output `index` of `transparent` creates, in the one outpoint
 /// space both kinds share: legacy outputs first, then PQ outputs (ZIP 273).
 pub fn coin(transparent: &TransparentData, index: u32) -> Option<TransparentCoin> {
-    let index = usize::try_from(index).ok()?;
-    match transparent.outputs.get(index) {
-        Some(output) => Some(TransparentCoin::Legacy(output.clone())),
-        None => {
-            let index = index.checked_sub(transparent.outputs.len())?;
-            let output = transparent.pq_outputs.get(index)?;
-            Some(TransparentCoin::Pq(*output))
-        }
-    }
+    transparent.coin(index)
 }
 
 /// The transparent bundle's change to the transaction's value pool: what
@@ -53,7 +45,8 @@ pub fn transparent_delta(
     let inputs = transparent
         .inputs
         .len()
-        .saturating_add(transparent.pq_inputs.len());
+        .checked_add(transparent.pq_inputs.len())
+        .ok_or(AccountingError::Overflow)?;
     if spent.len() != inputs {
         return Err(AccountingError::SpentCoins {
             inputs,

@@ -4,7 +4,7 @@
 //! shape depends on which was asked, so both are modelled here rather than
 //! being flattened into one type with optional fields.
 
-use crate::types::{AddressDelta, BlockRef, TransparentAddress};
+use crate::types::{AddressDelta, BlockRef, CoinAddress};
 
 /// What was asked of `getaddressdeltas`.
 ///
@@ -19,12 +19,12 @@ pub enum AddressDeltasRequest {
     /// Deltas for one address across the whole chain.
     ///
     /// Answered with [`AddressDeltas::Simple`].
-    Address(TransparentAddress),
+    Address(CoinAddress),
 
     /// Deltas for several addresses over a height range.
     Filtered {
-        /// Addresses to report on.
-        addresses: Vec<TransparentAddress>,
+        /// Addresses to report on: legacy addresses and PQ lookup addresses.
+        addresses: Vec<CoinAddress>,
         /// First height to include. `0` means "from the genesis block".
         start: u32,
         /// Last height to include. `0` means "to the chain tip".

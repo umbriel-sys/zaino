@@ -6,16 +6,17 @@ mod common;
 
 use common::{chain, height, rig, TIP};
 use zaino_chain::{AddressRead as _, ChainView as _, ChainViewConfig, ChainViewError};
-use zaino_primitives::types::{Height, Network, TransparentAddress};
+use zaino_primitives::types::{CoinAddress, Height, Network, TransparentAddress};
 use zaino_source::UtxoPage;
 use zaino_source_mock::{address_of, MockChain, MINER_SCRIPT, RECIPIENT_SCRIPT};
 
 /// The store's tip: below it the store answers, above it the head.
 const STORE_TOP: u32 = TIP - 50;
 
-fn address(script: &[u8], network: Network) -> TransparentAddress {
+fn address(script: &[u8], network: Network) -> CoinAddress {
     TransparentAddress::try_new(address_of(script, network).expect("a standard script"))
         .expect("a valid address")
+        .into()
 }
 
 const ADDRESS_PORTS: [&str; 4] = [

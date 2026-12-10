@@ -137,7 +137,7 @@ pub(crate) fn branch_id(
 /// the count) and is served as an invalid argument.
 pub(crate) fn checked_addresses(
     request: &impl zebra_rpc::methods::ValidateAddresses,
-) -> Result<Vec<domain::TransparentAddress>, ChainIndexError> {
+) -> Result<Vec<domain::CoinAddress>, ChainIndexError> {
     request
         .valid_addresses()
         .map_err(|error| {
@@ -149,6 +149,7 @@ pub(crate) fn checked_addresses(
         .into_iter()
         .map(|address| {
             domain::TransparentAddress::try_new(address.to_string())
+                .map(domain::CoinAddress::Legacy)
                 .map_err(ChainIndexError::validator_rejected)
         })
         .collect()
@@ -220,6 +221,7 @@ mod tests {
             spender(SpendStatus::SpentBy {
                 txid: domain::TransactionId::from([4; 32]),
                 input_index: 0,
+                list: domain::InputList::Legacy,
                 height: domain::Height::GENESIS,
             })
             .expect("spent"),

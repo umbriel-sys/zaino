@@ -192,7 +192,10 @@ consumer rebasing the recent window's work onto the finalised chain needs.
 
 `TransparentHistoryIndex::address_effects` reads at most the query's `limit`
 rows (receives and spends together) and past it refuses with
-`ChainStoreError::TooManyRows` before more is held.
+`ChainStoreError::TooManyRows` before more is held. A query names `CoinKey`s:
+an address's key, or a PQ coin's scheme and commitment (ZIP 273). A
+`LocatedOutput` is a `TransparentCoin` of its key's kind; a PQ spend's
+`input_index` is its place among the transaction's PQ inputs.
 
 Writing goes through `ChainStoreIngest::build_to` and nothing else: the store
 fetches every block from its own validator. No consumer hands it blocks, so no
@@ -348,9 +351,11 @@ reader added everywhere.
 
 `outpoint_spenders` and `outputs_by_outpoint` take slices because the call
 sites they replaced looped a singular form with one `await` per input.
-`outputs_by_outpoint` answers the outputs as the chain holds them (value and
-script), which is what a fold running above the store reads for inputs
-spending below it. Ask once:
+`outputs_by_outpoint` answers the coins as the chain holds them (a legacy
+output's value and script, or a PQ output's value and lock), which is what a
+fold running above the store reads for inputs spending below it. A
+`SpenderRef` names the input list that spent the outpoint: a PQ coin is spent
+by a PQ input, numbered within the PQ inputs. Ask once:
 
 ```rust
 // The answer is positional: `spenders[i]` is the spender of `outpoints[i]`,

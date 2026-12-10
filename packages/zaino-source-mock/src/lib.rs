@@ -22,16 +22,21 @@ pub mod contract;
 mod encode;
 mod ports;
 mod schedule;
+mod subsidy;
 mod tree;
 mod v7;
 
 pub use block::{MockBlock, PoolTrees, RawBlock, Spendable};
 pub use builder::{
     legacy_tree, next_block, p2pkh, BlockSpec, ChainBuilder, ACTIONS_PER_BLOCK, COINBASE_MATURITY,
-    COINBASE_OUTPUT, FAN, MINER_SCRIPT, RECIPIENT_SCRIPT, SAPLING_PER_BLOCK,
+    FAN, MINER_SCRIPT, RECIPIENT_SCRIPT, SAPLING_PER_BLOCK,
 };
 pub use chain::{Call, CallArg, Mempool, MockChain, NodeFacts};
-pub use schedule::{Activations, Upgrade};
+pub use schedule::{
+    Activations, LockboxStreams, ScheduleError, Upgrade, LOCKBOX_DISBURSEMENT,
+    LOCKBOX_DISBURSEMENT_ADDRESS,
+};
+pub use subsidy::SubsidyError;
 pub use v7::{undefined_pq_pair_transaction, DEFERRED_LOCKBOX, FDLDF_LOCKBOX};
 
 /// The address a standard script pays, encoded for `network` (`None` for a
@@ -40,6 +45,8 @@ pub fn address_of(script: &[u8], network: zaino_primitives::types::Network) -> O
     ports::address_of(script, network)
 }
 
+#[cfg(test)]
+mod subsidy_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

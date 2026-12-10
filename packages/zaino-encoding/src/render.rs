@@ -213,18 +213,31 @@ pub fn render_transaction(
         value_balance: Some(
             SignedZatoshis::try_new(raw.sapling.value_balance).map_err(DecodeError::from)?,
         ),
-        size: u64::try_from(bytes.len()).ok(),
+        size: Some(
+            u64::try_from(bytes.len()).map_err(|_| DecodeError::OutOfRange("transaction size"))?,
+        ),
         time,
-        txid: TransactionId::from(raw.txid()),
-        auth_digest: raw.branch_id.map(|_| reversed(raw.auth_digest())),
+        txid: TransactionId::from(raw.txid().map_err(DecodeError::from)?),
+        // before v5 the validators write no `authdigest`
+        auth_digest: match raw.branch_id {
+            Some(_) => Some(reversed(raw.auth_digest().map_err(DecodeError::from)?)),
+            None => None,
+        },
         overwintered,
         version: raw.header & 0x7fff_ffff,
         version_group_id: raw.version_group_id.map(|id| id.to_be_bytes().to_vec()),
-        // a v7 transaction without transparent inputs has no lock time: 0
-        lock_time: raw.lock_time.unwrap_or_default(),
+        lock_time: match (raw.lock_time, &raw.v7) {
+            (Some(lock_time), _) => lock_time,
+            // ZIP 248: a v7 transaction without transparent inputs has no
+            // lock time field, and its lock time is 0
+            (None, Some(_)) => 0,
+            (None, None) => return Err(DecodeError::OutOfRange("lock time").into()),
+        },
+        // the validators write `expiryheight` for Overwinter and later
         expiry_height: match (overwintered, raw.expiry_height) {
             (true, Some(height)) => Some(Height::try_from(height).map_err(DecodeError::from)?),
-            _ => None,
+            (true, None) => return Err(DecodeError::OutOfRange("expiry height").into()),
+            (false, _) => None,
         },
         block_hash,
         block_time: time,
@@ -450,7 +463,8 @@ fn parameter_set(format: u8, scheme: u8) -> Result<&'static str, RenderError> {
 
 /// PQ outputs, numbered after the legacy outputs.
 fn pq_outputs(raw: &RawTransaction<'_>) -> Result<Vec<PqOutputVerbose>, RenderError> {
-    let first = u32::try_from(raw.outputs.len()).unwrap_or(u32::MAX);
+    let first =
+        u32::try_from(raw.outputs.len()).map_err(|_| DecodeError::OutOfRange("output count"))?;
     (first..)
         .zip(&raw.pq_outputs)
         .map(|(n, output)| {

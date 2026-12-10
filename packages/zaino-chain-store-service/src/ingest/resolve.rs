@@ -16,8 +16,9 @@ use tokio::sync::watch;
 use zaino_chain_store::ChainStoreSourceError;
 use zaino_indexes::{transparent, txid_location, FoldBlockParts};
 use zaino_persistence::Backend;
-use zaino_primitives::types::TransparentOutput;
-use zaino_primitives::types::{BlockRef, BlockTxPosition, Height, Outpoint, TransactionId};
+use zaino_primitives::types::{
+    BlockRef, BlockTxPosition, Height, Outpoint, TransactionId, TransparentCoin,
+};
 
 use crate::assemble::inconsistent;
 
@@ -31,7 +32,7 @@ pub(super) struct Source<B> {
 pub(super) struct Resolver<B> {
     location: Source<B>,
     transparent: Source<B>,
-    in_flight: HashMap<Outpoint, TransparentOutput>,
+    in_flight: HashMap<Outpoint, TransparentCoin>,
     /// The outputs each in-flight block created, oldest first.
     created: VecDeque<(Height, Vec<Outpoint>)>,
 }
@@ -40,9 +41,9 @@ pub(super) struct Resolver<B> {
 /// inputs left to read from the store.
 pub(super) struct Claimed {
     parts: FoldBlockParts,
-    /// Per transaction, each input's prevout where known; `None`: this
-    /// block's prevouts are not needed.
-    found: Option<Vec<Vec<Option<TransparentOutput>>>>,
+    /// Per transaction, each input's spent coin where known, legacy inputs
+    /// then PQ inputs; `None`: this block's prevouts are not needed.
+    found: Option<Vec<Vec<Option<TransparentCoin>>>>,
     /// (transaction, input, outpoint) of each input the map did not answer.
     wanted: Vec<(usize, usize, Outpoint)>,
 }
@@ -88,13 +89,15 @@ impl<B: Backend> Resolver<B> {
     pub(super) fn claim(&mut self, parts: FoldBlockParts, needed: bool) -> Claimed {
         self.evict();
         let mut here = HashMap::new();
-        let mut found: Vec<Vec<Option<TransparentOutput>>> = Vec::new();
+        let mut found: Vec<Vec<Option<TransparentCoin>>> = Vec::new();
         let mut wanted: Vec<(usize, usize, Outpoint)> = Vec::new();
         for (at, tx) in parts.transactions.iter().enumerate() {
             let compact = tx.compact();
             if needed {
-                let mut prevouts = Vec::with_capacity(compact.transparent_inputs.len());
-                for (input, spent) in compact.transparent_inputs.iter().enumerate() {
+                // legacy inputs then PQ inputs, as `FoldTx::with_coins` pairs them
+                let inputs = compact.transparent_inputs.iter().chain(&compact.pq_inputs);
+                let mut prevouts = Vec::new();
+                for (input, spent) in inputs.enumerate() {
                     let outpoint = Outpoint {
                         txid: spent.prev_txid,
                         index: spent.prev_index,
@@ -114,7 +117,14 @@ impl<B: Backend> Resolver<B> {
                     txid: compact.txid,
                     index,
                 };
-                here.insert(outpoint, output.clone());
+                here.insert(outpoint, TransparentCoin::Legacy(output.clone()));
+            }
+            for pq in &compact.pq_outputs {
+                let outpoint = Outpoint {
+                    txid: compact.txid,
+                    index: pq.index,
+                };
+                here.insert(outpoint, TransparentCoin::Pq(pq.output));
             }
         }
         let created = here.keys().copied().collect();
@@ -179,7 +189,8 @@ impl<B: Backend> Lookup<B> {
                     .ok_or_else(|| {
                         ChainStoreSourceError::inconsistent_data("a prevout left unresolved")
                     })?;
-                tx.with_prevouts(prevouts).map_err(inconsistent)
+                // a coin of the other kind is the validator's inconsistency
+                tx.with_coins(prevouts).map_err(inconsistent)
             })
             .collect::<Result<_, _>>()?;
         Ok(parts)
@@ -192,7 +203,7 @@ impl<B: Backend> Lookup<B> {
     fn stored(
         &self,
         outpoints: impl Iterator<Item = Outpoint> + Clone,
-    ) -> Result<Vec<TransparentOutput>, ChainStoreSourceError> {
+    ) -> Result<Vec<TransparentCoin>, ChainStoreSourceError> {
         let mut txids: Vec<TransactionId> =
             outpoints.clone().map(|outpoint| outpoint.txid).collect();
         if txids.is_empty() {
@@ -251,6 +262,7 @@ fn store_read(error: impl std::error::Error + Send + Sync + 'static) -> ChainSto
 mod tests {
     use zaino_indexes::{FoldBlock, IndexId, IndexState};
     use zaino_persistence::{in_memory::InMemoryBackend, BackendWriter as _};
+    use zaino_primitives::types::TransparentOutput;
 
     use super::*;
     use crate::assemble::assemble;

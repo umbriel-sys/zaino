@@ -34,7 +34,7 @@ use tokio::sync::watch;
 use zaino_component::StatusSource;
 use zaino_primitives::types::{
     AbsoluteChainWork, BlockHash, BlockTxPosition, CompactBlock, Height, Network, Outpoint,
-    PoolFrontier, ShieldedPool, SubtreeRoot, TransactionId, TransparentOutput, TreeRoots,
+    PoolFrontier, ShieldedPool, SubtreeRoot, TransactionId, TransparentCoin, TreeRoots,
 };
 
 use crate::block::{PoolFilter, StoredHeader};
@@ -264,15 +264,16 @@ pub trait SpentOutputIndex: ChainStoreReader {
         outpoints: &[Outpoint],
     ) -> impl Future<Output = Result<Vec<Option<SpenderRef>>, ChainStoreError>> + Send;
 
-    /// The outputs `outpoints` name, in the order asked, as the chain holds
-    /// them: value and script. `None` when the store does not hold the
+    /// The coins `outpoints` name, in the order asked, as the chain holds
+    /// them: a legacy output's value and script, or a PQ output's value and
+    /// lock. `None` when the store does not hold the
     /// creating transaction. Batched for the same reason as
     /// [`Self::outpoint_spenders`]; what a fold running above this store reads
     /// for the inputs that spend below it.
     fn outputs_by_outpoint(
         &self,
         outpoints: &[Outpoint],
-    ) -> impl Future<Output = Result<Vec<Option<TransparentOutput>>, ChainStoreError>> + Send;
+    ) -> impl Future<Output = Result<Vec<Option<TransparentCoin>>, ChainStoreError>> + Send;
 }
 
 /// The store's running totals over the unspent transparent output set.

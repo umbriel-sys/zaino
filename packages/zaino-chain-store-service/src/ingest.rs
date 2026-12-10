@@ -323,6 +323,8 @@ const TX_BYTES: usize = 128;
 /// Bytes per transparent input (outpoint), Sapling nullifier, Sapling output
 /// and Orchard-shaped action.
 const INPUT_BYTES: usize = 36;
+/// Bytes of a PQ output: value, format, scheme, commitment.
+const PQ_OUTPUT_BYTES: usize = 42;
 const NULLIFIER_BYTES: usize = 32;
 const SAPLING_OUTPUT_BYTES: usize = 116;
 const ACTION_BYTES: usize = 148;
@@ -347,6 +349,9 @@ fn tx_weight(tx: &FoldTx) -> usize {
         counted(compact.transparent_inputs.len(), INPUT_BYTES),
         outputs(&compact.transparent_outputs),
         tx.prevouts().map_or(0, outputs),
+        counted(compact.pq_inputs.len(), INPUT_BYTES),
+        counted(compact.pq_outputs.len(), PQ_OUTPUT_BYTES),
+        counted(tx.pq_prevouts().map_or(0, <[_]>::len), PQ_OUTPUT_BYTES),
         counted(compact.sapling_nullifiers.len(), NULLIFIER_BYTES),
         counted(compact.sapling_outputs.len(), SAPLING_OUTPUT_BYTES),
         counted(

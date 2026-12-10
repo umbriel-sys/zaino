@@ -927,8 +927,9 @@ mod core {
         let entry = subscriber.get_transaction(&txid(1)).expect("admitted");
         assert_eq!(entry.compact.txid, txid(1));
         assert_eq!(entry.compact.transparent_inputs.len(), 1);
-        assert_eq!(snapshot.spender(&spent_by(1)), Some((txid(1), 0)));
-        assert_eq!(snapshot.spender(&spent_by(2)), Some((txid(2), 0)));
+        let legacy = zaino_primitives::types::InputList::Legacy;
+        assert_eq!(snapshot.spender(&spent_by(1)), Some((txid(1), 0, legacy)));
+        assert_eq!(snapshot.spender(&spent_by(2)), Some((txid(2), 0, legacy)));
         assert_eq!(snapshot.spender(&spent_by(3)), None);
         assert!(snapshot.memory_bytes() > snapshot.raw_bytes());
 

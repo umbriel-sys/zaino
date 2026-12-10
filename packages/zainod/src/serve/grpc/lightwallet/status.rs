@@ -122,6 +122,8 @@ impl Refusal {
             | ServiceError::ComponentFailed(_)) => Self::new(Kind::Unavailable, error.to_string()),
             error @ (ServiceError::MissingBlock(_)
             | ServiceError::MissingPrevout { .. }
+            | ServiceError::PrevoutKind { .. }
+            | ServiceError::PqAddress(_)
             | ServiceError::AmountOutOfRange { .. }
             | ServiceError::HeightOverflow(_)
             | ServiceError::SpendCountMismatch { .. }

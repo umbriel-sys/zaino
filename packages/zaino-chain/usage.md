@@ -111,8 +111,15 @@ held, never truncated (K-01). `address_utxos` takes a `UtxoPage`: the start
 height filter runs before the cap, so a client pages through a large address
 as zebrad allows.
 
-`PrevoutRead::previous_outputs` answers the output each outpoint names (value
-and script) from Zaino's own indexes: the window's blocks, else the store's
+The address reads take `CoinAddress`es: a legacy address or a PQ lookup
+address (ZIP 273), mixed freely. A PQ coin's UTXO carries its PQ lock in
+place of a script; a PQ credit is indexed by its outpoint index and a PQ
+debit by its place among the spender's PQ inputs. Where one index holds
+several events, a credit leads a debit and a legacy input a PQ input.
+`SpendStatus::SpentBy::list` names the input list that spent an outpoint.
+
+`PrevoutRead::previous_outputs` answers the coin each outpoint names (a
+legacy output or a PQ output) from Zaino's own indexes: the window's blocks, else the store's
 I-03 + I-04. Local only, so a hole is refused; `ChainCapability::Prevouts`
 reports it, gated as spend status.
 

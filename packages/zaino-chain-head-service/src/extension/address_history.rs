@@ -11,7 +11,7 @@ use zaino_chain_head::transparent::{
 };
 use zaino_chain_head::ChainHeadError;
 use zaino_indexes::address_history::{self, AddressHistory as Index, EventKind};
-use zaino_primitives::types::{BlockRef, Outpoint, TxIndex};
+use zaino_primitives::types::{BlockRef, CoinKey, Outpoint, TransparentCoin, TxIndex};
 
 use super::folded::Folded;
 use super::transactions::Transactions;
@@ -92,7 +92,18 @@ impl AddressHistory {
                     let tx_index = TxIndex::from(event.position.tx_index);
                     match event.kind {
                         EventKind::Received => {
-                            let output = tx.transparent.outputs.get(index).ok_or_else(unheld)?;
+                            // the shared outpoint index, of the key's kind
+                            let coin = tx
+                                .transparent
+                                .coin(event.index)
+                                .filter(|coin| {
+                                    matches!(
+                                        (coin, address),
+                                        (TransparentCoin::Legacy(_), CoinKey::Legacy(_))
+                                            | (TransparentCoin::Pq(_), CoinKey::Pq(_))
+                                    )
+                                })
+                                .ok_or_else(unheld)?;
                             effects.outputs.push(LocatedTransparentOutput {
                                 address: *address,
                                 outpoint: Outpoint {
@@ -100,13 +111,18 @@ impl AddressHistory {
                                     index: event.index,
                                 },
                                 value: event.value,
-                                script: output.script.clone(),
+                                lock: coin.lock(),
                                 block: block.reference,
                                 tx_index,
                             });
                         }
                         EventKind::Spent => {
-                            let input = tx.transparent.inputs.get(index).ok_or_else(unheld)?;
+                            // a spend's index is in its own input list
+                            let inputs = match address {
+                                CoinKey::Legacy(_) => &tx.transparent.inputs,
+                                CoinKey::Pq(_) => &tx.transparent.pq_inputs,
+                            };
+                            let input = inputs.get(index).ok_or_else(unheld)?;
                             effects.spends.push(LocatedTransparentSpend {
                                 address: *address,
                                 outpoint: Outpoint {

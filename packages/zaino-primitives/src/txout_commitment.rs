@@ -13,7 +13,7 @@
 use blake2::digest::consts::U32;
 use blake2::{Blake2b, Digest as _};
 
-use crate::types::{Outpoint, ScriptType, TransparentAddressKey, Zatoshis};
+use crate::types::{Outpoint, PqOutput, ScriptType, TransparentAddressKey, Zatoshis};
 
 /// Domain separator prepended to every entry before hashing.
 pub const TXOUT_SET_DOMAIN_TAG: &[u8; 16] = b"ZcashTxOutSet___";
@@ -21,6 +21,41 @@ pub const TXOUT_SET_DOMAIN_TAG: &[u8; 16] = b"ZcashTxOutSet___";
 /// One entry's canonical length:
 /// `txid (32) + output index (4) + value (8) + address hash (20) + script tag (1)`.
 pub const TXOUT_SET_ENTRY_LEN: u64 = 32 + 4 + 8 + 20 + 1;
+
+/// Domain separator of a PQ coin's entry: a PQ coin can never hash as a
+/// legacy one.
+pub const TXOUT_SET_PQ_DOMAIN_TAG: &[u8; 16] = b"ZcashTxOutSetPQ_";
+
+/// A PQ entry's canonical length: `txid (32) + output index (4) + value (8)
+/// + format (1) + scheme (1) + commitment (32)`. Contract, as
+/// [`TXOUT_SET_ENTRY_LEN`] is.
+pub const TXOUT_SET_PQ_ENTRY_LEN: u64 = 32 + 4 + 8 + 1 + 1 + 32;
+
+/// A PQ coin's canonical entry: the hash preimage after its domain tag.
+pub fn canonical_pq_entry(
+    outpoint: &Outpoint,
+    output: &PqOutput,
+) -> [u8; TXOUT_SET_PQ_ENTRY_LEN as usize] {
+    let mut entry = [0u8; TXOUT_SET_PQ_ENTRY_LEN as usize];
+    let (head, rest) = entry.split_at_mut(32);
+    head.copy_from_slice(&<[u8; 32]>::from(outpoint.txid));
+    let (at, rest) = rest.split_at_mut(4);
+    at.copy_from_slice(&outpoint.index.to_le_bytes());
+    let (amount, rest) = rest.split_at_mut(8);
+    amount.copy_from_slice(&u64::from(output.value).to_le_bytes());
+    let (header, commitment) = rest.split_at_mut(2);
+    header.copy_from_slice(&[output.lock.format, output.lock.scheme]);
+    commitment.copy_from_slice(&output.lock.commitment);
+    entry
+}
+
+/// A PQ coin's digest.
+pub fn pq_entry_digest(outpoint: &Outpoint, output: &PqOutput) -> [u8; 32] {
+    let mut hasher = Blake2b::<U32>::new();
+    hasher.update(TXOUT_SET_PQ_DOMAIN_TAG);
+    hasher.update(canonical_pq_entry(outpoint, output));
+    hasher.finalize().into()
+}
 
 /// The commitment's tag for a script form; fixed, not the enum's order.
 pub const fn script_type_tag(script_type: ScriptType) -> u8 {
@@ -142,7 +177,8 @@ pub struct TxOutSetAccumulator {
     pub transactions: u64,
     /// Unspent transparent outputs.
     pub transaction_outputs: u64,
-    /// `transaction_outputs * TXOUT_SET_ENTRY_LEN`.
+    /// Each legacy output's [`TXOUT_SET_ENTRY_LEN`] and each PQ coin's
+    /// [`TXOUT_SET_PQ_ENTRY_LEN`].
     pub bytes_serialized: u64,
     /// The multiset commitment.
     pub hash_serialized: [u8; 32],
@@ -193,14 +229,51 @@ impl TxOutSetAccumulator {
         value: u64,
         delta: Delta,
     ) -> Result<(), TxOutSetError> {
+        self.apply_sized_entry(digest, value, TXOUT_SET_ENTRY_LEN, delta)
+    }
+
+    /// One PQ output by its precomputed [`pq_entry_digest`].
+    pub fn apply_pq_entry(
+        &mut self,
+        digest: &[u8; 32],
+        value: u64,
+        delta: Delta,
+    ) -> Result<(), TxOutSetError> {
+        self.apply_sized_entry(digest, value, TXOUT_SET_PQ_ENTRY_LEN, delta)
+    }
+
+    /// A PQ coin joining the set. No PQ coin is excluded: the
+    /// unspendable-script rule reads a script, and a PQ coin has none.
+    pub fn apply_added_pq_output(
+        &mut self,
+        outpoint: &Outpoint,
+        output: &PqOutput,
+    ) -> Result<(), TxOutSetError> {
+        let digest = pq_entry_digest(outpoint, output);
+        self.apply_pq_entry(&digest, u64::from(output.value), Delta::Added)
+    }
+
+    /// A PQ coin leaving the set.
+    pub fn apply_removed_pq_output(
+        &mut self,
+        outpoint: &Outpoint,
+        output: &PqOutput,
+    ) -> Result<(), TxOutSetError> {
+        let digest = pq_entry_digest(outpoint, output);
+        self.apply_pq_entry(&digest, u64::from(output.value), Delta::Removed)
+    }
+
+    fn apply_sized_entry(
+        &mut self,
+        digest: &[u8; 32],
+        value: u64,
+        entry_len: u64,
+        delta: Delta,
+    ) -> Result<(), TxOutSetError> {
         self.xor_in(digest);
         self.transaction_outputs =
             delta.step(self.transaction_outputs, 1, "transaction_outputs")?;
-        self.bytes_serialized = delta.step(
-            self.bytes_serialized,
-            TXOUT_SET_ENTRY_LEN,
-            "bytes_serialized",
-        )?;
+        self.bytes_serialized = delta.step(self.bytes_serialized, entry_len, "bytes_serialized")?;
         self.total_zatoshis = delta.step(self.total_zatoshis, value, "total_zatoshis")?;
         Ok(())
     }
@@ -287,6 +360,47 @@ mod tests {
 
     fn address(script_type: ScriptType) -> TransparentAddressKey {
         TransparentAddressKey::new([0xbb; 20], script_type)
+    }
+
+    /// The PQ entry layout, byte by byte, its own domain, and its length in
+    /// `bytes_serialized`: the contract.
+    #[test]
+    fn the_pq_entry_layout_is_fixed() {
+        use crate::types::PqLock;
+        let output = PqOutput {
+            value: value(),
+            lock: PqLock {
+                format: 0,
+                scheme: 1,
+                commitment: [0xcc; 32],
+            },
+        };
+        let entry = canonical_pq_entry(&outpoint(), &output);
+        assert_eq!(entry.len(), 78);
+        assert_eq!(&entry[..32], &[0x11; 32], "txid, as stored");
+        assert_eq!(&entry[32..36], &[0x07, 0x00, 0x00, 0x00], "index, LE u32");
+        assert_eq!(
+            &entry[36..44],
+            &[0x40, 0x6f, 0x40, 0x01, 0x00, 0x00, 0x00, 0x00],
+            "value, LE u64"
+        );
+        assert_eq!(&entry[44..46], &[0, 1], "format, scheme");
+        assert_eq!(&entry[46..], &[0xcc; 32], "commitment");
+
+        let mut hasher = Blake2b::<U32>::new();
+        hasher.update(b"ZcashTxOutSetPQ_");
+        hasher.update(entry);
+        let expected: [u8; 32] = hasher.finalize().into();
+        assert_eq!(pq_entry_digest(&outpoint(), &output), expected);
+
+        let mut set = TxOutSetAccumulator::empty();
+        set.apply_added_pq_output(&outpoint(), &output)
+            .expect("adds");
+        assert_eq!((set.transaction_outputs, set.bytes_serialized), (1, 78));
+        assert_eq!(set.hash_serialized, expected);
+        set.apply_removed_pq_output(&outpoint(), &output)
+            .expect("removes");
+        assert_eq!(set, TxOutSetAccumulator::empty());
     }
 
     /// The canonical entry layout, byte by byte: the contract.

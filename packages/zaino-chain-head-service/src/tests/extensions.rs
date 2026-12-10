@@ -29,9 +29,9 @@ use zaino_persistence::in_memory::InMemoryBackend;
 use zaino_persistence::{Backend as _, BackendWriter as _, Namespace};
 use zaino_primitives::txout_commitment::{commitment_address, is_unspendable, TxOutSetAccumulator};
 use zaino_primitives::types::{
-    branch_at, BlockRef, ConsensusBranchId, Height, NetworkUpgradeInfo, Outpoint, PoolFilter,
-    PoolFrontier, PreIndexCompactTx, ShieldedPool, TransactionId, TransparentAddressKey,
-    TransparentOutput,
+    branch_at, BlockRef, CoinKey, ConsensusBranchId, Height, NetworkUpgradeInfo, Outpoint,
+    PoolFilter, PoolFrontier, PreIndexCompactTx, ShieldedPool, TransactionId,
+    TransparentAddressKey, TransparentCoin, TransparentLock, TransparentOutput,
 };
 use zaino_source_mock::{next_block, Activations, BlockSpec, ChainBuilder, MockBlock, MockChain};
 
@@ -94,11 +94,13 @@ fn fold_block_of(
             .inputs
             .iter()
             .map(|input| {
-                outputs[&Outpoint {
-                    txid: input.prev_txid,
-                    index: input.prev_index,
-                }]
-                    .clone()
+                TransparentCoin::Legacy(
+                    outputs[&Outpoint {
+                        txid: input.prev_txid,
+                        index: input.prev_index,
+                    }]
+                        .clone(),
+                )
             })
             .collect();
         transactions.push(FoldTx::from_transaction(tx, Some(prevouts)).expect("pairs"));
@@ -219,18 +221,18 @@ impl PrevoutSource for Below {
         &self,
         root: BlockRef,
         outpoints: &[Outpoint],
-    ) -> Result<Vec<Option<TransparentOutput>>, SeedError> {
+    ) -> Result<Vec<Option<TransparentCoin>>, SeedError> {
         self.guard(root)?;
         let mut outputs = HashMap::new();
         for mock in blocks_through(&self.chain, u32::from(root.height)) {
             for tx in mock.block.transactions() {
-                for (index, output) in (0u32..).zip(&tx.transparent.outputs) {
+                for (index, coin) in tx.transparent.coins() {
                     outputs.insert(
                         Outpoint {
                             txid: tx.txid,
                             index,
                         },
-                        output.clone(),
+                        coin,
                     );
                 }
             }
@@ -877,7 +879,7 @@ async fn answers_match_independent_computations() {
     for address in addresses.clone() {
         let effects = snapshot
             .address_effects(&TransparentHistoryQuery {
-                addresses: vec![address],
+                addresses: vec![address.into()],
                 start: height(0),
                 end: height(tip),
                 limit: usize::MAX,
@@ -893,9 +895,12 @@ async fn answers_match_independent_computations() {
         expected.sort_unstable_by_key(|outpoint| (<[u8; 32]>::from(outpoint.txid), outpoint.index));
         assert_eq!(outputs, expected, "outputs of {address:?}");
         for output in &effects.outputs {
-            assert_eq!(output.address, address);
+            assert_eq!(output.address, CoinKey::Legacy(address));
             assert_eq!(created[&output.outpoint].value, output.value);
-            assert_eq!(created[&output.outpoint].script, output.script);
+            assert_eq!(
+                TransparentLock::Script(created[&output.outpoint].script.clone()),
+                output.lock
+            );
         }
         let mut spends: Vec<Outpoint> = effects.spends.iter().map(|spend| spend.outpoint).collect();
         let mut expected = expected_spends.remove(&address).unwrap_or_default();
@@ -903,14 +908,14 @@ async fn answers_match_independent_computations() {
         expected.sort_unstable_by_key(|outpoint| (<[u8; 32]>::from(outpoint.txid), outpoint.index));
         assert_eq!(spends, expected, "spends of {address:?}");
         for spend in &effects.spends {
-            assert_eq!(spend.address, address);
+            assert_eq!(spend.address, CoinKey::Legacy(address));
             assert_eq!(created[&spend.outpoint].value, spend.value);
         }
     }
 
     // the row limit: answered at exactly its rows, refused one fewer
     let query = |limit| TransparentHistoryQuery {
-        addresses: addresses.clone(),
+        addresses: addresses.iter().copied().map(CoinKey::Legacy).collect(),
         start: height(0),
         end: height(tip),
         limit,

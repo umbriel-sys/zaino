@@ -1,0 +1,176 @@
+[[changes]]
+crate = "zaino-indexes"
+kind = "breaking"
+description = """
+The indexes hold v7 transactions and PQ transparent coins. `transparent` \
+(format 2) stores both input lists and each output with its kind; `spent` \
+(format 2) records the spender's input list; `address_history` (format 2) \
+adds a namespace keyed by PQ scheme and commitment; `tx_out_set` (format 2) \
+counts PQ coins. Stores of the four are rebuilt. `FoldTx` carries PQ \
+prevouts (`with_coins`, `pq_prevouts`) and a v7 transaction's stated fee, \
+which `compact_block` stores; `FoldBlockError::V7` and `PqTransparent` are \
+gone. `transparent::Reader` answers `TransparentCoin`, `spent::Spender` has \
+`list`, and `address_history::Reader::events` takes a `CoinKey`."""
+migration = """
+Delete nothing by hand: a format-1 directory of these indexes is left in \
+place and the index builds again under its format-2 name. Pass \
+`FoldTx::from_transaction` the spent coins of the legacy inputs then the PQ \
+inputs, and read an address's events with `CoinKey::Legacy(key)`."""
+
+[[changes]]
+crate = "zaino-primitives"
+kind = "feature"
+description = """
+The output-set commitment has a PQ entry: 78 bytes under \
+`TXOUT_SET_PQ_DOMAIN_TAG` (`canonical_pq_entry`, `pq_entry_digest`, \
+`TxOutSetAccumulator::apply_added_pq_output` / `apply_removed_pq_output`). \
+`TransparentData::coin`, `coins` and `pq_coins` name coins by outpoint \
+index; `CoinAddress::is_for` and `PqLookupAddress::is_for` check a network."""
+
+[[changes]]
+crate = "zaino-primitives"
+kind = "breaking"
+description = """
+`SpentInfo` gains `input_list`, and `AddressDeltasRequest` holds \
+`CoinAddress`es."""
+migration = """
+Set `input_list: InputList::Legacy` for a legacy spender, and wrap a legacy \
+address with `CoinAddress::Legacy` or `.into()`."""
+
+[[changes]]
+crate = "zaino-encoding"
+kind = "breaking"
+description = """
+`RawTransaction::txid` and `auth_digest` return `Result<_, DigestError>`: a \
+transaction missing a field its version encodes has no digest. `encode_v7` \
+refuses one (`EncodeError::MissingField`) and any count past the largest \
+CompactSize (`CompactSizeOverflow`). `RawSprout::value_balance` returns an \
+`Option`. Decoding no longer saturates a count or sum: \
+`DecodeError::OutOfRange` and `DecodeError::Digest`."""
+migration = """
+Propagate the digest's error. Set `lock_time` on a hand-built v7 \
+transaction that has an input."""
+
+[[changes]]
+crate = "zaino-chain-store"
+kind = "breaking"
+description = """
+The transparent read ports cover PQ coins: `TransparentHistoryQuery` takes \
+`CoinKey`s, `LocatedOutput` and `LocatedSpend` are keyed by one and an \
+output is a `TransparentCoin`, `outputs_by_outpoint` answers \
+`TransparentCoin`, and `SpenderRef` has `list`."""
+migration = "Wrap a legacy key with `CoinKey::Legacy` and match on the coin's kind."
+
+[[changes]]
+crate = "zaino-chain-store-service"
+kind = "feature"
+description = """
+The store folds v7 blocks: prevouts resolve for both input lists, and the \
+transparent reads answer PQ coins, their spenders and their history."""
+
+[[changes]]
+crate = "zaino-chain-head"
+kind = "breaking"
+description = """
+The window's transparent ports cover PQ coins: `TransparentHistoryQuery` \
+takes `CoinKey`s, `LocatedTransparentOutput` has `lock` in place of \
+`script`, `PrevoutSource::previous_outputs` answers `TransparentCoin`, and \
+`SpenderLocation` has `list`."""
+migration = "Read a legacy output's script from `TransparentLock::Script`."
+
+[[changes]]
+crate = "zaino-chain-head-service"
+kind = "feature"
+description = """
+The window mirrors PQ coins: prevouts for both input lists, PQ address \
+history, and PQ spenders."""
+
+[[changes]]
+crate = "zaino-mempool"
+kind = "breaking"
+description = """
+`MempoolSnapshot::spender` answers a `Spender`: the transaction, the input's \
+position in its list, and the list, so a PQ spend is found."""
+migration = "Destructure the third element, the `InputList`."
+
+[[changes]]
+crate = "zaino-mempool-service"
+kind = "feature"
+description = """
+A v7 transaction's mempool entry carries the fee it states; one stating a \
+positive fee delta is not admitted."""
+
+[[changes]]
+crate = "zaino-chain"
+kind = "breaking"
+description = """
+`AddressRead` takes `CoinAddress`es and answers PQ coins from the local \
+indexes; `PrevoutRead::previous_outputs` answers `TransparentCoin`; \
+`SpendStatus::SpentBy` has `list`. At one index a credit leads a debit and \
+a legacy input a PQ input."""
+migration = "Wrap a legacy address with `CoinAddress::Legacy`."
+
+[[changes]]
+crate = "zaino-service"
+kind = "breaking"
+description = """
+The address reads take `CoinAddress`es. `getblockdeltas` composed locally \
+lists PQ inputs and outputs under their lookup addresses, and \
+`getspentinfo` names a PQ spender's input list, mined or in the mempool \
+(`Spend::Mempool::input_list`). New `ServiceError::PrevoutKind` and \
+`PqAddress`."""
+migration = "Wrap a legacy address with `CoinAddress::Legacy`."
+
+[[changes]]
+crate = "zaino-source-zcash-rpc"
+kind = "feature"
+description = "`getspentinfo`'s `inputList` is read: `pqvin` is a PQ spender."
+
+[[changes]]
+crate = "zaino-source-mock"
+kind = "feature"
+description = """
+The address ports hold PQ coins under their lookup addresses, \
+`get_spent_info` names a PQ spender's input list, and `get_block_deltas` \
+lists PQ inputs and outputs (it no longer faults on them). \
+`contract::pq_address_index` checks a source's PQ address index, and \
+`contract::address_index` that legacy coins are script-locked."""
+
+[[changes]]
+crate = "zaino-source-mock"
+kind = "breaking"
+description = """
+Coinbases follow consensus. Each claims the Regtest block subsidy and the \
+miner's share of its block's fees, pays the founders' reward before Canopy, \
+and from NU7 leaves six tenths of the fees out of circulation; a v7 coinbase \
+states the scheduled subsidy and its funding streams' lockbox deposits. \
+`get_block_subsidy` answers that schedule, and `nsm_value_balance` is \
+reported at every height. The deferred lockbox is funded from NU6 (12 \
+hundredths by default) and NU6.1's activation block pays \
+`LOCKBOX_DISBURSEMENT` from it, as Zakura requires. A schedule must be one \
+zebrad and Zakura both run (`Activations::validate`, `ScheduleError`): \
+`Activations::through` puts NU6.1 and later one height above NU6, so the \
+default schedule has NU6.1 and NU6.2 at height 2. `contract::issuance` \
+checks a source's coinbases against its subsidy. \
+`Activations::with_lockbox_streams`, `activation`, `since` and `from`, \
+`LockboxStreams` and `SubsidyError` are new. `BlockSpec::deferred` / \
+`fdldf`, `NodeFacts::subsidy` and `COINBASE_OUTPUT` are removed; \
+`NodeFacts::lockbox_streams` is new. The genesis coinbase pays nothing, and \
+a block past the third halving of a schedule with NU7 is refused."""
+migration = """
+Read a coinbase output's value from the chain. Schedule every upgrade below \
+the last one, with NU6 below NU6.1. Give a network an FDLDF stream with \
+`Activations::with_lockbox_streams`, and expect `get_block_subsidy` to \
+answer the schedule's subsidy."""
+
+[[changes]]
+crate = "zainod"
+kind = "feature"
+description = """
+`getspentinfo` answers `inputList: "pqvin"` where a PQ input spent the \
+output."""
+
+[[changes]]
+crate = "zaino-state"
+kind = "internal"
+description = "Legacy address requests are passed to the reads as coin addresses."

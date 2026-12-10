@@ -382,7 +382,9 @@ async fn agree(rig: &Rig, reference: &common::Store, root: u32, tip: u32) {
 
     // address effects over the window, per address the chain uses
     for script in [MINER_SCRIPT.as_slice(), RECIPIENT_SCRIPT.as_slice()] {
-        let address = TransparentAddressKey::from_standard_script(script).expect("standard");
+        let address = zaino_primitives::types::CoinKey::Legacy(
+            TransparentAddressKey::from_standard_script(script).expect("standard"),
+        );
         let query = zaino_chain_head::transparent::TransparentHistoryQuery {
             addresses: vec![address],
             start: height(root + 1),

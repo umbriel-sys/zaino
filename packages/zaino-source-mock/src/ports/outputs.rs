@@ -2,7 +2,7 @@
 
 use zaino_primitives::types::{
     rpc::{ScriptPubKey, SpentInfo, SpentOutpoint, TxOut},
-    BlockConfirmations, OutputIndex, TransactionId, TxConfirmations,
+    BlockConfirmations, InputList, OutputIndex, TransactionId, TxConfirmations,
 };
 use zaino_source::{GetSpentInfoError, GetTxOutError, QueryError, SendRawTransactionError};
 
@@ -125,10 +125,16 @@ impl zaino_source::OneShotGetSpentInfo for MockChain {
             .enter("get_spent_info", CallArg::Outpoint(outpoint))
             .await?;
         let ledger = Ledger::of(&served);
-        match ledger.spenders.get(&(outpoint.txid, outpoint.index)) {
-            Some(spender) => Ok(SpentInfo {
+        let pq = super::pq::PqLedger::of(&served);
+        let key = (outpoint.txid, outpoint.index);
+        // an outpoint names one coin, spent by an input of its own kind
+        let legacy = ledger.spenders.get(&key).map(|by| (by, InputList::Legacy));
+        let spender = legacy.or_else(|| pq.spenders.get(&key).map(|by| (by, InputList::Pq)));
+        match spender {
+            Some((spender, input_list)) => Ok(SpentInfo {
                 txid: spender.txid,
                 index: spender.input,
+                input_list,
                 height: spender.height,
             }),
             None => Err(QueryError::Domain(GetSpentInfoError::NotSpent)),

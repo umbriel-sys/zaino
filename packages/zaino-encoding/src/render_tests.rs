@@ -367,10 +367,10 @@ fn a_v7_coinbase_renders_its_bundle_and_pq_outputs() {
     assert_eq!(coinbase.miner_poll, None);
 
     let raw = RawTransaction::parse(&bytes).expect("parses");
-    let mut displayed = raw.auth_digest();
+    let mut displayed = raw.auth_digest().expect("digests");
     displayed.reverse();
     assert_eq!(rendered.auth_digest, Some(displayed));
-    assert_eq!(<[u8; 32]>::from(rendered.txid), raw.txid());
+    assert_eq!(Ok(<[u8; 32]>::from(rendered.txid)), raw.txid());
 }
 
 /// The upstream v7 vectors render: a PQ spend shows its input script and no

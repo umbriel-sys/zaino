@@ -9,8 +9,8 @@
 use std::collections::BTreeSet;
 
 use zaino_primitives::types::{
-    AddressBalance, AddressDelta, Height, Network, SignedZatoshis, TransactionId,
-    TransparentAddress, Utxo, Zatoshis, ZatoshisFlowSum,
+    AddressBalance, AddressDelta, CoinAddress, Height, Network, SignedZatoshis, TransactionId,
+    TransparentAddress, TransparentLock, Utxo, Zatoshis, ZatoshisFlowSum,
 };
 use zaino_source::{
     GetAddressBalanceError, GetAddressDeltasError, GetAddressTxidsError, GetAddressUtxosError,
@@ -19,6 +19,7 @@ use zaino_source::{
 
 use super::fault;
 use super::ledger::{address_of, Ledger};
+use super::pq::{lookup, lookup_address, PqLedger};
 use crate::chain::Served;
 use crate::{CallArg, MockChain};
 
@@ -37,9 +38,12 @@ fn requested<E: std::fmt::Debug + std::fmt::Display>(
                 Ok(_) => Err(QueryError::Domain(invalid(format!(
                     "an address for another network: {address}"
                 )))),
-                Err(why) => Err(QueryError::Domain(invalid(format!(
-                    "invalid transparent address `{address}`: {why}"
-                )))),
+                // a PQ lookup address, held under its canonical spelling
+                Err(why) => super::pq::requested(&address, network).ok_or_else(|| {
+                    QueryError::Domain(invalid(format!(
+                        "invalid transparent address `{address}`: {why}"
+                    )))
+                }),
             },
         )
         .collect()
@@ -95,6 +99,16 @@ impl zaino_source::OneShotGetAddressBalance for MockChain {
                 unspent.push(created.output.value);
             }
         }
+        let pq = PqLedger::of(&served);
+        for (outpoint, created) in &pq.coins {
+            if !lookup(created.output.lock, network).is_some_and(|a| wanted.contains(&a)) {
+                continue;
+            }
+            received.push(created.output.value);
+            if !pq.spenders.contains_key(outpoint) {
+                unspent.push(created.output.value);
+            }
+        }
         Ok(AddressBalance {
             balance: Zatoshis::sum_balances(unspent.into_iter())
                 .ok_or_else(|| fault("unspent outputs past the supply"))?,
@@ -132,21 +146,45 @@ impl zaino_source::OneShotGetAddressUtxos for MockChain {
             })
             .collect();
         rows.sort_by_key(|((_, index), created, _)| (created.height, created.position, *index));
-        let utxos = rows
+        let mut utxos = rows
             .into_iter()
             .map(|((txid, index), created, encoded)| {
-                Ok(Utxo {
-                    address: address(encoded)?.into(),
-                    txid: *txid,
-                    output_index: *index,
-                    lock: zaino_primitives::types::TransparentLock::Script(
-                        created.output.script.clone(),
-                    ),
-                    satoshis: created.output.value,
-                    height: created.height,
-                })
+                Ok((
+                    (created.height, created.position, *index),
+                    Utxo {
+                        address: address(encoded)?.into(),
+                        txid: *txid,
+                        output_index: *index,
+                        lock: TransparentLock::Script(created.output.script.clone()),
+                        satoshis: created.output.value,
+                        height: created.height,
+                    },
+                ))
             })
             .collect::<Result<Vec<_>, QueryError<GetAddressUtxosError>>>()?;
+        // PQ coins: the lookup address, the lock in place of a script, the
+        // shared output index; both kinds in one chain order
+        let pq = PqLedger::of(&served);
+        for ((txid, index), created) in &pq.coins {
+            let unspent = !pq.spenders.contains_key(&(*txid, *index));
+            let named = lookup_address(created.output.lock, network)
+                .filter(|address| unspent && wanted.contains(address.as_str()));
+            if let Some(address) = named {
+                utxos.push((
+                    (created.height, created.position, *index),
+                    Utxo {
+                        address: CoinAddress::Pq(address),
+                        txid: *txid,
+                        output_index: *index,
+                        lock: TransparentLock::Pq(created.output.lock),
+                        satoshis: created.output.value,
+                        height: created.height,
+                    },
+                ));
+            }
+        }
+        utxos.sort_by_key(|(order, _)| *order);
+        let utxos = utxos.into_iter().map(|(_, utxo)| utxo).collect();
         page.select(utxos, |utxo| utxo.height)
             .map_err(|limit| QueryError::Domain(GetAddressUtxosError::TooManyResults { limit }))
     }
@@ -178,6 +216,8 @@ fn touching(
 ) -> Vec<(Height, u32, TransactionId)> {
     let network = served.facts().network;
     let pays = |script: &[u8]| address_of(script, network).is_some_and(|a| wanted.contains(&a));
+    let pq = PqLedger::of(served);
+    let pq = &pq;
     served
         .best_chain()
         .filter(|block| {
@@ -198,7 +238,11 @@ fn touching(
                             .get(&(input.prev_txid, input.prev_index))
                             .is_some_and(|created| pays(created.output.script.as_bytes()))
                     });
-                    (credits || debits).then_some((block.height(), position, tx.txid))
+                    (credits || debits || pq.touches(tx, wanted, network)).then_some((
+                        block.height(),
+                        position,
+                        tx.txid,
+                    ))
                 })
         })
         .collect()
@@ -266,6 +310,7 @@ impl zaino_source::OneShotGetAddressDeltas for MockChain {
         let network = served.facts().network;
         let wanted = requested(addresses, network, GetAddressDeltasError::InvalidAddress)?;
         let ledger = Ledger::of(&served);
+        let pq = PqLedger::of(&served);
         let located = touching(&served, &ledger, &wanted, start, end);
         capped(located.len(), |limit| {
             GetAddressDeltasError::TooManyResults { limit }
@@ -310,9 +355,44 @@ impl zaino_source::OneShotGetAddressDeltas for MockChain {
                     )?;
                 }
             }
+            // a PQ credit at its shared output index, a PQ debit at its
+            // position among the PQ inputs
+            let credits = super::pq::pq_outputs(tx).map(|(index, output)| (index, output, false));
+            let debits = (0u32..)
+                .zip(&tx.transparent.pq_inputs)
+                .filter_map(|(index, input)| {
+                    let created = pq.coins.get(&(input.prev_txid, input.prev_index))?;
+                    Some((index, created.output, true))
+                });
+            for (index, output, debit) in credits.chain(debits) {
+                let Some(address) = lookup_address(output.lock, network)
+                    .filter(|address| wanted.contains(address.as_str()))
+                else {
+                    continue;
+                };
+                let value =
+                    i64::try_from(u64::from(output.value)).map_err(|_| fault("value past i64"))?;
+                deltas.push(AddressDelta {
+                    satoshis: SignedZatoshis::try_new(if debit { -value } else { value })
+                        .map_err(|why| fault(why.to_string()))?,
+                    txid,
+                    index,
+                    height,
+                    address: CoinAddress::Pq(address),
+                    block_index: Some(position),
+                });
+            }
         }
-        // stable: at equal (height, position, index) the credit, pushed first, leads
-        deltas.sort_by_key(|delta| (delta.height, delta.block_index, delta.index));
+        // at one index a credit leads a debit, and a legacy input a PQ input
+        deltas.sort_by_key(|delta| {
+            (
+                delta.height,
+                delta.block_index,
+                delta.index,
+                delta.satoshis.as_i64() < 0,
+                matches!(delta.address, CoinAddress::Pq(_)),
+            )
+        });
         Ok(deltas)
     }
 }

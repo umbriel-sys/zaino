@@ -46,10 +46,10 @@ use zaino_primitives::types::{
     legacy_tree_from_frontier,
     rpc::{ChainTip, TransactionVerbose, TransactionVerbosity},
     AbsoluteChainWork, AddressBalance, AddressDelta, BlockConfirmations, BlockHash, BlockHeader,
-    BlockRef, ChainStateEpoch, CompactBlock, Height, Outpoint, PoolFrontier, PoolTreestate,
-    PreIndexCompactTx, ShieldedPool, SignedZatoshis, SubtreeIndex, SubtreeRoot, TransactionId,
-    TransactionLocation, TransparentAddress, TransparentAddressKey, TransparentOutput, Treestate,
-    Utxo, Zatoshis, ZatoshisFlowSum,
+    BlockRef, ChainStateEpoch, CoinAddress, CoinKey, CompactBlock, Height, Outpoint, PoolFrontier,
+    PoolTreestate, PreIndexCompactTx, ShieldedPool, SignedZatoshis, SubtreeIndex, SubtreeRoot,
+    TransactionId, TransactionLocation, TransparentCoin, TransparentLock, Treestate, Utxo,
+    Zatoshis, ZatoshisFlowSum,
 };
 
 use zaino_source::{TransactionAnswer, UtxoPage};
@@ -1842,6 +1842,7 @@ where
                 (Some(spender), _) => SpendStatus::SpentBy {
                     txid: spender.txid,
                     input_index: spender.input_index,
+                    list: spender.list,
                     height: spender.block.height,
                 },
                 (None, Some(spender)) => stored_spender(spender),
@@ -1860,7 +1861,7 @@ where
     async fn previous_outputs(
         &self,
         outpoints: &[Outpoint],
-    ) -> Result<Vec<Option<TransparentOutput>>> {
+    ) -> Result<Vec<Option<TransparentCoin>>> {
         if !self.served.contains(ChainCapability::Prevouts) {
             return Err(withheld(ChainCapability::Prevouts));
         }
@@ -1909,7 +1910,7 @@ where
 {
     /// The output `outpoint` names, where a best-chain block of the window
     /// creates it.
-    fn window_output(&self, outpoint: &Outpoint) -> Result<Option<Option<TransparentOutput>>> {
+    fn window_output(&self, outpoint: &Outpoint) -> Result<Option<Option<TransparentCoin>>> {
         let Some(position) = self
             .head
             .transaction_locations(&outpoint.txid)
@@ -1939,9 +1940,7 @@ where
                 ))
             })?
             .transparent
-            .outputs
-            .get(usize::try_from(outpoint.index).unwrap_or(usize::MAX))
-            .cloned();
+            .coin(outpoint.index);
         Ok(Some(output))
     }
 }
@@ -2023,7 +2022,7 @@ where
     // address history with nothing between them, shaped as the validator
     // shapes them; else the validator's answers.
 
-    async fn address_balance(&self, addresses: &[TransparentAddress]) -> Result<AddressBalance> {
+    async fn address_balance(&self, addresses: &[CoinAddress]) -> Result<AddressBalance> {
         let Some(effects) = self.local_effects(addresses, None).await? else {
             return self
                 .address_query(
@@ -2047,11 +2046,7 @@ where
         })
     }
 
-    async fn address_utxos(
-        &self,
-        addresses: &[TransparentAddress],
-        page: UtxoPage,
-    ) -> Result<Vec<Utxo>> {
+    async fn address_utxos(&self, addresses: &[CoinAddress], page: UtxoPage) -> Result<Vec<Utxo>> {
         let Some(effects) = self.local_effects(addresses, None).await? else {
             return self
                 .address_query(
@@ -2066,12 +2061,11 @@ where
             .unspent()
             .into_iter()
             .filter_map(|effect| {
-                let script = effect.credit.clone()?;
                 Some(Utxo {
-                    address: effect.address.clone().into(),
+                    address: effect.address.clone(),
                     txid: effect.txid,
                     output_index: effect.index,
-                    lock: zaino_primitives::types::TransparentLock::Script(script),
+                    lock: effect.credit.clone()?,
                     satoshis: effect.value,
                     height: effect.height,
                 })
@@ -2086,7 +2080,7 @@ where
 
     async fn address_txids(
         &self,
-        addresses: &[TransparentAddress],
+        addresses: &[CoinAddress],
         start: Height,
         end: Height,
     ) -> Result<Vec<TransactionId>> {
@@ -2113,7 +2107,7 @@ where
 
     async fn address_deltas(
         &self,
-        addresses: &[TransparentAddress],
+        addresses: &[CoinAddress],
         start: Height,
         end: Height,
     ) -> Result<Vec<AddressDelta>> {
@@ -2151,7 +2145,7 @@ where
                     txid: effect.txid,
                     index: effect.index,
                     height: effect.height,
-                    address: effect.address.clone().into(),
+                    address: effect.address.clone(),
                     block_index: Some(effect.position),
                 })
             })
@@ -2159,18 +2153,19 @@ where
     }
 }
 
-/// One effect on a queried address: an output paying it (`credit`, with the
-/// output's script) or an input spending such an output.
+/// One effect on a queried address: an output paying it (`credit`, with what
+/// the output is locked to) or an input spending such an output.
 struct AddressEffect {
-    address: TransparentAddress,
+    address: CoinAddress,
     height: Height,
     position: u32,
     txid: TransactionId,
-    /// The output index for a credit, the input index for a debit.
+    /// A credit's index in the outpoint space both kinds of output share; a
+    /// debit's position in its own input list.
     index: u32,
     value: Zatoshis,
-    /// The output's script for a credit; `None` for a debit.
-    credit: Option<zaino_primitives::types::Script>,
+    /// The output's script or PQ lock for a credit; `None` for a debit.
+    credit: Option<TransparentLock>,
     /// The outpoint created (credit) or spent (debit).
     outpoint: Outpoint,
 }
@@ -2220,7 +2215,7 @@ where
     /// the validator refuses them.
     async fn local_effects(
         &self,
-        addresses: &[TransparentAddress],
+        addresses: &[CoinAddress],
         range: Option<(Height, Height, RangeRule)>,
     ) -> Result<Option<AddressEffects>> {
         if !self.served.contains(ChainCapability::AddressHistory) {
@@ -2259,21 +2254,22 @@ where
         let network = self.reader.network();
         if let Some(foreign) = addresses.iter().find(|address| !address.is_for(network)) {
             return Err(ChainViewError::Rejected(format!(
-                "an address for another network: {foreign}"
+                "an address for another network: {}",
+                foreign.as_str()
             )));
         }
-        let by_key: HashMap<TransparentAddressKey, TransparentAddress> = addresses
+        let by_key: HashMap<CoinKey, CoinAddress> = addresses
             .iter()
             .map(|address| (address.key(), address.clone()))
             .collect();
-        let keys: Vec<TransparentAddressKey> = by_key.keys().copied().collect();
+        let keys: Vec<CoinKey> = by_key.keys().copied().collect();
         let (start, end) = range.unwrap_or((Height::GENESIS, tip));
         let end = end.min(tip);
         let mut all = Vec::new();
         if start > end {
             return Ok(Some(AddressEffects { all }));
         }
-        let named = |key: &TransparentAddressKey| {
+        let named = |key: &CoinKey| {
             by_key
                 .get(key)
                 .cloned()
@@ -2299,8 +2295,8 @@ where
                     position: output.position.tx_index,
                     txid: output.txid,
                     index: output.outpoint.index,
-                    value: output.output.value,
-                    credit: Some(output.output.script),
+                    value: output.output.value(),
+                    credit: Some(output.output.lock()),
                     outpoint: output.outpoint,
                 });
             }
@@ -2348,7 +2344,7 @@ where
                     txid: output.outpoint.txid,
                     index: output.outpoint.index,
                     value: output.value,
-                    credit: Some(output.script),
+                    credit: Some(output.lock),
                     outpoint: output.outpoint,
                 });
             }
@@ -2369,12 +2365,15 @@ where
                 });
             }
         }
+        // at one index a credit leads a debit, and a legacy input a PQ input
+        // (the two input lists are each numbered from zero)
         all.sort_by_key(|effect| {
             (
                 effect.height,
                 effect.position,
                 effect.index,
                 effect.credit.is_none(),
+                matches!(effect.address, CoinAddress::Pq(_)),
             )
         });
         Ok(Some(AddressEffects { all }))
@@ -2515,6 +2514,7 @@ fn stored_spender(spender: zaino_chain_store::SpenderRef) -> SpendStatus {
     SpendStatus::SpentBy {
         txid: spender.txid,
         input_index: spender.input_index,
+        list: spender.list,
         height: spender.position.height,
     }
 }
@@ -2555,7 +2555,7 @@ fn amount_err(what: &str) -> ChainViewError {
 /// The ports take encoded strings because that is what the validator's RPC
 /// takes; this crate's surface takes the domain type, so the encoding happens
 /// once here rather than at every call site.
-fn encoded(addresses: &[TransparentAddress]) -> Vec<String> {
+fn encoded(addresses: &[CoinAddress]) -> Vec<String> {
     addresses
         .iter()
         .map(|address| address.as_str().to_owned())
@@ -2624,11 +2624,13 @@ mod tests {
         let snapshot = view.snapshot();
         let reference = rig(chain()).store_to(store_top).build().await;
         let expected = reference.view().snapshot();
-        let miner = vec![TransparentAddress::try_new(
-            zaino_source_mock::address_of(&zaino_source_mock::MINER_SCRIPT, Network::Regtest)
-                .expect("standard"),
-        )
-        .expect("valid")];
+        let miner = vec![CoinAddress::Legacy(
+            zaino_primitives::types::TransparentAddress::try_new(
+                zaino_source_mock::address_of(&zaino_source_mock::MINER_SCRIPT, Network::Regtest)
+                    .expect("standard"),
+            )
+            .expect("valid"),
+        )];
         let (start, end) = (height(0), height(TIP));
         assert_eq!(
             snapshot

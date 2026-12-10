@@ -41,12 +41,13 @@ fn combined(proof: &HistoryProof) -> (u32, [u8; 32]) {
 async fn a_proof_recomputes_the_root_the_tips_header_commits_to() {
     let service = local(&chain()).await;
     let snapshot = service.snapshot();
+    // within the tip's epoch: NU6.1 onward, from height 2
     for (block, tip) in [
-        (1, None),
         (2, None),
+        (3, None),
         (150, None),
         (TIP - 1, None),
-        (1, Some(2)),
+        (2, Some(3)),
         (99, Some(200)),
         (199, Some(200)),
     ] {

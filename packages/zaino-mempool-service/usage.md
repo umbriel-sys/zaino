@@ -71,7 +71,9 @@ transaction in the set spending a transparent output, and which input does.
 A transaction whose bytes do not decode to its txid is not admitted: it is
 logged, listed in `snap.unadmitted()`, and the set reports
 `IncompleteUndecodable` (short, not wrong) until it leaves the validator's
-mempool.
+mempool. A v7 transaction's entry carries the fee it states (`compact.fee`);
+one whose fee delta is positive is refused the same way. Before v7 the fee
+needs the spent outputs and stays `None`.
 
 ## Consume the change feed
 

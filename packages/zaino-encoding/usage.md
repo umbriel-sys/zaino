@@ -30,10 +30,14 @@ so does anything that must show or re-serialize a whole transaction.
 use zaino_encoding::raw::RawTransaction;
 
 let raw = RawTransaction::parse(bytes)?;
-let txid = raw.txid();               // SHA-256d, ZIP 244, ZIP 229 or ZIP 248
-let auth = raw.auth_digest();        // all 0xFF before v5
+let txid = raw.txid()?;              // SHA-256d, ZIP 244, ZIP 229 or ZIP 248
+let auth = raw.auth_digest()?;       // all 0xFF before v5
 let coinbase = raw.is_coinbase();    // v7: by its coinbase bundle
 ```
+
+Both digests are fallible (`DigestError`): a hand-built transaction missing a
+field its version encodes has no digest, never one over a default. A parsed
+transaction always has both.
 
 One shape serves every version, so a field a version lacks is `None` or
 empty: `lock_time` is `None` in a v7 transaction without transparent inputs;
@@ -59,7 +63,9 @@ No rule ties a version to a height.
 ### Encoding
 
 `RawTransaction::encode_v7()` writes a v7 transaction back to bytes. It
-refuses whatever `parse` would not read back, so its output always decodes.
+refuses whatever `parse` would not read back, so its output always decodes,
+and a missing field (`EncodeError::MissingField`) or a count past the largest
+CompactSize rather than writing a default.
 Build one from `RawTransaction::v7(branch, expiry)` by filling the fields,
 or a coinbase from the consensus amounts:
 

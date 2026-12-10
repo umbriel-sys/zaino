@@ -4,8 +4,9 @@
 use zaino_primitives::types::{
     branch_at,
     rpc::{
-        BlockDelta, BlockDeltas, BlockHeaderVerbose, BlockSubsidy, InputDelta, MiningInfo,
-        NetworkEntry, NetworkInfo, NodeInfo, OutputDelta, PeerInfo, StandardFee,
+        BlockDelta, BlockDeltas, BlockHeaderVerbose, BlockSubsidy, InputDelta, LockboxStream,
+        MiningInfo, NetworkEntry, NetworkInfo, NodeInfo, OutputDelta, PeerInfo, PqInputDelta,
+        PqOutputDelta, StandardFee,
     },
     AbsoluteChainWork, BlockConfirmations, BlockHash, BlockTransactions, BlockTreeSizes,
     BlockVerbose, BlockVerbosity, BlockchainInfo, ConsensusBranchId, ConsensusBranchIds,
@@ -21,6 +22,7 @@ use zaino_source::{
 use super::ledger::{address_of, pool_values, Ledger, POOLS};
 use super::{fault, refused};
 use crate::chain::Served;
+use crate::subsidy::{Issuance, SubsidyError};
 use crate::{CallArg, MockBlock, MockChain};
 
 /// The difficulty as zebrad's headers and zcashd's `GetDifficulty` report it,
@@ -116,16 +118,18 @@ fn pools<E: std::fmt::Debug + std::fmt::Display>(
     Ok(Pools {
         supply: balance("", total, change, total != 0)?,
         balances,
-        // before NU8 the mock answers as a node that reports no NSM balance
-        nsm: match v7.in_force {
-            true => Some(balance("nsm", v7.nsm.chain, v7.nsm.delta, true)?),
-            false => None,
-        },
+        // as zebrad: reported at every height, monitored from NU7 - 1
+        nsm: Some(balance(
+            "nsm",
+            v7.nsm.chain,
+            v7.nsm.delta,
+            v7.nsm_monitored,
+        )?),
     })
 }
 
-/// The value pools after a block: the supply, each pool, and from NU8 the
-/// value removed from circulation.
+/// The value pools after a block: the supply, each pool, and the value
+/// removed from circulation.
 struct Pools {
     supply: ValuePoolBalance,
     balances: Vec<ValuePoolBalance>,
@@ -305,6 +309,7 @@ impl zaino_source::OneShotGetBlockDeltas for MockChain {
         };
         let network = served.facts().network;
         let ledger = Ledger::of(&served);
+        let pq = super::pq::PqLedger::of(&served);
         let address = |script: &[u8]| -> Option<TransparentAddress> {
             TransparentAddress::try_new(address_of(script, network)?).ok()
         };
@@ -339,21 +344,45 @@ impl zaino_source::OneShotGetBlockDeltas for MockChain {
                     })
                 })
                 .collect();
-            // no validator serves this method, and the mock does not derive
-            // PQ deltas: a fault, never lists that drop them
-            if !(tx.transparent.pq_inputs.is_empty() && tx.transparent.pq_outputs.is_empty()) {
-                return Err(fault(format!(
-                    "{} has PQ inputs or outputs, whose deltas the mock does not derive",
-                    tx.txid
-                )));
+            let lookup = |lock| {
+                super::pq::lookup_address(lock, network)
+                    .ok_or_else(|| fault("a PQ key with no lookup address"))
+            };
+            let mut pq_inputs = Vec::new();
+            for (input_index, input) in (0u32..).zip(&tx.transparent.pq_inputs) {
+                let created = pq
+                    .coins
+                    .get(&(input.prev_txid, input.prev_index))
+                    .ok_or_else(|| {
+                        fault(format!("{} spends a PQ coin the chain lacks", tx.txid))
+                    })?;
+                let value = i64::try_from(u64::from(created.output.value))
+                    .map_err(|_| fault("value past i64"))?;
+                pq_inputs.push(PqInputDelta {
+                    address: lookup(created.output.lock)?,
+                    satoshis: SignedZatoshis::try_new(-value)
+                        .map_err(|why| fault(why.to_string()))?,
+                    index: input_index,
+                    prev_txid: input.prev_txid,
+                    prev_output: input.prev_index,
+                });
             }
+            let pq_outputs = super::pq::pq_outputs(tx)
+                .map(|(output_index, output)| {
+                    Ok(PqOutputDelta {
+                        address: lookup(output.lock)?,
+                        satoshis: output.value,
+                        index: output_index,
+                    })
+                })
+                .collect::<Result<_, QueryError<GetBlockDeltasError>>>()?;
             deltas.push(BlockDelta {
                 txid: tx.txid,
                 index,
                 inputs,
                 outputs,
-                pq_inputs: Vec::new(),
-                pq_outputs: Vec::new(),
+                pq_inputs,
+                pq_outputs,
             });
         }
         let header = &block.block.header;
@@ -656,26 +685,51 @@ impl zaino_source::OneShotPing for MockChain {
 }
 
 impl zaino_source::OneShotGetBlockSubsidy for MockChain {
-    /// The configured subsidy at any height, as zebrad answers one; from
-    /// NU7 (NSM reissuance) only up to the block after the tip, past which
-    /// it is `HeightNotReached`.
+    /// The schedule's subsidy at any height, split as zebrad's
+    /// `getblocksubsidy` splits it; Zakura lists the FDLDF lockbox after the
+    /// deferred one. A fault from the NSM reissuance height, which the mock
+    /// does not model.
     async fn get_block_subsidy(
         &self,
         height: Height,
     ) -> Result<BlockSubsidy, QueryError<GetBlockSubsidyError>> {
+        const DEFERRED: (&str, &str) = ("Lockbox NU6", "https://zips.z.cash/zip-1015");
+        const FDLDF: (&str, &str) = (
+            "Future Dev and Legal Defense Fund Lockbox",
+            "https://zips.z.cash/zip-1018",
+        );
         let served = self
             .enter("get_block_subsidy", CallArg::Height(height))
             .await?;
-        let reissuing = from_nu7(&served, height);
-        let known_through = served.tip_height().map_or(0, |tip| tip.saturating_add(1));
-        if reissuing && u32::from(height) > known_through {
-            return refused(GetBlockSubsidyError::HeightNotReached(height));
-        }
-        served
-            .facts()
-            .subsidy
-            .clone()
-            .ok_or_else(|| fault("no subsidy configured in NodeFacts"))
+        let schedule = served.facts().schedule();
+        let unstated = |error: SubsidyError| fault(error.to_string());
+        let issuance = Issuance::at(&schedule, u32::from(height), 0).map_err(unstated)?;
+        let zats = |value: u64| Zatoshis::new(value).map_err(|error| fault(error.to_string()));
+        let lockbox_streams = [(DEFERRED, issuance.deferred), (FDLDF, issuance.fdldf)]
+            .into_iter()
+            .filter(|(_, value)| *value > 0)
+            .map(|((recipient, specification), value)| {
+                Ok(LockboxStream {
+                    recipient: recipient.to_owned(),
+                    specification: specification.to_owned(),
+                    value: zats(value)?,
+                })
+            })
+            .collect::<Result<Vec<_>, QueryError<GetBlockSubsidyError>>>()?;
+        let lockbox_total = issuance
+            .deferred
+            .checked_add(issuance.fdldf)
+            .ok_or_else(|| fault("lockbox total out of range"))?;
+        Ok(BlockSubsidy {
+            miner: zats(issuance.miner_subsidy().map_err(unstated)?)?,
+            founders: zats(issuance.founders)?,
+            funding_streams_total: Zatoshis::ZERO,
+            lockbox_total: zats(lockbox_total)?,
+            total_block_subsidy: zats(issuance.subsidy)?,
+            // the mock's schedule has no stream paying an address
+            funding_streams: Vec::new(),
+            lockbox_streams,
+        })
     }
 }
 
@@ -748,7 +802,9 @@ mod tests {
 
         let nu7 = ChainBuilder::with(
             NodeFacts::regtest(),
-            Activations::default().at(Upgrade::Nu7, 10),
+            Activations::default()
+                .at(Upgrade::Nu6_3, 10)
+                .at(Upgrade::Nu7, 10),
         )
         .blocks(20)
         .build();

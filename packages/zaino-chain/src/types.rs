@@ -89,8 +89,10 @@ pub enum SpendStatus {
     SpentBy {
         /// The spending transaction.
         txid: TransactionId,
-        /// The spending input's index within it.
+        /// The spending input's position in its list.
         input_index: u32,
+        /// The input list it is in: a PQ input spends a PQ coin.
+        list: zaino_primitives::types::InputList,
         /// The height it was mined at.
         height: zaino_primitives::types::Height,
     },

@@ -266,7 +266,7 @@ fn arbitrary_transactions_match_the_oracle() {
             let raw = raw::RawTransaction::parse(&bytes).expect("parsed above");
             if raw.branch_id.is_some() {
                 assert_eq!(
-                    raw.auth_digest(),
+                    raw.auth_digest().expect("digests"),
                     reread.auth_commitment().as_bytes(),
                     "{branch:?} case {case}: authorizing digest"
                 );
@@ -740,14 +740,14 @@ fn raw_digests_match_the_oracle() {
             let bytes = tx.zcash_serialize_to_vec().expect("serializes");
             let raw = raw::RawTransaction::parse(&bytes).expect("parses");
             assert_eq!(raw.bytes, bytes, "{network} {height}");
-            assert_eq!(raw.txid(), tx.hash().0, "{network} {height}");
+            assert_eq!(raw.txid(), Ok(tx.hash().0), "{network} {height}");
             match tx.auth_digest() {
                 Some(digest) => {
-                    assert_eq!(raw.auth_digest(), digest.0, "{network} {height}");
+                    assert_eq!(raw.auth_digest(), Ok(digest.0), "{network} {height}");
                     v5 += 1;
                 }
                 None => {
-                    assert_eq!(raw.auth_digest(), [0xff; 32], "{network} {height}");
+                    assert_eq!(raw.auth_digest(), Ok([0xff; 32]), "{network} {height}");
                     pre_v5 += 1;
                 }
             }

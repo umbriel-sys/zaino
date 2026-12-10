@@ -7,11 +7,14 @@ use serde::{Deserialize, Serialize};
 
 use zaino_primitives::types::{
     rpc::{SpentOutpoint, TxOut},
-    TxOutSetInfo,
+    InputList, TxOutSetInfo,
 };
 use zaino_service::Spend;
 
 use super::{display_hex, zats_to_zec};
+
+/// `getspentinfo`'s name for the PQ input list.
+const PQ_INPUT_LIST: &str = "pqvin";
 
 /// Response to `getmempoolinfo`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -91,8 +94,14 @@ impl SpentInfoRequestWire {
 pub struct SpentInfoWire {
     /// Transaction that spent the requested output.
     pub txid: String,
-    /// Index of the spending input within that transaction's `vin` array.
+    /// Index of the spending input within its list: `vin`, or `pqvin` when
+    /// `inputList` names it.
     pub index: u32,
+    /// `"pqvin"` when a PQ input spent the output (a PQ coin); absent for a
+    /// legacy spender. Zaino's own field: no validator serves this method
+    /// for a PQ coin.
+    #[serde(rename = "inputList", default, skip_serializing_if = "Option::is_none")]
+    pub input_list: Option<String>,
     /// Height of the block containing the spending transaction; −1 while it
     /// is in the mempool, as the legacy full node writes it.
     ///
@@ -104,13 +113,26 @@ pub struct SpentInfoWire {
 impl SpentInfoWire {
     /// Renders where an output was spent.
     pub fn from_domain(spent: Spend) -> Self {
-        let (txid, index, height) = match spent {
-            Spend::Mined(info) => (info.txid, info.index, i64::from(u32::from(info.height))),
-            Spend::Mempool { txid, index } => (txid, index, -1),
+        let (txid, index, input_list, height) = match spent {
+            Spend::Mined(info) => (
+                info.txid,
+                info.index,
+                info.input_list,
+                i64::from(u32::from(info.height)),
+            ),
+            Spend::Mempool {
+                txid,
+                index,
+                input_list,
+            } => (txid, index, input_list, -1),
         };
         Self {
             txid: display_hex(<[u8; 32]>::from(txid)),
             index,
+            input_list: match input_list {
+                InputList::Legacy => None,
+                InputList::Pq => Some(PQ_INPUT_LIST.to_owned()),
+            },
             height,
         }
     }
@@ -388,6 +410,7 @@ mod tests {
         let mined = SpentInfoWire::from_domain(Spend::Mined(SpentInfo {
             txid: [0x11; 32].into(),
             index: 2,
+            input_list: InputList::Legacy,
             height: Height::try_from(42u32).unwrap(),
         }));
         assert_eq!(
@@ -397,10 +420,23 @@ mod tests {
         let mempool = SpentInfoWire::from_domain(Spend::Mempool {
             txid: [0x22; 32].into(),
             index: 1,
+            input_list: InputList::Legacy,
         });
         assert_eq!(
             serde_json::to_value(&mempool).unwrap(),
             json!({ "txid": display_hex([0x22; 32]), "index": 1, "height": -1 })
+        );
+        // a PQ spender is named by its list; its index is its place in it
+        let pq = SpentInfoWire::from_domain(Spend::Mempool {
+            txid: [0x33; 32].into(),
+            index: 0,
+            input_list: InputList::Pq,
+        });
+        assert_eq!(
+            serde_json::to_value(&pq).unwrap(),
+            json!({
+                "txid": display_hex([0x33; 32]), "index": 0, "inputList": "pqvin", "height": -1,
+            })
         );
     }
 

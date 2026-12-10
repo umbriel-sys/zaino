@@ -11,9 +11,9 @@ use std::collections::BTreeSet;
 use zaino_consensus::branch_id;
 use zaino_primitives::types::{
     rpc::{ChainTipStatus, SpentOutpoint, TransactionVerbose, TransactionVerbosity},
-    Block, BlockConfirmations, BlockHash, BlockTransactions, BlockVerbosity, Height,
-    NetworkUpgradeStatus, PoolFilter, PreIndexCompactBlock, ShieldedPool, TransactionId,
-    TransactionLocation,
+    Block, BlockConfirmations, BlockHash, BlockTransactions, BlockVerbosity, CoinAddress, Height,
+    InputList, NetworkUpgradeStatus, PoolFilter, PreIndexCompactBlock, ShieldedPool, TransactionId,
+    TransactionLocation, TransparentLock,
 };
 use zaino_source::TransactionAnswer;
 use zaino_source::{
@@ -554,6 +554,18 @@ where
         "txids are not the deltas' transactions in order".to_owned()
     })?;
     for utxo in &utxos {
+        // a legacy address holds legacy coins: locked to a script
+        ensure(
+            utxo.address.as_str() == address
+                && matches!(utxo.address, CoinAddress::Legacy(_))
+                && matches!(utxo.lock, TransparentLock::Script(_)),
+            || {
+                format!(
+                    "UTXO {}:{} is no coin of {address}",
+                    utxo.txid, utxo.output_index
+                )
+            },
+        )?;
         let out = answered(
             "txout",
             source.get_tx_out(utxo.txid, utxo.output_index, false).await,
@@ -574,6 +586,9 @@ where
         };
         match source.get_spent_info(outpoint).await {
             Ok(spender) => {
+                ensure(spender.input_list == InputList::Legacy, || {
+                    format!("{}:{} spent by a PQ input", credit.txid, credit.index)
+                })?;
                 let debited = debits.iter().any(|d| {
                     d.txid == spender.txid && d.index == spender.index && d.height == spender.height
                 });
@@ -646,6 +661,237 @@ where
                 Err(QueryError::Domain(GetAddressDeltasError::InvalidAddress(_)))
             ),
             || format!("deltas {invalid:?}: InvalidAddress"),
+        )?;
+    }
+    Ok(())
+}
+
+/// The address index over two PQ lookup addresses (ZIP 273), `spent` whose
+/// one coin was received and spent and `held` whose one coin is unspent.
+/// Each is answered under its canonical spelling however it is asked; a
+/// credit is indexed by its output index and a debit by its place among the
+/// spender's PQ inputs, which `getspentinfo` names by its input list; a
+/// held coin is a UTXO under its PQ lock; `gettxout` answers nothing for a
+/// PQ coin.
+pub async fn pq_address_index<S>(source: &S, spent: &str, held: &str) -> Result<(), Broken>
+where
+    S: zaino_source::OneShotGetBestBlockHeight
+        + zaino_source::OneShotGetAddressBalance
+        + zaino_source::OneShotGetAddressDeltas
+        + zaino_source::OneShotGetAddressTxids
+        + zaino_source::OneShotGetAddressUtxos
+        + zaino_source::OneShotGetSpentInfo
+        + zaino_source::OneShotGetTxOut,
+{
+    let tip = tip(source).await?;
+    for (address, is_spent) in [(spent, true), (held, false)] {
+        // asked in upper case, answered canonically
+        let wanted = vec![address.to_ascii_uppercase()];
+        let deltas = answered(
+            "deltas",
+            source
+                .get_address_deltas(wanted.clone(), Height::GENESIS, tip)
+                .await,
+        )?;
+        ensure(
+            deltas.iter().all(|delta| {
+                matches!(delta.address, CoinAddress::Pq(_)) && delta.address.as_str() == address
+            }),
+            || format!("{address}: a delta under another address"),
+        )?;
+        let (credit, debit) = match (deltas.as_slice(), is_spent) {
+            ([credit, debit], true) => (credit, Some(debit)),
+            ([credit], false) => (credit, None),
+            _ => return Err(format!("{address}: {} deltas", deltas.len())),
+        };
+        let value = credit.satoshis.as_i64();
+        ensure(value > 0, || format!("{address}: no credit"))?;
+        let balance = answered("balance", source.get_address_balance(wanted.clone()).await)?;
+        let held_value = match debit {
+            Some(debit) => {
+                ensure(debit.satoshis.as_i64() == -value, || {
+                    format!("{address}: the debit is not the credit's value")
+                })?;
+                0
+            }
+            None => value.unsigned_abs(),
+        };
+        ensure(u64::from(balance.balance) == held_value, || {
+            format!("{address}: balance {}", u64::from(balance.balance))
+        })?;
+        ensure(
+            balance.received
+                == zaino_primitives::types::ZatoshisFlowSum::from_summed(value.unsigned_abs()),
+            || format!("{address}: received is not the credit"),
+        )?;
+        let txids = answered(
+            "txids",
+            source
+                .get_address_txids(wanted.clone(), Height::GENESIS, tip)
+                .await,
+        )?;
+        let from_deltas: Vec<_> = deltas.iter().map(|delta| delta.txid).collect();
+        ensure(txids == from_deltas, || {
+            format!("{address}: txids are not the deltas' transactions")
+        })?;
+
+        let utxos = answered(
+            "utxos",
+            source
+                .get_address_utxos(wanted, zaino_source::UtxoPage::default())
+                .await,
+        )?;
+        let outpoint = SpentOutpoint {
+            txid: credit.txid,
+            index: credit.index,
+        };
+        match (debit, source.get_spent_info(outpoint).await) {
+            (Some(debit), Ok(spender)) => {
+                ensure(utxos.is_empty(), || format!("{address}: a spent UTXO"))?;
+                ensure(
+                    spender.input_list == InputList::Pq
+                        && (spender.txid, spender.index, spender.height)
+                            == (debit.txid, debit.index, debit.height),
+                    || format!("{address}: spent info is not the debit's PQ input"),
+                )?;
+            }
+            (None, Err(QueryError::Domain(GetSpentInfoError::NotSpent))) => {
+                let [utxo] = utxos.as_slice() else {
+                    return Err(format!("{address}: {} UTXOs", utxos.len()));
+                };
+                let key = match (&utxo.address, &utxo.lock) {
+                    (CoinAddress::Pq(lookup), TransparentLock::Pq(lock)) => {
+                        (lookup.as_str() == address && lock.key() == lookup.key()).then_some(())
+                    }
+                    _ => None,
+                };
+                ensure(key.is_some(), || {
+                    format!("{address}: the UTXO is not under its PQ lock")
+                })?;
+                ensure(
+                    (utxo.txid, utxo.output_index, utxo.height)
+                        == (credit.txid, credit.index, credit.height)
+                        && u64::from(utxo.satoshis) == value.unsigned_abs(),
+                    || format!("{address}: the UTXO is not the credit"),
+                )?;
+            }
+            (_, Ok(_)) => return Err(format!("{address}: spent without a debit")),
+            (_, Err(error)) => return Err(format!("{address}: spent info: {error}")),
+        }
+        let out = answered(
+            "txout",
+            source.get_tx_out(credit.txid, credit.index, true).await,
+        )?;
+        ensure(out.is_none(), || {
+            format!("{address}: gettxout answers for a PQ coin")
+        })?;
+    }
+    Ok(())
+}
+
+/// Every coinbase above genesis claims what `getblocksubsidy` and the
+/// block's fees allow (protocol §7.1.2, ZIP 235): its outputs pay no more
+/// than the miner subsidy, the founders' reward, the streams paid to
+/// addresses and the miner's share of the fees (all of them before NU7,
+/// four tenths rounded up from it), and from NU6 exactly that; NU6.1's
+/// activation block pays its lockbox disbursement beside it. A founders'
+/// reward is one of its outputs. A v7 coinbase's bundle states the block's
+/// height, the subsidy and each lockbox stream's deposit, and its fee
+/// delta is the block's fees.
+pub async fn issuance<S>(source: &S) -> Result<(), Broken>
+where
+    S: zaino_source::OneShotGetBestBlockHeight
+        + zaino_source::OneShotGetBlock
+        + zaino_source::OneShotGetBlockchainInfo
+        + zaino_source::OneShotGetBlockSubsidy,
+{
+    let tip = tip(source).await?;
+    let info = answered("blockchain info", source.get_blockchain_info().await)?;
+    let since = |name: &str| {
+        let upgrade = info.upgrades.iter().find(|upgrade| upgrade.name == name);
+        upgrade.map(|upgrade| upgrade.activation_height)
+    };
+    let (nu6, nu6_1, nu7) = (since("NU6"), since("NU6.1"), since("NU7"));
+    // every coin's value, legacy and PQ, by its outpoint
+    let mut created = std::collections::HashMap::new();
+    for height in 0..=u32::from(tip) {
+        let height = Height::try_from(height).map_err(|e| e.to_string())?;
+        let block = answered("block", source.get_block(height).await)?;
+        let mut fees = 0i128;
+        for (position, tx) in block.transactions().iter().enumerate() {
+            let mut paid = i128::from(tx.sapling.value_balance.as_i64())
+                + i128::from(tx.orchard.value_balance.as_i64())
+                + i128::from(tx.ironwood.value_balance.as_i64());
+            for (index, coin) in tx.transparent.coins() {
+                let value = i128::from(u64::from(coin.value()));
+                created.insert((tx.txid, index), value);
+                paid -= value;
+            }
+            let inputs = tx.transparent.inputs.iter();
+            for input in inputs.chain(&tx.transparent.pq_inputs) {
+                paid += created
+                    .remove(&(input.prev_txid, input.prev_index))
+                    .ok_or_else(|| format!("{} spends a coin the chain lacks", tx.txid))?;
+            }
+            if position > 0 {
+                fees += paid;
+            }
+        }
+        if height == Height::GENESIS {
+            continue;
+        }
+        let coinbase = block
+            .transactions()
+            .first()
+            .ok_or_else(|| format!("block {height} has no coinbase"))?;
+        let subsidy = answered("subsidy", source.get_block_subsidy(height).await)?;
+        let removed = match nu7.is_some_and(|nu7| height >= nu7) {
+            true => fees * 6 / 10,
+            false => 0,
+        };
+        let allowed = i128::from(u64::from(subsidy.miner))
+            + i128::from(u64::from(subsidy.founders))
+            + i128::from(u64::from(subsidy.funding_streams_total))
+            + fees
+            - removed;
+        let claimed: i128 = coinbase
+            .transparent
+            .coins()
+            .map(|(_, coin)| i128::from(u64::from(coin.value())))
+            .sum::<i128>()
+            - i128::from(coinbase.sapling.value_balance.as_i64())
+            - i128::from(coinbase.orchard.value_balance.as_i64())
+            - i128::from(coinbase.ironwood.value_balance.as_i64());
+        let exact = nu6.is_some_and(|nu6| height >= nu6);
+        let rule = match (nu6_1 == Some(height), exact) {
+            // it also pays the lockbox disbursement (ZIP 271), which no port
+            // states: no less than the claim, and the lockbox pays the rest
+            (true, _) => claimed >= allowed,
+            (false, true) => claimed == allowed,
+            (false, false) => claimed <= allowed,
+        };
+        ensure(rule, || {
+            format!("coinbase {height} claims {claimed}, consensus allows {allowed}")
+        })?;
+        let founders = subsidy.founders;
+        let pays_founders = coinbase.transparent.outputs.iter();
+        ensure(
+            u64::from(founders) == 0 || pays_founders.clone().any(|out| out.value == founders),
+            || format!("coinbase {height} pays no founders' reward"),
+        )?;
+        let Some(v7) = &coinbase.v7 else { continue };
+        let bundle = v7
+            .coinbase
+            .as_ref()
+            .ok_or_else(|| format!("the first transaction of block {height} is no coinbase"))?;
+        let stated: Vec<_> = bundle.lockbox_deposits.values().copied().collect();
+        let streams: Vec<_> = subsidy.lockbox_streams.iter().map(|s| s.value).collect();
+        ensure(
+            bundle.block_height == height
+                && bundle.block_subsidy == subsidy.total_block_subsidy
+                && stated == streams
+                && i128::from(v7.deltas.fee.as_i64()) == fees,
+            || format!("coinbase bundle {height} is not its block's issuance"),
         )?;
     }
     Ok(())

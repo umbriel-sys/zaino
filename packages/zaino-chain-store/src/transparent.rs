@@ -11,8 +11,8 @@
 //! neither half alone is an answer.
 
 use zaino_primitives::types::{
-    BlockTxPosition, Height, Outpoint, SignedZatoshis, TransactionId, TransparentAddressKey,
-    TransparentOutput, Zatoshis, ZatoshisFlowSum,
+    BlockTxPosition, CoinKey, Height, Outpoint, SignedZatoshis, TransactionId, TransparentCoin,
+    Zatoshis, ZatoshisFlowSum,
 };
 
 /// What to report on, and over what range.
@@ -22,8 +22,8 @@ use zaino_primitives::types::{
 /// whatever it is merged with and double-count the overlap.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TransparentHistoryQuery {
-    /// The addresses to report on, as the store keys them.
-    pub addresses: Vec<TransparentAddressKey>,
+    /// The addresses and PQ keys to report on, as the store keys them.
+    pub addresses: Vec<CoinKey>,
     /// Lowest height to include.
     pub start: Height,
     /// Highest height to include.
@@ -38,11 +38,11 @@ pub struct TransparentHistoryQuery {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocatedOutput {
     /// The queried address it pays.
-    pub address: TransparentAddressKey,
+    pub address: CoinKey,
     /// The outpoint that names it.
     pub outpoint: Outpoint,
     /// The output itself: value and script.
-    pub output: TransparentOutput,
+    pub output: TransparentCoin,
     /// Where the transaction creating it sits.
     pub position: BlockTxPosition,
     /// That transaction's identifier.
@@ -53,7 +53,7 @@ pub struct LocatedOutput {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocatedSpend {
     /// The queried address whose output was spent.
-    pub address: TransparentAddressKey,
+    pub address: CoinKey,
     /// The outpoint that was spent.
     pub outpoint: Outpoint,
     /// What it held, so a consumer can account for the value without a second
@@ -63,7 +63,8 @@ pub struct LocatedSpend {
     pub position: BlockTxPosition,
     /// That transaction's identifier.
     pub txid: TransactionId,
-    /// The spending input's index within that transaction.
+    /// The spending input's position in its list: the legacy inputs for an
+    /// address, the PQ inputs for a PQ key.
     pub input_index: u32,
 }
 
@@ -116,8 +117,9 @@ impl StoreAddressEffects {
     /// supply is not a representable signed value and yields `None` rather than a
     /// truncated figure.
     pub fn net_value(&self) -> Option<SignedZatoshis> {
-        let received =
-            ZatoshisFlowSum::try_accumulate(self.outputs.iter().map(|output| output.output.value))?;
+        let received = ZatoshisFlowSum::try_accumulate(
+            self.outputs.iter().map(|output| output.output.value()),
+        )?;
         let spent = ZatoshisFlowSum::try_accumulate(self.spends.iter().map(|spend| spend.value))?;
 
         received.net(spent)
@@ -132,7 +134,7 @@ impl StoreAddressEffects {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zaino_primitives::types::{Script, ScriptType};
+    use zaino_primitives::types::{Script, ScriptType, TransparentAddressKey, TransparentOutput};
 
     /// The largest amount the protocol allows, so two of them on one side
     /// exceed the supply magnitude a net delta may hold.
@@ -142,11 +144,11 @@ mod tests {
         Zatoshis::new(value).expect("a valid amount")
     }
 
-    fn address() -> TransparentAddressKey {
-        TransparentAddressKey {
+    fn address() -> CoinKey {
+        CoinKey::Legacy(TransparentAddressKey {
             hash: [0u8; 20],
             script_type: ScriptType::P2PKH,
-        }
+        })
     }
 
     fn position() -> BlockTxPosition {
@@ -170,10 +172,10 @@ mod tests {
                 .map(|value| LocatedOutput {
                     address: address(),
                     outpoint: outpoint(),
-                    output: TransparentOutput {
+                    output: TransparentCoin::Legacy(TransparentOutput {
                         value: amount(*value),
                         script: Script::from(Vec::new()),
-                    },
+                    }),
                     position: position(),
                     txid: TransactionId::from([0u8; 32]),
                 })

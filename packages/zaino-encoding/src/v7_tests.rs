@@ -70,8 +70,17 @@ fn every_valid_vector_gives_its_pinned_digests() {
     for (name, tx, txid, auth_digest) in &vectors {
         let raw = RawTransaction::parse(tx).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(raw.version, TxVersion::V7, "{name}");
-        assert_eq!(hex::encode(raw.txid()), *txid, "{name}: txid");
-        assert_eq!(hex::encode(raw.auth_digest()), *auth_digest, "{name}: auth");
+        let digests = (raw.txid(), raw.auth_digest());
+        assert_eq!(
+            digests.0.map(hex::encode).as_ref(),
+            Ok(txid),
+            "{name}: txid"
+        );
+        assert_eq!(
+            digests.1.map(hex::encode).as_ref(),
+            Ok(auth_digest),
+            "{name}: auth"
+        );
         assert_eq!(
             raw.encode_v7().unwrap_or_else(|e| panic!("{name}: {e}")),
             *tx,
@@ -391,6 +400,7 @@ fn a_built_coinbase_balances_and_round_trips() {
     assert_eq!(v7.deltas.iter().map(|delta| delta.value).sum::<i64>(), 0);
     let encoded = built.encode_v7().expect("encodes");
     let parsed = RawTransaction::parse(&encoded).expect("parses");
+    assert!(parsed.txid().is_ok());
     assert_eq!(parsed.txid(), built.txid());
     assert_eq!(parsed.auth_digest(), built.auth_digest());
     let domain = parse_transaction(&encoded).expect("decodes");
@@ -432,4 +442,67 @@ fn the_encoder_refuses_what_does_not_decode() {
     let v1 = [1, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     let v1 = RawTransaction::parse(&v1).expect("parses");
     assert!(matches!(v1.encode_v7(), Err(EncodeError::NotV7)));
+}
+
+/// A hand-built transaction missing a field its version encodes has no
+/// digest and no encoding: an error, never a digest of something else.
+#[test]
+fn a_missing_field_is_an_error_not_a_default() {
+    use super::raw::RawInput;
+    let input = |script: Option<&'static [u8]>| RawInput {
+        prev_txid: [9; 32],
+        prev_index: 0,
+        sequence: 0,
+        script,
+        sighash_info: script.map(|_| &[0u8][..]),
+    };
+
+    // an input without the lock time its transaction must carry
+    let mut tx = RawTransaction::v7(NU8, 0);
+    tx.inputs.push(input(Some(&[0x51])));
+    assert_eq!(tx.txid(), Err(DigestError::MissingField("lock time")));
+    assert!(matches!(
+        tx.encode_v7(),
+        Err(EncodeError::MissingField("lock time"))
+    ));
+    tx.lock_time = Some(0);
+    assert!(tx.txid().is_ok() && tx.encode_v7().is_ok());
+
+    // authorizing data for one input and not the other
+    tx.inputs.push(input(None));
+    assert_eq!(
+        tx.auth_digest(),
+        Err(DigestError::MissingField("input sighashInfo"))
+    );
+    assert!(matches!(tx.encode_v7(), Err(EncodeError::MissingAuth(_))));
+
+    // no header field is assumed
+    let mut headless = RawTransaction::v7(NU8, 0);
+    headless.expiry_height = None;
+    assert_eq!(
+        headless.txid(),
+        Err(DigestError::MissingField("expiry height"))
+    );
+    headless.version_group_id = None;
+    assert_eq!(
+        headless.txid(),
+        Err(DigestError::MissingField("version group id"))
+    );
+    assert!(matches!(
+        headless.encode_v7(),
+        Err(EncodeError::MissingField("version group id"))
+    ));
+    let mut branchless = RawTransaction::v7(NU8, 0);
+    branchless.branch_id = None;
+    assert_eq!(
+        branchless.auth_digest(),
+        Err(DigestError::MissingField("consensus branch id"))
+    );
+    assert_eq!(
+        branchless.txid(),
+        Err(DigestError::MissingField("consensus branch id"))
+    );
+    let mut bare = RawTransaction::v7(NU8, 0);
+    bare.v7 = None;
+    assert_eq!(bare.txid(), Err(DigestError::MissingField("v7 data")));
 }

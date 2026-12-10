@@ -10,6 +10,11 @@
 //! is still unspent is I-09's to say. Only P2PKH and P2SH outputs are
 //! indexed: no address names any other script.
 //!
+//! PQ coins (ZIP 273) have a namespace of their own, keyed `scheme (1) |
+//! commitment (32)` in place of the address. A PQ receive's index is its
+//! outpoint index, which legacy and PQ outputs share; a PQ spend's is its
+//! position among the transaction's PQ inputs.
+//!
 //! Reads stream bounded chunks; nothing materialises an address's whole
 //! history.
 
@@ -18,8 +23,8 @@ use core::ops::{Bound, RangeInclusive};
 
 use zaino_persistence::{BackendReader, Namespace, ScanDirection, ScanRange, WriteOp};
 use zaino_primitives::types::{
-    BlockRef, BlockTxPosition, Height, ScriptType, TransparentAddressKey, TransparentOutput,
-    Zatoshis,
+    BlockRef, BlockTxPosition, CoinKey, Height, PqKey, ScriptType, TransparentAddressKey,
+    TransparentOutput, Zatoshis,
 };
 
 use crate::block::FoldBlock;
@@ -32,6 +37,7 @@ use crate::schema::{NamespaceLayout, Schema};
 pub const NAME: &str = "address_history";
 
 const EVENTS: Namespace = Namespace::new("address_history");
+const PQ_EVENTS: Namespace = Namespace::new("address_history_pq");
 
 /// An event's key.
 pub const EVENT_KEY: Declared<Layout> = Layout::new(
@@ -52,12 +58,31 @@ pub const EVENT_VALUE: Declared<Layout> =
 /// Unique: the key carries the event's height, transaction, io index and kind.
 const BY_ADDRESS: Declared<NamespaceLayout> =
     NamespaceLayout::unique_map(EVENTS, &EVENT_KEY, &EVENT_VALUE);
+/// A PQ key's event: the legacy key with `scheme (1) | commitment (32)` in
+/// place of the address.
+pub const PQ_EVENT_KEY: Declared<Layout> = Layout::new(
+    "pq_event_key",
+    1,
+    &[
+        Field::fixed("scheme", 1),
+        Field::fixed("commitment", 32),
+        Field::fixed("height", 4),
+        Field::fixed("tx_index", 2),
+        Field::fixed("io_index", 4),
+        Field::fixed("kind", 1),
+    ],
+);
+const BY_PQ_KEY: Declared<NamespaceLayout> =
+    NamespaceLayout::unique_map(PQ_EVENTS, &PQ_EVENT_KEY, &EVENT_VALUE);
 /// Bytes naming an address: hash then script type.
 const ADDRESS_BYTES: usize = 21;
-const KEY_BYTES: usize = 32;
+/// Bytes naming a PQ key: scheme then commitment.
+const PQ_KEY_BYTES: usize = 33;
+/// Bytes of a key after what names the coins: position, io index, kind.
+const EVENT_BYTES: usize = 11;
 
-/// The schema: one map of events.
-pub const SCHEMA: Schema = Schema::new(NAME, 1, &[BY_ADDRESS]);
+/// The schema: a map of events per kind of coin.
+pub const SCHEMA: Schema = Schema::new(NAME, 2, &[BY_ADDRESS, BY_PQ_KEY]);
 
 /// Whether an event paid the address or spent from it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,7 +98,9 @@ pub enum EventKind {
 pub struct AddressEvent {
     /// The transaction.
     pub position: BlockTxPosition,
-    /// Its output index (received) or input index (spent).
+    /// Received: the output's index in the transaction's outpoint space,
+    /// which legacy and PQ outputs share. Spent: the input's position in its
+    /// own list (a PQ key's spends are PQ inputs).
     pub index: u32,
     /// Received or spent.
     pub kind: EventKind,
@@ -125,10 +152,24 @@ impl Index for AddressHistory {
                 if let Some(address) = address_of(output) {
                     ops.push(WriteOp::Put {
                         namespace: EVENTS,
-                        key: event_key(address, position, index, kind)?.to_vec(),
+                        key: event_key(&address_bytes(address), position, index, kind)?,
                         value: u64::from(output.value).to_le_bytes().to_vec(),
                     });
                 }
+            }
+            // a PQ receive is at its shared output index; a PQ spend at its
+            // position among the PQ inputs
+            let received = tx.compact().pq_outputs.iter();
+            let spent = (0u32..).zip(tx.resolved_pq_prevouts(NAME)?);
+            let events = received
+                .map(|pq| (pq.index, EventKind::Received, &pq.output))
+                .chain(spent.map(|(index, prevout)| (index, EventKind::Spent, prevout)));
+            for (index, kind, output) in events {
+                ops.push(WriteOp::Put {
+                    namespace: PQ_EVENTS,
+                    key: event_key(&pq_key_bytes(output.lock.key()), position, index, kind)?,
+                    value: u64::from(output.value).to_le_bytes().to_vec(),
+                });
             }
         }
         Ok(Fold {
@@ -150,38 +191,40 @@ impl<'a, R: BackendReader> Reader<'a, R> {
         Self { backend }
     }
 
-    /// `address`'s events at `heights`, in chain order, as lazily read
-    /// chunks of at most about `chunk_bytes` each.
+    /// The events of `coins` (an address, or a PQ key) at `heights`, in
+    /// chain order, as lazily read chunks of at most about `chunk_bytes`
+    /// each.
     pub fn events(
         &self,
-        address: TransparentAddressKey,
+        coins: CoinKey,
         heights: RangeInclusive<Height>,
         chunk_bytes: NonZeroUsize,
     ) -> impl Iterator<Item = Result<Vec<AddressEvent>, FoldError>> + Send + 'static + use<'a, R>
     {
-        let bound = |height: Height| {
-            let mut key = Vec::with_capacity(ADDRESS_BYTES.saturating_add(4));
-            key.extend_from_slice(&address_bytes(address));
-            key.extend_from_slice(&u32::from(height).to_be_bytes());
+        let (namespace, prefix) = match coins {
+            CoinKey::Legacy(address) => (EVENTS, address_bytes(address).to_vec()),
+            CoinKey::Pq(key) => (PQ_EVENTS, pq_key_bytes(key).to_vec()),
+        };
+        let at = |height: u32| {
+            let mut key = prefix.clone();
+            key.extend_from_slice(&height.to_be_bytes());
             key
         };
         let upper = match u32::from(*heights.end()).checked_add(1) {
-            Some(next) => Bound::Excluded({
-                let mut key = Vec::with_capacity(ADDRESS_BYTES.saturating_add(4));
-                key.extend_from_slice(&address_bytes(address));
-                key.extend_from_slice(&next.to_be_bytes());
-                key
-            }),
-            None => Bound::Included(bound(*heights.end())),
+            Some(next) => Bound::Excluded(at(next)),
+            None => Bound::Included(at(u32::from(*heights.end()))),
         };
         let range = ScanRange {
-            lower: Bound::Included(bound(*heights.start())),
+            lower: Bound::Included(at(u32::from(*heights.start()))),
             upper,
             direction: ScanDirection::Forward,
             chunk_bytes,
         };
+        let named = prefix.len();
         self.backend
-            .scan_range(EVENTS, range, |key, value| Some(event(key, value)))
+            .scan_range(namespace, range, move |key, value| {
+                Some(event(named, key, value))
+            })
             .map(|chunk| chunk?.into_iter().collect::<Result<Vec<_>, _>>())
     }
 }
@@ -207,29 +250,39 @@ fn script_type_byte(script_type: ScriptType) -> u8 {
     }
 }
 
+fn pq_key_bytes(key: PqKey) -> [u8; PQ_KEY_BYTES] {
+    let mut out = [0; PQ_KEY_BYTES];
+    let (scheme, commitment) = out.split_at_mut(1);
+    scheme.copy_from_slice(&[key.scheme]);
+    commitment.copy_from_slice(&key.commitment);
+    out
+}
+
+/// An event's key: what names the coins, then where and what the event is.
 fn event_key(
-    address: TransparentAddressKey,
+    named: &[u8],
     position: BlockTxPosition,
     index: u32,
     kind: EventKind,
-) -> Result<[u8; KEY_BYTES], LayoutError> {
-    let mut out = [0; KEY_BYTES];
-    let (head, rest) = out.split_at_mut(ADDRESS_BYTES);
-    head.copy_from_slice(&address_bytes(address));
-    let (at, rest) = rest.split_at_mut(POSITION_BYTES);
-    at.copy_from_slice(&codec::position_bytes(position)?);
-    let (io, tail) = rest.split_at_mut(4);
-    io.copy_from_slice(&index.to_be_bytes());
-    tail.copy_from_slice(&[match kind {
+) -> Result<Vec<u8>, LayoutError> {
+    let mut out = named.to_vec();
+    out.extend_from_slice(&codec::position_bytes(position)?);
+    out.extend_from_slice(&index.to_be_bytes());
+    out.push(match kind {
         EventKind::Received => 0,
         EventKind::Spent => 1,
-    }]);
+    });
     Ok(out)
 }
 
-fn event(key: &[u8], value: &[u8]) -> Result<AddressEvent, FoldError> {
-    let key = codec::array::<KEY_BYTES>(key, "address_event_key")?;
-    let (_, rest) = key.split_at(ADDRESS_BYTES);
+/// The event of a key whose first `named` bytes name its coins.
+fn event(named: usize, key: &[u8], value: &[u8]) -> Result<AddressEvent, FoldError> {
+    let rest = key.get(named..).ok_or(LayoutError::Truncated {
+        field: "address_event_key",
+        needed: named,
+        len: key.len(),
+    })?;
+    let rest = codec::array::<EVENT_BYTES>(rest, "address_event_key")?;
     let (at, rest) = rest.split_at(POSITION_BYTES);
     let (io, kind) = rest.split_at(4);
     let kind = match kind {
@@ -295,7 +348,7 @@ mod tests {
         let heights = Height::try_from(*heights.start()).expect("h")
             ..=Height::try_from(*heights.end()).expect("h");
         reader
-            .events(key_of(hash), heights, NonZeroUsize::MIN)
+            .events(CoinKey::Legacy(key_of(hash)), heights, NonZeroUsize::MIN)
             .collect::<Result<Vec<_>, _>>()
             .expect("scan")
             .concat()
@@ -366,13 +419,13 @@ mod tests {
         assert!(all(&reader, 3, 0..=2).is_empty());
     }
 
-    /// The schema digest every `address_history_1` directory carries.
+    /// The schema digest every `address_history_2` directory carries.
     #[test]
     fn the_schema_digest_is_golden() {
         const GOLDEN: [u8; 32] = [
-            0xf0, 0xfe, 0x67, 0xa0, 0x42, 0x16, 0x84, 0x1f, 0x52, 0x54, 0xcd, 0xd8, 0xd9, 0x49,
-            0x91, 0x0e, 0xca, 0xbf, 0x75, 0x09, 0x2c, 0x51, 0x20, 0x12, 0x8f, 0x36, 0x05, 0x28,
-            0x30, 0x78, 0xc1, 0x32,
+            0x10, 0x3b, 0x56, 0x15, 0xab, 0x4f, 0xc3, 0xb0, 0xae, 0x54, 0x94, 0x0e, 0x23, 0x6f,
+            0x7c, 0x38, 0x8f, 0xdd, 0x2c, 0xd5, 0xd0, 0x06, 0x11, 0xb3, 0x25, 0xdc, 0x1e, 0xf0,
+            0x8e, 0xb1, 0xb4, 0xf6,
         ];
         let digest = SCHEMA.digest().expect("declared");
         assert_eq!(
@@ -381,14 +434,96 @@ mod tests {
             "{:02x?}",
             digest.as_bytes()
         );
-        assert_eq!(SCHEMA.dir_name(), "address_history_1");
+        assert_eq!(SCHEMA.dir_name(), "address_history_2");
     }
 
     /// Every declaration is valid, the key at the width `event_key` writes.
     #[test]
     fn every_declaration_is_valid() {
-        assert_eq!(EVENT_KEY.expect("declared").fixed_len(), KEY_BYTES);
+        assert_eq!(
+            EVENT_KEY.expect("declared").fixed_len(),
+            ADDRESS_BYTES + EVENT_BYTES
+        );
+        assert_eq!(
+            PQ_EVENT_KEY.expect("declared").fixed_len(),
+            PQ_KEY_BYTES + EVENT_BYTES
+        );
         assert_eq!(EVENT_VALUE.expect("declared").fixed_len(), 8);
         BY_ADDRESS.expect("declared");
+        BY_PQ_KEY.expect("declared");
+    }
+
+    /// A PQ key's history is its own: a receive at the shared output index,
+    /// a spend at its position among the PQ inputs, apart from any address.
+    #[test]
+    fn a_pq_key_has_its_own_history() {
+        use zaino_primitives::types::{CompactPqOutput, PqLock, PqOutput, TransparentCoin};
+        let coin = |commitment: u8, value: u64| PqOutput {
+            value: Zatoshis::new(value).expect("in range"),
+            lock: PqLock {
+                format: 0,
+                scheme: 1,
+                commitment: [commitment; 32],
+            },
+        };
+        // one legacy output, then a PQ output at index 1
+        let mut funding = with(1, Vec::new(), vec![pay(4, 10)]).compact().clone();
+        funding.pq_outputs = vec![CompactPqOutput {
+            index: 1,
+            output: coin(9, 70),
+        }];
+        let funding =
+            FoldTx::try_new(funding, PoolBalances::default(), Some(Vec::new())).expect("paired");
+        // a legacy input, then a PQ input spending the coin
+        let mut spending = with(2, vec![pay(4, 10)], Vec::new()).compact().clone();
+        spending.pq_inputs = vec![TransparentInput {
+            prev_txid: funding.compact().txid,
+            prev_index: 1,
+        }];
+        let spending = FoldTx::try_new(spending, PoolBalances::default(), None)
+            .expect("unresolved")
+            .with_coins(vec![
+                TransparentCoin::Legacy(pay(4, 10)),
+                TransparentCoin::Pq(coin(9, 70)),
+            ])
+            .expect("paired");
+        let chain = [
+            block_with(0, vec![tx(0)]),
+            block_with(1, vec![tx(10), funding]),
+            block_with(2, vec![tx(20), spending]),
+        ];
+        let backend = backend(&SCHEMA);
+        fold_all::<AddressHistory>(&backend, &chain).expect("folded");
+        let reader = backend.reader().expect("reader");
+        let reader = Reader::new(&reader);
+        let heights = Height::try_from(0).expect("h")..=Height::try_from(9).expect("h");
+        let events = |key: CoinKey| {
+            reader
+                .events(key, heights.clone(), NonZeroUsize::MIN)
+                .collect::<Result<Vec<_>, _>>()
+                .expect("scan")
+                .concat()
+        };
+        let pq = events(CoinKey::Pq(coin(9, 70).lock.key()));
+        let seen: Vec<(u32, u32, EventKind, u64)> = pq
+            .iter()
+            .map(|event| {
+                (
+                    u32::from(event.position.height),
+                    event.index,
+                    event.kind,
+                    u64::from(event.value),
+                )
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (1, 1, EventKind::Received, 70),
+                (2, 0, EventKind::Spent, 70)
+            ]
+        );
+        assert!(events(CoinKey::Pq(coin(8, 70).lock.key())).is_empty());
+        assert_eq!(events(CoinKey::Legacy(key_of(4))).len(), 2);
     }
 }

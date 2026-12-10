@@ -8,7 +8,7 @@ use zaino_chain::{BlockRead as _, ChainTxPosition, ChainViewSnapshot as _, Trans
 use zaino_mempool::{CoherentSnapshot, MempoolEntry, TipAwareMempool as _};
 use zaino_mempool_service::{CoherentSubscriber, MempoolInfo, MempoolSubscriber};
 use zaino_primitives::types::rpc::SpentInfo;
-use zaino_primitives::types::{ChainStateEpoch, Height, Outpoint, TransactionId};
+use zaino_primitives::types::{ChainStateEpoch, Height, InputList, Outpoint, TransactionId};
 
 use crate::error::ServiceError;
 use crate::reads::ServiceSnapshot;
@@ -25,8 +25,10 @@ pub enum Spend {
     Mempool {
         /// The spending transaction.
         txid: TransactionId,
-        /// The spending input's index within it.
+        /// The spending input's position in its list.
         index: u32,
+        /// The input list it is in.
+        input_list: InputList,
     },
 }
 
@@ -124,7 +126,7 @@ impl<S: ServiceSource> ServiceSnapshot<S> {
     pub(crate) fn mempool_spender(
         &self,
         outpoint: Outpoint,
-    ) -> Result<Option<(TransactionId, u32)>> {
+    ) -> Result<Option<zaino_mempool::Spender>> {
         let coherent = self.coherence.coherent_snapshot();
         if self.coherent_epoch(&coherent).is_some() {
             return Ok(coherent.set.spender(&outpoint));

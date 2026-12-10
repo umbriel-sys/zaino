@@ -128,6 +128,7 @@ impl Transactions {
                     txid: tx.txid,
                     tx_index: TxIndex::from(spender.position.tx_index),
                     input_index: spender.input,
+                    list: spender.list,
                 }))
             })
             .collect()

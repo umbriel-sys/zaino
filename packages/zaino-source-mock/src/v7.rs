@@ -6,11 +6,9 @@
 //! notes stays v5 or v6, which NU8 still admits, so an NU8 block mixes
 //! versions.
 //!
-//! A v7 coinbase balances: its bundle states the subsidy its outputs and
-//! lockbox deposits add up to, and every fee the block's transactions pay is
-//! removed from circulation (the NSM contribution), as fees leave the
-//! mock's supply at every height. Computing consensus amounts is not the
-//! mock's.
+//! A v7 coinbase states its block's [`Issuance`]: the scheduled subsidy,
+//! the lockbox deposits of the schedule's funding streams, the fees its
+//! block collects and the part of them removed from circulation.
 
 use blake2::{digest::consts::U32, Blake2b, Digest as _};
 use zaino_encoding::raw::{RawDelta, RawInput, RawOutput, RawPqOutput, RawTransaction};
@@ -21,6 +19,7 @@ use crate::block::MockBlock;
 use crate::builder::{BlockSpec, FEE, RECIPIENT_SCRIPT};
 use crate::encode::{Input, Output, Tx};
 use crate::schedule::{Activations, Upgrade};
+use crate::subsidy::Issuance;
 
 /// The deferred lockbox's identifier (ZIP 248's registry).
 pub const DEFERRED_LOCKBOX: u32 = 0;
@@ -48,10 +47,8 @@ pub(crate) struct V7Fields {
     pub(crate) pq_outputs: Vec<PqOut>,
     /// The fee a spend pays: inputs less outputs.
     pub(crate) fee: u64,
-    /// A coinbase's lockbox deposits: identifier and value, ascending.
-    pub(crate) lockbox: Vec<(u32, u64)>,
-    /// The fees a coinbase's block collects.
-    pub(crate) collected_fees: u64,
+    /// What a coinbase's block issues and collects.
+    pub(crate) coinbase: Option<Issuance>,
 }
 
 /// Whether `tx` is built as v7 under `upgrade`: from NU8, without shielded
@@ -107,21 +104,16 @@ pub(crate) fn transaction(tx: &Tx, branch: u32) -> Vec<u8> {
         // data: the height is stated beside it, and the seed tells branches
         // apart
         [input] if is_coinbase(tx) => {
-            let paid = outputs
-                .iter()
-                .map(|output| output.value)
-                .chain(pq_outputs.iter().map(|output| output.value))
-                .fold(0u64, u64::saturating_add);
-            let deposited = tx
+            let issuance = tx
                 .v7
-                .lockbox
-                .iter()
-                .fold(0u64, |total, (_, value)| total.saturating_add(*value));
+                .coinbase
+                .as_ref()
+                .unwrap_or_else(|| panic!("the builder's v7 coinbase has no issuance"));
             let amounts = CoinbaseAmounts {
-                block_subsidy: paid.saturating_add(deposited),
-                lockbox_deposits: tx.v7.lockbox.clone(),
-                fees: tx.v7.collected_fees,
-                nsm_contribution: tx.v7.collected_fees,
+                block_subsidy: issuance.subsidy,
+                lockbox_deposits: issuance.lockbox_deposits(),
+                fees: issuance.fees,
+                nsm_contribution: issuance.nsm_contribution,
             };
             RawTransaction::v7_coinbase(
                 branch,
@@ -142,7 +134,8 @@ pub(crate) fn transaction(tx: &Tx, branch: u32) -> Vec<u8> {
             if !(raw.inputs.is_empty() && raw.pq_inputs.is_empty()) {
                 raw.lock_time = Some(0);
             }
-            let fee = i64::try_from(tx.v7.fee).unwrap_or(i64::MAX);
+            let fee = i64::try_from(tx.v7.fee)
+                .unwrap_or_else(|_| panic!("the builder's fee {} is past i64", tx.v7.fee));
             if let Some(v7) = raw.v7.as_mut() {
                 // inputs less outputs is the fee, which leaves as the fee delta
                 v7.deltas = [
@@ -159,41 +152,6 @@ pub(crate) fn transaction(tx: &Tx, branch: u32) -> Vec<u8> {
     };
     raw.encode_v7()
         .unwrap_or_else(|error| panic!("the builder encoded an invalid v7 transaction: {error}"))
-}
-
-/// A coinbase's lockbox deposits for `spec`.
-///
-/// # Panics
-///
-/// On deposits before NU8: no earlier coinbase states one.
-pub(crate) fn lockbox(spec: &BlockSpec, activations: &Activations, height: u32) -> Vec<(u32, u64)> {
-    let deposits: Vec<(u32, u64)> = [
-        (DEFERRED_LOCKBOX, spec.deferred),
-        (FDLDF_LOCKBOX, spec.fdldf),
-    ]
-    .into_iter()
-    .filter(|(_, value)| *value > 0)
-    .collect();
-    if !deposits.is_empty() && !from_nu8(activations, height) {
-        panic!("lockbox deposits at height {height}, before NU8");
-    }
-    deposits
-}
-
-fn from_nu8(activations: &Activations, height: u32) -> bool {
-    activations
-        .in_force(height)
-        .is_some_and(|upgrade| upgrade >= Upgrade::Nu8)
-}
-
-/// Gives the block's coinbase the fees its other transactions pay.
-pub(crate) fn settle_coinbase(transactions: &mut [Tx]) {
-    let Some((coinbase, rest)) = transactions.split_first_mut() else {
-        return;
-    };
-    coinbase.v7.collected_fees = rest
-        .iter()
-        .fold(0u64, |total, tx| total.saturating_add(tx.v7.fee));
 }
 
 /// The block's PQ transactions for `spec`: `pq_funds` each spending one
@@ -214,7 +172,7 @@ pub(crate) fn pq_transactions(
     if spec.pq_funds == 0 && spec.pq_spends == 0 {
         return Vec::new();
     }
-    if !from_nu8(activations, height) {
+    if !activations.from(Upgrade::Nu8, height) {
         panic!("PQ transactions at height {height}, before NU8");
     }
     // the seed tells a sibling branch's spend apart
@@ -292,9 +250,8 @@ pub(crate) fn pq_spendable(block: &Block) -> Vec<([u8; 32], u32, u64)> {
         .flat_map(|tx| {
             let txid = <[u8; 32]>::from(tx.txid);
             // PQ outputs follow the legacy ones in the outpoint space
-            let first = u32::try_from(tx.transparent.outputs.len()).unwrap_or(u32::MAX);
-            (first..)
-                .zip(&tx.transparent.pq_outputs)
+            tx.transparent
+                .pq_coins()
                 .map(move |(index, output)| (txid, index, u64::from(output.value)))
         })
         .filter(|(txid, index, _)| !spent.contains(&(*txid, *index)))

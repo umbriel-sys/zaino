@@ -65,8 +65,10 @@ pub struct SpenderLocation {
     pub txid: TransactionId,
     /// The spending transaction's index within that block.
     pub tx_index: TxIndex,
-    /// The spending input's index within that transaction.
+    /// The spending input's position in its list.
     pub input_index: u32,
+    /// The input list it is in: a PQ input spends a PQ coin.
+    pub list: zaino_primitives::types::InputList,
 }
 
 /// The blocks a range or window query yields, ascending.

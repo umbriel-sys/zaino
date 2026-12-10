@@ -18,8 +18,8 @@ use zaino_chain_store_service::{
 use zaino_consensus::FAST_TEST_MAX_NONFINALISED_DEPTH;
 use zaino_mempool::MempoolConfig;
 use zaino_persistence_lsm_tree::{fs::SimFs, LsmConfig, LsmTreeStorage};
-use zaino_primitives::types::rpc::{BlockSubsidy, SpentOutpoint};
-use zaino_primitives::types::{Network, Zatoshis};
+use zaino_primitives::types::rpc::SpentOutpoint;
+use zaino_primitives::types::Network;
 use zaino_service::{DiskStore, Mode, Service, ServiceConfig, Store};
 use zaino_source::{
     FailureMode, OneShotGetBlockchainInfo as _, OneShotGetDifficulty as _,
@@ -46,24 +46,8 @@ const TIP: u32 = 130;
 /// The validator serves through here; its mempool is the next block's spends.
 const SERVED: u32 = 120;
 
-fn subsidy() -> BlockSubsidy {
-    let zats = |zatoshis| Zatoshis::new(zatoshis).expect("in range");
-    BlockSubsidy {
-        miner: zats(250_000_000),
-        founders: zats(0),
-        funding_streams_total: zats(0),
-        lockbox_total: zats(62_500_000),
-        total_block_subsidy: zats(312_500_000),
-        funding_streams: Vec::new(),
-        lockbox_streams: Vec::new(),
-    }
-}
-
 fn facts() -> NodeFacts {
-    NodeFacts {
-        subsidy: Some(subsidy()),
-        ..NodeFacts::regtest()
-    }
+    NodeFacts::regtest()
 }
 
 /// The fake validator: spends once coinbases mature, shielded notes every
@@ -848,10 +832,12 @@ async fn jsonrpc_validator_answers_pass_through() {
     );
 
     for params in [json!([]), json!([100])] {
+        // regtest's post-Blossom subsidy before its first halving, twelve
+        // hundredths of it to the deferred lockbox
         let served = ok(&rpc, "getblocksubsidy", params).await;
-        assert_eq!(served["miner"], json!(2.5));
-        assert_eq!(served["lockboxtotal"], json!(0.625));
-        assert_eq!(served["totalblocksubsidy"], json!(3.125));
+        assert_eq!(served["miner"], json!(5.5));
+        assert_eq!(served["lockboxtotal"], json!(0.75));
+        assert_eq!(served["totalblocksubsidy"], json!(6.25));
     }
     assert_eq!(
         call(&rpc, "getblocksubsidy", json!([u32::MAX])).await,

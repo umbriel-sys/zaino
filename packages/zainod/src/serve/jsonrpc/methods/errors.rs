@@ -50,6 +50,8 @@ pub(super) fn service_error(error: ServiceError) -> ErrorObjectOwned {
         error @ ServiceError::InvalidRange { .. } => invalid_params(error),
         error @ (ServiceError::MissingBlock(_)
         | ServiceError::MissingPrevout { .. }
+        | ServiceError::PrevoutKind { .. }
+        | ServiceError::PqAddress(_)
         | ServiceError::AmountOutOfRange { .. }
         | ServiceError::HeightOverflow(_)
         | ServiceError::SpendCountMismatch { .. }

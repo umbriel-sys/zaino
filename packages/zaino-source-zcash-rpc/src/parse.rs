@@ -33,11 +33,11 @@ use zaino_primitives::types::{
     },
     AbsoluteChainWork, AddressBalance, AddressDelta, BlockCommitments, BlockConfirmations,
     BlockHash, BlockchainInfo, CoinAddress, CompactDifficulty, ConsensusBranchId,
-    ConsensusBranchIds, Height, MerkleRoot, Network, NetworkUpgradeInfo, NetworkUpgradeStatus,
-    PqLookupAddress, Script, SignedZatoshis, SubtreeRoot, TransactionId, TransparentAddress,
-    TransparentAddressError, TransparentLock, TreeRoot, TreeRootInfo, TreeRoots, TreeSize,
-    TreeSizeOutOfRange, Treestate, TxConfirmations, Utxo, ValuePoolBalance, Zatoshis,
-    ZatoshisFlowSum,
+    ConsensusBranchIds, Height, InputList, MerkleRoot, Network, NetworkUpgradeInfo,
+    NetworkUpgradeStatus, PqLookupAddress, Script, SignedZatoshis, SubtreeRoot, TransactionId,
+    TransparentAddress, TransparentAddressError, TransparentLock, TreeRoot, TreeRootInfo,
+    TreeRoots, TreeSize, TreeSizeOutOfRange, Treestate, TxConfirmations, Utxo, ValuePoolBalance,
+    Zatoshis, ZatoshisFlowSum,
 };
 use zaino_source::MempoolTxMeta;
 
@@ -726,9 +726,22 @@ pub(crate) fn parse_spent_info(value: &serde_json::Value) -> Result<Option<Spent
     if value.is_null() {
         return Ok(None);
     }
+    // `inputList` names the PQ list where the spender is a PQ input, and is
+    // absent for a legacy one
+    let input_list = match opt_field(value, "inputList").map(as_str).transpose()? {
+        None => InputList::Legacy,
+        Some("pqvin") => InputList::Pq,
+        Some(other) => {
+            return Err(ParseError::UnexpectedType {
+                expected: "`pqvin` as inputList",
+                got: other.to_owned(),
+            })
+        }
+    };
     Ok(Some(SpentInfo {
         txid: as_txid(field(value, "txid")?)?,
         index: as_u32(field(value, "index")?)?,
+        input_list,
         height: as_height(field(value, "height")?)?,
     }))
 }

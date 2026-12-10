@@ -67,11 +67,11 @@ by ChainView. Built on top:
 | Read | Path |
 | --- | --- |
 | `block_header(at)` | composed from the indexed block (header, Sapling root, chainwork) as zebrad composes it, genesis's all-zero parent named; the validator fills holes through ChainView |
-| `block_deltas(hash)` | composed from the indexed block and `previous_outputs`, with its chainwork where the store has built it; the validator's `getblockdeltas` where prevouts are not local |
-| `spent_info(outpoint)` | `Spend::Mined` from the spend index (I-09 and the head); else `Spend::Mempool` from the mempool coherent with the snapshot (`MempoolIncoherent` if only a mempool for another tip holds a spender); else the validator, `NotServed` if it lacks the method |
+| `block_deltas(hash)` | composed from the indexed block and `previous_outputs`, PQ inputs and outputs in lists of their own under their lookup addresses, with its chainwork where the store has built it; the validator's `getblockdeltas` where prevouts are not local |
+| `spent_info(outpoint)` | the spending input's position in its list and the list (`input_list`: a PQ coin is spent by a PQ input): `Spend::Mined` from the spend index (I-09 and the head); else `Spend::Mempool` from the mempool coherent with the snapshot (`MempoolIncoherent` if only a mempool for another tip holds a spender); else the validator, `NotServed` if it lacks the method |
 | `txout_set_info()` | I-11 and the head; `NotServed` without them, ChainView's `Building` while the store has not reached the window, a fault if the head's set failed |
 | `transaction(txid, verbosity, block)` | the validator's `getrawtransaction` answer (`TransactionAnswer::Raw` bytes or the `Object`) for a transaction Zaino's state knows: one ChainView places (best chain, side chain, or a hole), or one the tip-agnostic mempool set lists, unadmitted ones included; raw bytes the mempool holds are served from it. `None` otherwise, whatever the validator would answer. With `block`, only a transaction ChainView places in that block. Its height is `transaction_status`'s to give |
-| `address_utxos(addresses, page)` | ChainView's page and the tip it describes |
+| `address_utxos(addresses, page)` | ChainView's page and the tip it describes; like every address read it takes `CoinAddress`es, legacy or PQ lookup |
 | `address_txids(addresses, start, end)` | ChainView's, over zebrad's `build_height_range`: an absent start is genesis, an absent or zero end the tip, both clamp to the snapshot's tip; a start above the end is `ServiceError::InvalidRange` (zebrad's message) |
 | `address_deltas(request)` | ChainView's, over the same range rule (the single-address form reads the whole chain); with `chain_info`, the range's bounding blocks |
 | `raw_block_header(at)` | the header ChainView finds, encoded: Zaino's own where it holds the block, the validator's block's otherwise |

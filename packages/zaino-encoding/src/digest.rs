@@ -1,10 +1,13 @@
 //! Transaction ids and authorizing-data digests: SHA-256d and the all-`0xFF`
 //! placeholder before v5, ZIP 244 for v5, ZIP 229 for v6, ZIP 248 for v7.
+//!
+//! A digest of a transaction missing a field its version encodes is an
+//! error, never a digest of something else.
 
 use blake2b_simd::{Params, State};
 use sha2::{Digest as _, Sha256};
 
-use super::encode::compact_size;
+use super::encode::{coinbase_payload, compact_size, pq_effects, var_bytes, CompactSizeOverflow};
 use super::raw::{
     RawInput, RawOrchard, RawSapling, RawSignature, RawTransaction, RawV7, TxVersion,
 };
@@ -36,6 +39,23 @@ const V7_AUTH_PQ: &[u8; 16] = b"ZTxAuthPqTrnHash";
 
 /// The authorizing-data commitment of a transaction before v5 (ZIP 244).
 const PRE_V5_AUTH_DIGEST: [u8; 32] = [0xff; 32];
+
+/// Why a transaction has no digest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum DigestError {
+    /// A field the transaction's version encodes is absent: only a
+    /// transaction built by hand can lack one.
+    #[error("the transaction has no {0}")]
+    MissingField(&'static str),
+    /// A count or length no CompactSize holds.
+    #[error(transparent)]
+    Size(#[from] CompactSizeOverflow),
+    /// The hash function answered other than 32 bytes.
+    #[error("BLAKE2b answered a digest of the wrong length")]
+    HashLength,
+}
+
+type Digest = Result<[u8; 32], DigestError>;
 
 /// How one version digests a Sapling bundle's effects.
 struct SaplingFormat {
@@ -168,21 +188,30 @@ const IRONWOOD_AUTH_V7: AuthFormat = AuthFormat {
 
 impl RawTransaction<'_> {
     /// The transaction id.
-    pub fn txid(&self) -> [u8; 32] {
+    pub fn txid(&self) -> Result<[u8; 32], DigestError> {
         match (self.version, self.branch_id, &self.v7) {
             (TxVersion::V7, Some(branch), Some(v7)) => v7_txid(self, v7, branch),
+            (TxVersion::V7, Some(_), None) => Err(DigestError::MissingField("v7 data")),
             (TxVersion::V5 | TxVersion::V6, Some(branch), _) => zip244_txid(self, branch),
-            _ => sha256d(self.bytes),
+            (TxVersion::V5 | TxVersion::V6 | TxVersion::V7, None, _) => {
+                Err(DigestError::MissingField("consensus branch id"))
+            }
+            (TxVersion::Sprout { .. } | TxVersion::V3 | TxVersion::V4, _, _) => {
+                Ok(sha256d(self.bytes))
+            }
         }
     }
 
     /// The authorizing-data commitment: what a block's `hashAuthDataRoot`
     /// tree holds for this transaction.
-    pub fn auth_digest(&self) -> [u8; 32] {
-        match (self.version, self.branch_id) {
-            (TxVersion::V7, Some(branch)) => v7_auth_digest(self, branch),
-            (TxVersion::V5 | TxVersion::V6, Some(branch)) => zip244_auth_digest(self, branch),
-            _ => PRE_V5_AUTH_DIGEST,
+    pub fn auth_digest(&self) -> Result<[u8; 32], DigestError> {
+        let branch = self
+            .branch_id
+            .ok_or(DigestError::MissingField("consensus branch id"));
+        match self.version {
+            TxVersion::V7 => v7_auth_digest(self, branch?),
+            TxVersion::V5 | TxVersion::V6 => zip244_auth_digest(self, branch?),
+            TxVersion::Sprout { .. } | TxVersion::V3 | TxVersion::V4 => Ok(PRE_V5_AUTH_DIGEST),
         }
     }
 }
@@ -207,55 +236,60 @@ fn branch_hasher(prefix: &[u8; 12], branch: u32) -> State {
     hasher(&personal)
 }
 
-fn digest(state: &State) -> [u8; 32] {
-    let hash = state.finalize();
-    // The hash length is fixed at 32 by `hasher`.
-    core::array::from_fn(|i| hash.as_bytes().get(i).copied().unwrap_or_default())
+fn digest(state: &State) -> Digest {
+    <[u8; 32]>::try_from(state.finalize().as_bytes()).map_err(|_| DigestError::HashLength)
 }
 
 /// Updates `h` with the CompactSize encoding of `n`.
-fn update_compact(h: &mut State, n: usize) {
-    let mut bytes = Vec::with_capacity(9);
-    compact_size(&mut bytes, n);
+fn update_compact(h: &mut State, n: usize) -> Result<(), DigestError> {
+    let mut bytes = Vec::with_capacity(5);
+    compact_size(&mut bytes, n)?;
     h.update(&bytes);
+    Ok(())
 }
 
 /// Updates `h` with a CompactSize-prefixed byte string.
-fn update_var_bytes(h: &mut State, bytes: &[u8]) {
-    update_compact(h, bytes.len());
+fn update_var_bytes(h: &mut State, bytes: &[u8]) -> Result<(), DigestError> {
+    update_compact(h, bytes.len())?;
     h.update(bytes);
+    Ok(())
 }
 
-fn zip244_txid(tx: &RawTransaction<'_>, branch: u32) -> [u8; 32] {
+/// A header field, which every transaction of the version has.
+fn required(field: Option<u32>, name: &'static str) -> Result<u32, DigestError> {
+    field.ok_or(DigestError::MissingField(name))
+}
+
+fn zip244_txid(tx: &RawTransaction<'_>, branch: u32) -> Digest {
     let v6 = tx.version == TxVersion::V6;
     let mut header = hasher(b"ZTxIdHeadersHash");
     header
         .update(&tx.header.to_le_bytes())
-        .update(&tx.version_group_id.unwrap_or_default().to_le_bytes())
+        .update(&required(tx.version_group_id, "version group id")?.to_le_bytes())
         .update(&branch.to_le_bytes())
-        .update(&tx.lock_time.unwrap_or_default().to_le_bytes())
-        .update(&tx.expiry_height.unwrap_or_default().to_le_bytes());
+        .update(&required(tx.lock_time, "lock time")?.to_le_bytes())
+        .update(&required(tx.expiry_height, "expiry height")?.to_le_bytes());
     let mut transparent = hasher(b"ZTxIdTranspaHash");
     if !(tx.inputs.is_empty() && tx.outputs.is_empty()) {
-        for part in transparent_parts(tx) {
+        for part in transparent_parts(tx)? {
             transparent.update(&part);
         }
     }
     let mut h = branch_hasher(TX_PREFIX, branch);
-    h.update(&digest(&header)).update(&digest(&transparent));
+    h.update(&digest(&header)?).update(&digest(&transparent)?);
     if v6 {
-        h.update(&sapling_digest(&tx.sapling, &SAPLING_V6))
-            .update(&bundle_digest(tx.orchard.as_ref(), &ORCHARD_V6))
-            .update(&bundle_digest(tx.ironwood.as_ref(), &IRONWOOD_V6));
+        h.update(&sapling_digest(&tx.sapling, &SAPLING_V6)?)
+            .update(&bundle_digest(tx.orchard.as_ref(), &ORCHARD_V6)?)
+            .update(&bundle_digest(tx.ironwood.as_ref(), &IRONWOOD_V6)?);
     } else {
-        h.update(&sapling_digest(&tx.sapling, &SAPLING_V5))
-            .update(&bundle_digest(tx.orchard.as_ref(), &ORCHARD_V5));
+        h.update(&sapling_digest(&tx.sapling, &SAPLING_V5)?)
+            .update(&bundle_digest(tx.orchard.as_ref(), &ORCHARD_V5)?);
     }
     digest(&h)
 }
 
 /// The prevouts, sequence and outputs digests of the legacy lists.
-fn transparent_parts(tx: &RawTransaction<'_>) -> [[u8; 32]; 3] {
+fn transparent_parts(tx: &RawTransaction<'_>) -> Result<[[u8; 32]; 3], DigestError> {
     let mut prevouts = hasher(PREVOUTS);
     let mut sequence = hasher(SEQUENCE);
     for input in &tx.inputs {
@@ -267,14 +301,14 @@ fn transparent_parts(tx: &RawTransaction<'_>) -> [[u8; 32]; 3] {
     let mut outputs = hasher(OUTPUTS);
     for output in &tx.outputs {
         outputs.update(&output.value.to_le_bytes());
-        update_var_bytes(&mut outputs, output.script);
+        update_var_bytes(&mut outputs, output.script)?;
     }
-    [digest(&prevouts), digest(&sequence), digest(&outputs)]
+    Ok([digest(&prevouts)?, digest(&sequence)?, digest(&outputs)?])
 }
 
 /// A Sapling bundle's effects digest; before v7 an empty bundle hashes
 /// nothing, and v7 has no entry for one.
-fn sapling_digest(sapling: &RawSapling<'_>, format: &SaplingFormat) -> [u8; 32] {
+fn sapling_digest(sapling: &RawSapling<'_>, format: &SaplingFormat) -> Digest {
     let mut h = hasher(format.bundle);
     if sapling.is_empty() {
         return digest(&h);
@@ -283,11 +317,17 @@ fn sapling_digest(sapling: &RawSapling<'_>, format: &SaplingFormat) -> [u8; 32] 
     if !sapling.spends.is_empty() {
         let mut compact = hasher(SAPLING_SPENDS_COMPACT);
         let mut noncompact = hasher(format.spends_noncompact);
-        let anchor = sapling
-            .auth
-            .as_ref()
-            .and_then(|auth| auth.anchor)
-            .filter(|_| format.anchor);
+        // v5 commits to the shared anchor beside each spend
+        let anchor = match format.anchor {
+            true => Some(
+                sapling
+                    .auth
+                    .as_ref()
+                    .and_then(|auth| auth.anchor)
+                    .ok_or(DigestError::MissingField("Sapling anchor"))?,
+            ),
+            false => None,
+        };
         for spend in &sapling.spends {
             compact.update(&spend.nullifier);
             noncompact.update(spend.cv);
@@ -297,8 +337,8 @@ fn sapling_digest(sapling: &RawSapling<'_>, format: &SaplingFormat) -> [u8; 32] 
             noncompact.update(spend.rk);
         }
         spends
-            .update(&digest(&compact))
-            .update(&digest(&noncompact));
+            .update(&digest(&compact)?)
+            .update(&digest(&noncompact)?);
     }
     let mut outputs = hasher(SAPLING_OUTPUTS);
     if !sapling.outputs.is_empty() {
@@ -318,11 +358,11 @@ fn sapling_digest(sapling: &RawSapling<'_>, format: &SaplingFormat) -> [u8; 32] 
                 .update(note.out);
         }
         outputs
-            .update(&digest(&compact))
-            .update(&digest(&memos))
-            .update(&digest(&noncompact));
+            .update(&digest(&compact)?)
+            .update(&digest(&memos)?)
+            .update(&digest(&noncompact)?);
     }
-    h.update(&digest(&spends)).update(&digest(&outputs));
+    h.update(&digest(&spends)?).update(&digest(&outputs)?);
     if format.value_balance {
         h.update(&sapling.value_balance.to_le_bytes());
     }
@@ -330,7 +370,7 @@ fn sapling_digest(sapling: &RawSapling<'_>, format: &SaplingFormat) -> [u8; 32] 
 }
 
 /// An Orchard-shaped bundle's effects digest; `None` hashes nothing.
-fn bundle_digest(bundle: Option<&RawOrchard<'_>>, format: &BundleFormat) -> [u8; 32] {
+fn bundle_digest(bundle: Option<&RawOrchard<'_>>, format: &BundleFormat) -> Digest {
     let mut h = hasher(format.bundle);
     let Some(bundle) = bundle else {
         return digest(&h);
@@ -352,34 +392,38 @@ fn bundle_digest(bundle: Option<&RawOrchard<'_>>, format: &BundleFormat) -> [u8;
             .update(note.enc_tail)
             .update(note.out);
     }
-    h.update(&digest(&compact))
-        .update(&digest(&memos))
-        .update(&digest(&noncompact))
+    h.update(&digest(&compact)?)
+        .update(&digest(&memos)?)
+        .update(&digest(&noncompact)?)
         .update(&[bundle.flags]);
     if format.value_balance {
         h.update(&bundle.value_balance.to_le_bytes());
     }
-    if let Some(auth) = bundle.auth.as_ref().filter(|_| format.anchor) {
+    if format.anchor {
+        let auth = bundle.auth.as_ref();
+        let auth = auth.ok_or(DigestError::MissingField("Orchard anchor"))?;
         h.update(&auth.anchor);
     }
     digest(&h)
 }
 
 /// Updates `h` with a signature's field encoding.
-fn update_signature(h: &mut State, signature: &RawSignature<'_>) {
+fn update_signature(h: &mut State, signature: &RawSignature<'_>) -> Result<(), DigestError> {
     if let Some(info) = signature.sighash_info {
-        update_var_bytes(h, info);
+        update_var_bytes(h, info)?;
     }
     h.update(signature.signature);
+    Ok(())
 }
 
 /// A Sapling bundle's authorizing digest; without authorizing data it
 /// hashes nothing.
-fn sapling_auth_digest(sapling: &RawSapling<'_>, format: &AuthFormat) -> [u8; 32] {
+fn sapling_auth_digest(sapling: &RawSapling<'_>, format: &AuthFormat) -> Digest {
     let mut h = hasher(format.personal);
     let Some(auth) = &sapling.auth else {
         return digest(&h);
     };
+    // the anchor exists exactly with spends, in every version
     let anchor = |h: &mut State, place| {
         if let Some(anchor) = auth.anchor.filter(|_| format.anchor == place) {
             h.update(&anchor);
@@ -390,19 +434,19 @@ fn sapling_auth_digest(sapling: &RawSapling<'_>, format: &AuthFormat) -> [u8; 32
         h.update(proof);
     }
     for signature in &auth.spend_sigs {
-        update_signature(&mut h, signature);
+        update_signature(&mut h, signature)?;
     }
     for proof in &auth.output_proofs {
         h.update(proof);
     }
-    update_signature(&mut h, &auth.binding_sig);
+    update_signature(&mut h, &auth.binding_sig)?;
     anchor(&mut h, AnchorPlace::Last);
     digest(&h)
 }
 
 /// An Orchard-shaped bundle's authorizing digest; without authorizing data
 /// it hashes nothing.
-fn bundle_auth_digest(bundle: Option<&RawOrchard<'_>>, format: &AuthFormat) -> [u8; 32] {
+fn bundle_auth_digest(bundle: Option<&RawOrchard<'_>>, format: &AuthFormat) -> Digest {
     let mut h = hasher(format.personal);
     let Some(auth) = bundle.and_then(|bundle| bundle.auth.as_ref()) else {
         return digest(&h);
@@ -412,29 +456,34 @@ fn bundle_auth_digest(bundle: Option<&RawOrchard<'_>>, format: &AuthFormat) -> [
     }
     h.update(auth.proofs);
     for signature in &auth.spend_sigs {
-        update_signature(&mut h, signature);
+        update_signature(&mut h, signature)?;
     }
-    update_signature(&mut h, &auth.binding_sig);
+    update_signature(&mut h, &auth.binding_sig)?;
     if format.anchor == AnchorPlace::Last {
         h.update(&auth.anchor);
     }
     digest(&h)
 }
 
-fn zip244_auth_digest(tx: &RawTransaction<'_>, branch: u32) -> [u8; 32] {
+fn zip244_auth_digest(tx: &RawTransaction<'_>, branch: u32) -> Digest {
     let mut scripts = hasher(AUTH_TRANSPARENT);
-    for script in tx.inputs.iter().filter_map(|input| input.script) {
-        update_var_bytes(&mut scripts, script);
+    for input in &tx.inputs {
+        let script = input.script;
+        let script = script.ok_or(DigestError::MissingField("input script"))?;
+        update_var_bytes(&mut scripts, script)?;
     }
     let mut h = branch_hasher(AUTH_PREFIX, branch);
-    h.update(&digest(&scripts));
+    h.update(&digest(&scripts)?);
     if tx.version == TxVersion::V6 {
-        h.update(&sapling_auth_digest(&tx.sapling, &SAPLING_AUTH_V6))
-            .update(&bundle_auth_digest(tx.orchard.as_ref(), &ORCHARD_AUTH_V6))
-            .update(&bundle_auth_digest(tx.ironwood.as_ref(), &IRONWOOD_AUTH_V6));
+        h.update(&sapling_auth_digest(&tx.sapling, &SAPLING_AUTH_V6)?)
+            .update(&bundle_auth_digest(tx.orchard.as_ref(), &ORCHARD_AUTH_V6)?)
+            .update(&bundle_auth_digest(
+                tx.ironwood.as_ref(),
+                &IRONWOOD_AUTH_V6,
+            )?);
     } else {
-        h.update(&sapling_auth_digest(&tx.sapling, &SAPLING_AUTH_V5))
-            .update(&bundle_auth_digest(tx.orchard.as_ref(), &ORCHARD_AUTH_V5));
+        h.update(&sapling_auth_digest(&tx.sapling, &SAPLING_AUTH_V5)?)
+            .update(&bundle_auth_digest(tx.orchard.as_ref(), &ORCHARD_AUTH_V5)?);
     }
     digest(&h)
 }
@@ -444,13 +493,13 @@ fn update_entry(h: &mut State, bundle_type: u8, entry: [u8; 32]) {
     h.update(&[bundle_type, 0]).update(&entry);
 }
 
-fn v7_txid(tx: &RawTransaction<'_>, v7: &RawV7<'_>, branch: u32) -> [u8; 32] {
+fn v7_txid(tx: &RawTransaction<'_>, v7: &RawV7<'_>, branch: u32) -> Digest {
     let mut header = hasher(V7_HEADERS);
     header
         .update(&tx.header.to_le_bytes())
-        .update(&tx.version_group_id.unwrap_or_default().to_le_bytes())
+        .update(&required(tx.version_group_id, "version group id")?.to_le_bytes())
         .update(&branch.to_le_bytes())
-        .update(&tx.expiry_height.unwrap_or_default().to_le_bytes());
+        .update(&required(tx.expiry_height, "expiry height")?.to_le_bytes());
     let mut deltas = hasher(V7_DELTAS);
     for delta in &v7.deltas {
         deltas
@@ -459,31 +508,31 @@ fn v7_txid(tx: &RawTransaction<'_>, v7: &RawV7<'_>, branch: u32) -> [u8; 32] {
     }
     let mut effects = hasher(V7_EFFECTS);
     if has_transparent(tx) {
-        update_entry(&mut effects, TRANSPARENT, v7_transparent_digest(tx));
+        update_entry(&mut effects, TRANSPARENT, v7_transparent_digest(tx)?);
     }
     if let Some(coinbase) = &v7.coinbase {
         let mut h = hasher(V7_COINBASE);
         let mut bytes = Vec::new();
-        super::encode::coinbase_payload(&mut bytes, coinbase);
+        coinbase_payload(&mut bytes, coinbase)?;
         h.update(&bytes);
-        update_entry(&mut effects, COINBASE, digest(&h));
+        update_entry(&mut effects, COINBASE, digest(&h)?);
     }
     if !tx.sapling.is_empty() {
-        let entry = sapling_digest(&tx.sapling, &SAPLING_V7);
+        let entry = sapling_digest(&tx.sapling, &SAPLING_V7)?;
         update_entry(&mut effects, SAPLING, entry);
     }
     if tx.orchard.is_some() {
-        let entry = bundle_digest(tx.orchard.as_ref(), &ORCHARD_V7);
+        let entry = bundle_digest(tx.orchard.as_ref(), &ORCHARD_V7)?;
         update_entry(&mut effects, ORCHARD, entry);
     }
     if tx.ironwood.is_some() {
-        let entry = bundle_digest(tx.ironwood.as_ref(), &IRONWOOD_V7);
+        let entry = bundle_digest(tx.ironwood.as_ref(), &IRONWOOD_V7)?;
         update_entry(&mut effects, IRONWOOD, entry);
     }
     let mut h = branch_hasher(TX_PREFIX, branch);
-    h.update(&digest(&header))
-        .update(&digest(&deltas))
-        .update(&digest(&effects));
+    h.update(&digest(&header)?)
+        .update(&digest(&deltas)?)
+        .update(&digest(&effects)?);
     digest(&h)
 }
 
@@ -502,42 +551,55 @@ pub(super) fn has_transparent_auth(tx: &RawTransaction<'_>) -> bool {
     inputs.any(|input| input.script.is_some())
 }
 
-fn v7_transparent_digest(tx: &RawTransaction<'_>) -> [u8; 32] {
+fn v7_transparent_digest(tx: &RawTransaction<'_>) -> Digest {
     let mut pq = hasher(V7_PQ_EFFECTS);
     let mut bytes = Vec::new();
-    super::encode::pq_effects(&mut bytes, &tx.pq_inputs, &tx.pq_outputs);
+    pq_effects(&mut bytes, &tx.pq_inputs, &tx.pq_outputs)?;
     pq.update(&bytes);
     let mut h = hasher(V7_TRANSPARENT);
-    for part in transparent_parts(tx) {
+    for part in transparent_parts(tx)? {
         h.update(&part);
     }
-    h.update(&digest(&pq));
-    if let Some(lock_time) = tx.lock_time {
-        h.update(&lock_time.to_le_bytes());
+    h.update(&digest(&pq)?);
+    // the field exists exactly when there is an input of either kind
+    if !(tx.inputs.is_empty() && tx.pq_inputs.is_empty()) {
+        h.update(&required(tx.lock_time, "lock time")?.to_le_bytes());
     }
     digest(&h)
 }
 
-/// Updates `h` with the authorizing records of `inputs`, as serialized.
-fn update_input_auth(h: &mut State, inputs: &[RawInput<'_>]) {
+/// Updates `h` with the authorizing records of `inputs`, as serialized:
+/// every input of a transaction with transparent authorizing data has one.
+fn update_input_auth(h: &mut State, inputs: &[RawInput<'_>]) -> Result<(), DigestError> {
+    let mut bytes = Vec::new();
     for input in inputs {
-        update_var_bytes(h, input.sighash_info.unwrap_or_default());
-        update_var_bytes(h, input.script.unwrap_or_default());
+        let info = input.sighash_info;
+        var_bytes(
+            &mut bytes,
+            info.ok_or(DigestError::MissingField("input sighashInfo"))?,
+        )?;
+        let script = input.script;
+        var_bytes(
+            &mut bytes,
+            script.ok_or(DigestError::MissingField("input script"))?,
+        )?;
     }
+    h.update(&bytes);
+    Ok(())
 }
 
-fn v7_auth_digest(tx: &RawTransaction<'_>, branch: u32) -> [u8; 32] {
+fn v7_auth_digest(tx: &RawTransaction<'_>, branch: u32) -> Digest {
     let mut bundles = hasher(V7_AUTH_BUNDLES);
     if has_transparent_auth(tx) {
         let mut pq = hasher(V7_AUTH_PQ);
-        update_input_auth(&mut pq, &tx.pq_inputs);
+        update_input_auth(&mut pq, &tx.pq_inputs)?;
         let mut h = hasher(AUTH_TRANSPARENT);
-        update_input_auth(&mut h, &tx.inputs);
-        h.update(&digest(&pq));
-        update_entry(&mut bundles, TRANSPARENT, digest(&h));
+        update_input_auth(&mut h, &tx.inputs)?;
+        h.update(&digest(&pq)?);
+        update_entry(&mut bundles, TRANSPARENT, digest(&h)?);
     }
     if tx.sapling.auth.is_some() {
-        let entry = sapling_auth_digest(&tx.sapling, &SAPLING_AUTH_V7);
+        let entry = sapling_auth_digest(&tx.sapling, &SAPLING_AUTH_V7)?;
         update_entry(&mut bundles, SAPLING, entry);
     }
     let shielded = [
@@ -546,11 +608,11 @@ fn v7_auth_digest(tx: &RawTransaction<'_>, branch: u32) -> [u8; 32] {
     ];
     for (bundle_type, bundle, format) in shielded {
         if bundle.as_ref().is_some_and(|bundle| bundle.auth.is_some()) {
-            let entry = bundle_auth_digest(bundle.as_ref(), format);
+            let entry = bundle_auth_digest(bundle.as_ref(), format)?;
             update_entry(&mut bundles, bundle_type, entry);
         }
     }
     let mut h = branch_hasher(AUTH_PREFIX, branch);
-    h.update(&digest(&bundles));
+    h.update(&digest(&bundles)?);
     digest(&h)
 }
