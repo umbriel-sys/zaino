@@ -105,7 +105,9 @@ outputs is still served, empty, at its index (lightwalletd's
 `schedule_at(upgrades, tip)` reads a validator's schedule against a tip:
 Sapling's activation, the branch in force and the next upgrade, disabled
 upgrades skipped. `GetLightdInfo` reports them; an unscheduled one is absent,
-never a made-up height.
+never a made-up height. Where several upgrades share a height, the latest
+one reached is in force and the earliest one pending is next, in whatever
+order the validator lists them.
 
 A difficulty is computed as zcashd's `GetDifficulty` computes it, against the
 network's proof-of-work limit. A transaction larger than a block is refused

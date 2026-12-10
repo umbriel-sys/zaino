@@ -85,7 +85,14 @@ use zaino_primitives::types::rpc::{BlockDeltas, MiningInfo, NodeInfo, PeerInfo};
   `has_pool_data` says whether anything is left to serve.
   `PreIndexCompactBlock::into_compact(chain_metadata, pools)` makes the
   complete `CompactBlock` from a block's own data, its tree sizes and a
-  filter; `ChainMetadata` converts from a verbose block's `BlockTreeSizes`.
+  filter; `ChainMetadata` converts from a verbose block's `BlockTreeSizes`,
+  whose sizes are `Option`s: a pool the validator left out of `trees` is
+  `None`, which is not a listed size of zero (zebrad leaves out an empty
+  tree; Zakura lists Ironwood's from its activation), and holds no notes.
+- `branch_at(schedule, height)` is the consensus branch in force at a
+  height. Of several upgrades activating at one height it is the latest
+  upgrade (`NetworkUpgradeInfo::activation_order`: height, then the upgrades'
+  own order), never the last one a validator happened to list.
 - `types::rpc` — the response shapes for passthrough RPCs, in domain
   vocabulary rather than any interface's: `BlockDeltas`, `BlockchainInfo`,
   `ChainTip`, `MiningInfo`, `NodeInfo`, `PeerInfo`, `SpentInfo`, `TxOut`,

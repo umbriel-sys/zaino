@@ -354,7 +354,9 @@ impl<R: BackendReader> Snapshot<R> {
                 ids.len()
             )));
         }
-        let transparent: Vec<TransparentData> = match pools.includes_transparent() {
+        // legacy and PQ coins share the transparent index
+        let reads_transparent = pools.includes_transparent() || pools.includes_pq_transparent();
+        let transparent: Vec<TransparentData> = match reads_transparent {
             true => transparent::Reader::new(read(IndexId::Transparent)?)
                 .transactions(height)
                 .map_err(fail(IndexId::Transparent))?

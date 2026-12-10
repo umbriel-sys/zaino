@@ -29,7 +29,8 @@ use zaino_primitives::types::{
     rpc::{
         BlockDelta, BlockDeltas, BlockHeaderVerbose, BlockSubsidy, ChainTip, ChainTipStatus,
         FundingStream, InputDelta, LocalAddress, LockboxStream, MiningInfo, NetworkEntry,
-        NetworkInfo, NodeInfo, OutputDelta, PeerInfo, SpentInfo, StandardFee, TxOut,
+        NetworkInfo, NodeInfo, OutputDelta, PeerInfo, PqInputDelta, PqOutputDelta, SpentInfo,
+        StandardFee, TxOut,
     },
     AbsoluteChainWork, AddressBalance, AddressDelta, BlockCommitments, BlockConfirmations,
     BlockHash, BlockchainInfo, CoinAddress, CompactDifficulty, ConsensusBranchId,
@@ -776,6 +777,15 @@ pub(crate) fn coin_address(value: &serde_json::Value) -> Result<CoinAddress, Par
     }
 }
 
+/// A PQ lookup address as a validator reports it.
+fn pq_lookup(value: &serde_json::Value) -> Result<PqLookupAddress, ParseError> {
+    let text = as_str(value)?;
+    PqLookupAddress::parse_reported(text).map_err(|_| ParseError::UnexpectedType {
+        expected: "a PQ lookup address",
+        got: text.chars().take(64).collect(),
+    })
+}
+
 /// What a `getaddressutxos` entry is locked to: its script, or for a PQ coin
 /// (reported under its lookup address with an empty script) the lock the
 /// address names.
@@ -1173,14 +1183,17 @@ fn parse_upgrades(
 ///
 /// Absent means the pool is not active at this block, which is a size of zero
 /// rather than unknown — a pool with no activation has committed no notes.
-fn pool_tree_size(trees: Option<&serde_json::Value>, pool: &str) -> Result<TreeSize, ParseError> {
+fn pool_tree_size(
+    trees: Option<&serde_json::Value>,
+    pool: &str,
+) -> Result<Option<TreeSize>, ParseError> {
     let Some(size) = trees
         .and_then(|t| t.get(pool))
         .and_then(|p| opt_field(p, "size"))
     else {
-        return Ok(TreeSize::ZERO);
+        return Ok(None);
     };
-    Ok(TreeSize::try_from(as_u64(size)?)?)
+    Ok(Some(TreeSize::try_from(as_u64(size)?)?))
 }
 
 /// A deserialised tree's `usize` note count, as a [`TreeSize`].
@@ -1233,9 +1246,25 @@ pub(crate) fn parse_block_deltas(value: &serde_json::Value) -> Result<BlockDelta
                         index: as_u32(field(o, "index")?)?,
                     })
                 })?,
-                // no validator serves PQ entries in `getblockdeltas`
-                pq_inputs: Vec::new(),
-                pq_outputs: Vec::new(),
+                // Zaino's own shape (no validator serves the method past NU8)
+                pq_inputs: parse_optional_list(d, "pqinputs", |i| {
+                    Ok(PqInputDelta {
+                        address: pq_lookup(field(i, "address")?)?,
+                        satoshis: SignedZatoshis::try_new(as_i64(field(i, "satoshis")?)?)
+                            .map_err(|e| ParseError::Amount(e.to_string()))?,
+                        index: as_u32(field(i, "index")?)?,
+                        prev_txid: as_txid(field(i, "prevtxid")?)?,
+                        prev_output: as_u32(field(i, "prevout")?)?,
+                    })
+                })?,
+                pq_outputs: parse_optional_list(d, "pqoutputs", |o| {
+                    Ok(PqOutputDelta {
+                        address: pq_lookup(field(o, "address")?)?,
+                        satoshis: Zatoshis::new(as_u64(field(o, "satoshis")?)?)
+                            .map_err(|e| ParseError::Amount(e.to_string()))?,
+                        index: as_u32(field(o, "index")?)?,
+                    })
+                })?,
             })
         })?,
     })
@@ -1446,8 +1475,15 @@ mod tests {
         let max = u64::from(u32::MAX);
         assert_eq!(
             pool_tree_size(Some(&trees(max)), "sapling").expect("u32::MAX fits"),
-            TreeSize::from(u32::MAX)
+            Some(TreeSize::from(u32::MAX))
         );
+        // a pool the validator left out is not a pool of size zero
+        let listed = |trees: Option<&serde_json::Value>, pool| {
+            pool_tree_size(trees, pool).expect("in range")
+        };
+        assert_eq!(listed(Some(&trees(0)), "ironwood"), None);
+        assert_eq!(listed(Some(&trees(0)), "sapling"), Some(TreeSize::ZERO));
+        assert_eq!(listed(None, "sapling"), None);
 
         let full = 1_u64 << 32;
         assert!(matches!(

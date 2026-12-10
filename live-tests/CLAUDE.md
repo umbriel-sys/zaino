@@ -5,17 +5,26 @@ are specific to the live suite, and overrides the root where it says so.
 
 ## What this tree is
 
-Two test crates over a harness crate:
+Three test crates over a harness crate:
 
 - `e2e` — a wallet drives Zaino over gRPC/JSON-RPC.
 - `clientless` — no wallet; tests gRPC and JSON-RPC directly.
+- `zakura` — NU8 against a `zakurad` binary (`ZAKURAD_BIN`): v7 and PQ
+  transactions built and signed by the crate itself. Run by hand
+  (`makers live-zakura`); the suite and its workflow exclude it.
 - `zaino-testutils` — the harness: the validator and wallet ports, their
-  `zebrad` and in-process librustzcash implementations, the in-process
-  `zainod` launcher and the fixture cache.
+  `zebrad`, `zakurad` and in-process librustzcash implementations, the
+  in-process `zainod` launcher and the fixture cache.
 
 `live-tests/` is a standalone Cargo workspace with its own lock. Every test
-here stands up a real `zebrad`; anything that validates a zaino internal API
+here stands up a real validator; anything that validates a zaino internal API
 without a validator or wallet is a unit test under `packages/`.
+
+`Validator` is what every validator answers. `ReadState` (its state
+directory and indexer gRPC address) is zebrad's alone: `IndexerConfig::new`
+needs it, `IndexerConfig::json_rpc` takes any validator. `Launch` is what the
+cache needs to build a chain with one (`chain_state`). No Zakura crate is
+ever a dependency: `zakurad` is a binary under test.
 
 ## Running
 
@@ -76,8 +85,8 @@ Two tests differing only by backend or pool are one `#[rstest]`.
 async fn block_count(#[case] backend: Backend) -> Result<()> {
 ```
 
-Zebra is the only supported backing validator, so the live axes are the ingest
-path (`Fetch` / `State`) and the pool. `State` reads the validator's state
+In the `clientless` and `e2e` crates zebrad is the backing validator, so the
+live axes are the ingest path (`Fetch` / `State`) and the pool. `State` reads the validator's state
 directory on this host, so both backends are always available. Wallet
 assertions are deltas against the balance before the action, since the
 fixture's wallets already hold funds.

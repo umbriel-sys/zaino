@@ -4,8 +4,9 @@
 use serde_json::{json, Map, Value};
 use zaino_primitives::types::{
     rpc::{
-        InputVerbose, JoinSplitVerbose, OrchardVerbose, OutputVerbose, PrevoutVerbose,
-        SaplingOutputVerbose, SaplingSpendVerbose, ScriptPubKey, TransactionVerbose,
+        CoinbaseVerbose, InputVerbose, JoinSplitVerbose, OrchardVerbose, OutputVerbose,
+        PqInputVerbose, PqOutputVerbose, PrevoutVerbose, SaplingOutputVerbose, SaplingSpendVerbose,
+        ScriptPubKey, TransactionVerbose, ValuePoolDeltaVerbose,
     },
     BlockTransactions, BlockVerbose, SignedZatoshis, ValuePoolBalance,
 };
@@ -131,15 +132,15 @@ fn block_object(block: &BlockVerbose) -> Result<Value> {
         "nsmValueBalance",
         block.nsm_value_balance.as_ref().map(balance),
     );
-    // as zebrad: an empty tree is omitted
+    // the pools the validator listed: zebrad leaves out an empty tree,
+    // Zakura lists Ironwood's from its activation
     let trees: Map<String, Value> = [
-        ("sapling", u64::from(block.tree_sizes.sapling)),
-        ("orchard", u64::from(block.tree_sizes.orchard)),
-        ("ironwood", u64::from(block.tree_sizes.ironwood)),
+        ("sapling", block.tree_sizes.sapling),
+        ("orchard", block.tree_sizes.orchard),
+        ("ironwood", block.tree_sizes.ironwood),
     ]
     .into_iter()
-    .filter(|(_, size)| *size != 0)
-    .map(|(pool, size)| (pool.to_owned(), json!({ "size": size })))
+    .filter_map(|(pool, size)| Some((pool.to_owned(), json!({ "size": u64::from(size?) }))))
     .collect();
     object.insert("trees".into(), trees.into());
     insert_some(
@@ -233,6 +234,28 @@ fn transaction(tx: &TransactionVerbose) -> Result<Value> {
     insert_some(&mut object, "joinSplitSig", tx.joinsplit_sig.map(hex_value));
     insert_some(&mut object, "orchard", tx.orchard.as_ref().map(orchard));
     insert_some(&mut object, "ironwood", tx.ironwood.as_ref().map(orchard));
+    // as the validators: both PQ lists omitted when empty; the deltas
+    // present for every v7 transaction, empty or not
+    if !tx.pq_inputs.is_empty() {
+        let inputs: Vec<Value> = tx.pq_inputs.iter().map(pq_input).collect();
+        object.insert("pqvin".into(), inputs.into());
+    }
+    if !tx.pq_outputs.is_empty() {
+        let outputs: Vec<Value> = tx.pq_outputs.iter().map(pq_output).collect();
+        object.insert("pqvout".into(), outputs.into());
+    }
+    insert_some(
+        &mut object,
+        "valuePoolDeltas",
+        tx.value_pool_deltas.as_ref().map(|deltas| {
+            deltas
+                .iter()
+                .map(value_pool_delta)
+                .collect::<Vec<_>>()
+                .into()
+        }),
+    );
+    insert_some(&mut object, "coinbase", tx.coinbase.as_ref().map(coinbase));
     if let Some(balance) = tx.value_balance {
         object.insert("valueBalance".into(), signed_zec(balance).into());
         object.insert("valueBalanceZat".into(), i64::from(balance).into());
@@ -303,6 +326,80 @@ fn input(input: &InputVerbose) -> Result<Value> {
             Value::Object(object)
         }
     })
+}
+
+/// A `pqvin` entry (ZIP 273): its script has no disassembly.
+fn pq_input(input: &PqInputVerbose) -> Value {
+    json!({
+        "txid": display(input.txid.into()),
+        "vout": input.vout,
+        "scriptSig": { "hex": hex::encode(&input.script_sig) },
+        "sequence": input.sequence,
+    })
+}
+
+/// A `pqvout` entry (ZIP 273).
+fn pq_output(output: &PqOutputVerbose) -> Value {
+    json!({
+        "value": zec(output.value),
+        "valueZat": output.value.as_u64(),
+        "n": output.n,
+        "parameterSet": output.parameter_set,
+        "format": output.format,
+        "scheme": output.scheme,
+        "commitment": hex::encode(output.commitment),
+    })
+}
+
+/// A `valuePoolDeltas` entry (ZIP 248).
+fn value_pool_delta(delta: &ValuePoolDeltaVerbose) -> Value {
+    json!({
+        "bundleType": delta.bundle_type,
+        "bundleVariant": delta.bundle_variant,
+        "value": signed_zec(delta.value),
+        "valueZat": i64::from(delta.value),
+    })
+}
+
+/// A v7 coinbase bundle (ZIP 248).
+fn coinbase(bundle: &CoinbaseVerbose) -> Value {
+    let deposits: Vec<Value> = bundle
+        .lockbox_deposits
+        .iter()
+        .map(|deposit| {
+            json!({
+                "lockboxId": deposit.lockbox_id,
+                "value": zec(deposit.value),
+                "valueZat": deposit.value.as_u64(),
+            })
+        })
+        .collect();
+    let mut object = Map::new();
+    object.insert("blockHeight".into(), bundle.block_height.into());
+    object.insert("blockSubsidy".into(), zec(bundle.block_subsidy).into());
+    object.insert(
+        "blockSubsidyZat".into(),
+        bundle.block_subsidy.as_u64().into(),
+    );
+    object.insert("lockboxDeposits".into(), deposits.into());
+    object.insert("coinbaseData".into(), hex_value(&bundle.coinbase_data));
+    if let Some(poll) = &bundle.miner_poll {
+        let signals: Vec<Value> = poll
+            .signals
+            .iter()
+            .map(|signal| {
+                json!({
+                    "signalCode": signal.signal_code,
+                    "levelOfSupport": signal.level_of_support,
+                })
+            })
+            .collect();
+        object.insert(
+            "minerPoll".into(),
+            json!({ "pollDigest": hex::encode(poll.poll_digest), "signals": signals }),
+        );
+    }
+    Value::Object(object)
 }
 
 fn prevout(prevout: &PrevoutVerbose) -> Result<Value> {

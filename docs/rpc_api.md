@@ -16,7 +16,8 @@ Where an answer comes from:
 ## gRPC: `cash.z.wallet.sdk.rpc.CompactTxStreamer`
 
 The [lightwallet protocol](https://github.com/zcash/lightwallet-protocol),
-v0.6.0 (`LightdInfo.lightwalletProtocolVersion`).
+v0.7.0-pq.1 (`LightdInfo.lightwalletProtocolVersion`): the draft of its pull
+request 39, which adds PQ transparent data. See [NU8](#nu8-v7-transactions-and-pq-transparent-coins).
 
 | Method | From |
 | --- | --- |
@@ -68,3 +69,59 @@ Shapes and codes follow zebrad 7.
 | `getmininginfo`, `getnetworksolps`, `getdifficulty`, `getblocksubsidy`, `getstandardfee` | Validator |
 
 A method the validator does not answer is −32601.
+
+## NU8: v7 transactions and PQ transparent coins
+
+Draft: ZIP 248 (v7 transactions), ZIP 273 (PQ transparent coins) and the
+lightwallet-protocol draft are not final, and these shapes move with them.
+A client that names no PQ address and no PQ pool sees what it saw before.
+
+**PQ lookup addresses.** A PQ coin has no script and no legacy address. Its
+address is a unified `tu` / `tutest` / `turegtest` string holding one PQ
+receiver. Every transparent address method, on both transports, takes one
+wherever it takes a `t` address, in either case, mixed freely with legacy
+addresses; answers carry its canonical (lower-case) spelling. One for another
+network is refused as a legacy address for another network is.
+`z_validateaddress` answers it as a valid `unified` address, echoed as sent,
+as Zakura does (zebra's draft answers `isvalid: false`); `validateaddress`
+answers `isvalid: false`, since it is not a transparent address.
+
+**One outpoint space.** A transaction's PQ outputs are numbered after its
+legacy outputs: PQ output `j` is index `vout.len() + j`. A legacy input
+spends only a legacy output, a PQ input only a PQ output.
+
+**JSON-RPC.**
+
+| Method | With PQ coins and v7 transactions |
+| --- | --- |
+| `getblock` (verbosity 2), `getrawtransaction` | The validator's fields: `pqvin` (`txid`, `vout`, `scriptSig.hex`, `sequence`; no `asm`) and `pqvout` (`value`, `valueZat`, `n`, `parameterSet`, `format`, `scheme`, `commitment`), both omitted when empty; `valuePoolDeltas` on every v7 transaction; `coinbase` on a v7 coinbase, whose `vin` is empty |
+| `getblock` `trees` | The pools the validator listed: zebrad leaves out an empty tree, Zakura lists Ironwood's from its activation |
+| `getaddressutxos` | A PQ coin under its lookup address, with an empty `script` and its index in the outpoint space |
+| `getaddressbalance`, `getaddresstxids` | PQ coins counted and listed as legacy coins are |
+| `getaddressdeltas` (Zaino's own past NU8) | `address` is the lookup address; a receive's `index` is the output's index in the outpoint space, a spend's its place in `pqvin` |
+| `getblockdeltas` (Zaino's own) | `pqinputs` (`address`, `satoshis`, `index` in `pqvin`, `prevtxid`, `prevout`) and `pqoutputs` (`address`, `satoshis`, `index` in the outpoint space) beside `inputs` and `outputs`, each omitted when empty |
+| `getspentinfo` (Zaino's own) | `index` is the spending input's place in its own list, and `inputList: "pqvin"` says it is a PQ input; absent for a legacy spender |
+| `gettxoutsetinfo` (Zaino's own) | PQ coins count in `transactions`, `txouts` and `total_amount`; each adds 78 bytes to `bytes_serialized` and is hashed under its own tag |
+| `gettxout` | The validator's answer, which is `null` for every PQ output: `null` does not mean spent. Use `getspentinfo` |
+| `getblockchaininfo` | The value pools the validator reports, in its order (Zakura adds `fdldf`), and `nsmValueBalance`. Zakura's extra top-level `nsmValueBalanceZat` is not served: the same amount is `nsmValueBalance.chainValueZat` |
+
+No validator serves `getaddressdeltas`, `getblockdeltas`, `getspentinfo` or
+`gettxoutsetinfo` past NU8, so these four have no validator to fall back to
+there: without their index they are −32601.
+
+**gRPC.**
+
+- `LightdInfo.pqTransparentSupport` and `pqCompactSupport` are both true.
+- `GetBlock` always carries `CompactTx.pqVin` and `pqVout`. `GetBlockRange`
+  and `GetMempoolTx` carry them only when `PoolType.PQ_TRANSPARENT` is named;
+  it selects nothing else, and `TRANSPARENT` does not select PQ data. With no
+  pool named, the shielded pools are served, as before. The nullifier
+  requests ignore it.
+- `CompactPqTxOut.index` is the output's index in the outpoint space.
+- `GetAddressUtxos` answers a PQ coin with `pq` set (format, scheme,
+  commitment), an empty `script`, and the canonical lookup address.
+- `CompactTx.fee` of a v7 transaction is the fee it states.
+
+**Backends.** Over JSON-RPC Zaino serves whatever NU8 chain the validator
+serves. The read-state backend refuses a schedule that includes NU8 until
+the zebra crates Zaino links can read v7.

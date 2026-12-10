@@ -176,6 +176,24 @@ pub mod branch_id {
     pub const NU7: u32 = 0x7719_0ad9;
     /// NU8 (ZIP 280, Draft).
     pub const NU8: u32 = 0x42e1_3092;
+
+    /// Every branch above, in activation order.
+    pub const ORDER: [u32; 12] = [
+        OVERWINTER, SAPLING, BLOSSOM, HEARTWOOD, CANOPY, NU5, NU6, NU6_1, NU6_2, NU6_3, NU7, NU8,
+    ];
+
+    /// Where `branch` comes in activation order; a branch this build does
+    /// not know is a later upgrade than every one it does.
+    ///
+    /// Two upgrades may activate at one height (a regtest often activates
+    /// several at height 1): the later one in this order is the one in
+    /// force, whatever order a validator lists them in.
+    pub fn rank(branch: u32) -> usize {
+        ORDER
+            .iter()
+            .position(|known| *known == branch)
+            .unwrap_or(ORDER.len())
+    }
 }
 
 /// Zakura's public Testnet NU8 activation height

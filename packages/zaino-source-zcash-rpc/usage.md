@@ -36,6 +36,12 @@ adapter is an optional accelerator, not an alternative.
 - `getaddressutxos` and `getaddressdeltas` entries may sit under a PQ lookup
   address. A PQ coin is reported with an empty script and is read as the
   lock its address names; one with a script is refused.
+- `getblockdeltas` entries may carry `pqinputs` and `pqoutputs` (Zaino's
+  own shape past NU8), each under a PQ lookup address.
+- A verbose block's `trees` is read pool by pool: a pool left out is `None`,
+  not a size of zero, so `getblock` is served with the pools the validator
+  listed (zebrad leaves out an empty tree; Zakura lists Ironwood's from its
+  activation, empty or not).
 - `raw_block.rs` — raw block bytes → domain `Block` through
   [`zaino-encoding`](../zaino-encoding/usage.md)'s decoder, plus the `Full`
   level's cross-check against zebra's own parse.

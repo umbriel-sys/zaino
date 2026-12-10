@@ -3,6 +3,8 @@ members = [
     "zaino-testutils",
     "clientless",
     "e2e",
+    # Run by hand with ZAKURAD_BIN: no workflow runs it.
+    "zakura",
 ]
 resolver = "2"
 

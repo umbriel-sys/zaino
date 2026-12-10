@@ -1079,3 +1079,5 @@ async fn a_stream_past_the_connection_bound_waits() {
         .await
         .expect("closes");
 }
+
+mod nu8;

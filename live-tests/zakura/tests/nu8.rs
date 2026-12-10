@@ -1,0 +1,450 @@
+//! Zaino over a Zakura regtest that crosses NU8: v7 coinbases, a PQ coin
+//! funded and spent here, and every answer compared with the node's own.
+
+use std::time::Duration;
+
+use anyhow::{ensure, Context, Result};
+use serde_json::{json, Value};
+use zaino_encoding::{render_transaction, Placement};
+use zaino_primitives::types::{BlockConfirmations, BlockHash, Height, Network};
+use zaino_proto::proto::service::{GetMempoolTxRequest, PoolType};
+use zaino_source_zcash_rpc::parse_transaction_object;
+use zaino_testutils::zakurad::{op_true_address, regtest_heights, DEFERRED_SHARE, FDLDF_SHARE};
+use zaino_testutils::{
+    assert_rpc_parity, chain_state, process, IndexerConfig, JsonRpcClient, Validator as _, Zainod,
+    Zakurad, ZakuradConfig,
+};
+use zakura::{Built, Coin, PqSigner};
+
+/// NU8's first block.
+const NU8: u32 = 106;
+/// The cached chain's tip: below NU8, with its first coinbases mature.
+const BASE: u32 = 104;
+const READY: Duration = Duration::from_secs(180);
+/// What a funding locks to the PQ key.
+const PQ_VALUE: u64 = 50_000_000;
+
+/// The coinbase output of the block at `height`: an `OP_TRUE` coin.
+async fn coinbase_coin(node: &JsonRpcClient, height: u32) -> Result<Coin> {
+    let block = node
+        .call_value("getblock", json!([height.to_string(), 2]))
+        .await?;
+    let coinbase = &block["tx"][0];
+    let txid = hex::decode(coinbase["txid"].as_str().context("txid")?)?;
+    let mut wire = [0u8; 32];
+    ensure!(txid.len() == 32, "a txid is 32 bytes");
+    wire.copy_from_slice(&txid);
+    wire.reverse();
+    Ok(Coin {
+        txid: wire,
+        index: 0,
+        value: coinbase["vout"][0]["valueZat"]
+            .as_u64()
+            .context("valueZat")?,
+    })
+}
+
+/// Waits until the indexer's mempool holds `txid`.
+async fn in_mempool(zaino: &JsonRpcClient, txid: &str) -> Result<()> {
+    process::poll(
+        "the indexer's mempool holding the transaction",
+        Duration::from_millis(100),
+        READY,
+        || async {
+            let listed = zaino.call_value("getrawmempool", json!([])).await.ok()?;
+            let held = listed.as_array()?.iter().any(|held| held == txid);
+            held.then_some(())
+        },
+    )
+    .await
+}
+
+/// The node's and the indexer's answers agree for `address` on the three
+/// address methods both serve.
+async fn address_parity(node: &JsonRpcClient, zaino: &JsonRpcClient, address: &str) -> Result<()> {
+    let addresses = format!("[{{\"addresses\": [\"{address}\"]}}]");
+    let ranged = format!("[{{\"addresses\": [\"{address}\"], \"start\": 1, \"end\": 1000}}]");
+    assert_rpc_parity("getaddressbalance", &addresses, node, zaino, &[]).await?;
+    assert_rpc_parity("getaddressutxos", &addresses, node, zaino, &[]).await?;
+    assert_rpc_parity("getaddresstxids", &ranged, node, zaino, &[]).await?;
+    Ok(())
+}
+
+/// Zaino's own renderer gives the node's verbose object for the mined
+/// transaction `txid`.
+async fn renders_as_the_node(node: &JsonRpcClient, txid: &str, tip: u32) -> Result<()> {
+    let object = node
+        .call_value("getrawtransaction", json!([txid, 1]))
+        .await?;
+    let expected = parse_transaction_object(&object)?;
+    let height = expected.height.context("a mined transaction")?;
+    let mut hash = [0u8; 32];
+    hash.copy_from_slice(&hex::decode(
+        object["blockhash"].as_str().context("blockhash")?,
+    )?);
+    hash.reverse();
+    let rendered = render_transaction(
+        &expected.hex,
+        Placement::BestChain {
+            height,
+            confirmations: BlockConfirmations::of_best_chain_block(height, Height::try_from(tip)?),
+            block_hash: BlockHash::from(hash),
+            time: expected.block_time.context("blocktime")?,
+        },
+        None,
+        Network::Regtest,
+    )?;
+    assert_eq!(rendered, expected, "{txid}");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pq_coin_is_funded_spent_and_served() -> Result<()> {
+    let heights = regtest_heights(Some(NU8));
+    let state = chain_state::<Zakurad>("zakura", heights, BASE).await?;
+    let zakurad = Zakurad::launch(
+        ZakuradConfig::regtest(heights)
+            .state_from(&state)
+            .expect_height(BASE),
+    )
+    .await?;
+    let zainod = Zainod::launch(IndexerConfig::json_rpc(&zakurad)).await?;
+    zainod.wait_for_block(BASE, READY).await?;
+    let (node, zaino) = (zakurad.rpc(), zainod.json_rpc());
+    let miner = op_true_address()?;
+    let signer = PqSigner::from_seed(1);
+    let pq = signer.lookup_address()?;
+
+    // below NU8
+    address_parity(node, &zaino, &miner).await?;
+    address_parity(node, &zaino, pq.as_str()).await?;
+    let upgrades = zaino.call_value("getblockchaininfo", json!([])).await?;
+    let nu8 = upgrades["upgrades"]
+        .as_object()
+        .context("upgrades")?
+        .values()
+        .find(|upgrade| upgrade["name"] == "NU8")
+        .context("NU8 is scheduled")?;
+    assert_eq!(nu8["activationheight"], json!(NU8));
+    assert_eq!(nu8["status"], json!("pending"));
+
+    // across activation: a v7 coinbase with both lockbox deposits
+    zakurad.generate_blocks(NU8 - BASE).await?;
+    zainod.wait_for_block(NU8, READY).await?;
+    let at = format!("[\"{NU8}\", 2]");
+    let block = assert_rpc_parity("getblock", &at, node, &zaino, &[]).await?;
+    let coinbase = &block["tx"][0];
+    assert_eq!(coinbase["version"], json!(7));
+    let subsidy = coinbase["coinbase"]["blockSubsidyZat"]
+        .as_u64()
+        .context("subsidy")?;
+    let deposits: Vec<u64> = coinbase["coinbase"]["lockboxDeposits"]
+        .as_array()
+        .context("deposits")?
+        .iter()
+        .filter_map(|deposit| deposit["valueZat"].as_u64())
+        .collect();
+    assert_eq!(
+        deposits,
+        [subsidy * DEFERRED_SHARE / 100, subsidy * FDLDF_SHARE / 100]
+    );
+    renders_as_the_node(node, coinbase["txid"].as_str().context("txid")?, NU8).await?;
+    let info = zainod.indexer_info().await?;
+    assert!(info.pq_transparent_support && info.pq_compact_support);
+
+    // fund a PQ coin; the indexer's mempool serves it
+    let funded: Built = signer.fund(coinbase_coin(node, 3).await?, PQ_VALUE)?;
+    assert_eq!(
+        zakurad.send_raw_transaction(&funded.bytes).await?,
+        funded.txid_hex()
+    );
+    in_mempool(&zaino, &funded.txid_hex()).await?;
+    let mut pending = zainod
+        .grpc()
+        .get_mempool_tx(GetMempoolTxRequest {
+            exclude_txid_suffixes: Vec::new(),
+            pool_types: vec![PoolType::PqTransparent as i32],
+        })
+        .await?
+        .into_inner();
+    let pending = pending
+        .message()
+        .await?
+        .context("a pending PQ transaction")?;
+    assert_eq!(pending.txid, funded.txid.to_vec());
+    assert_eq!(pending.pq_vout.len(), 1);
+    assert_eq!(
+        (pending.pq_vout[0].value, pending.pq_vout[0].index),
+        (PQ_VALUE, 1)
+    );
+
+    let funded_at = zakurad.generate_blocks(1).await?;
+    zainod.wait_for_block(funded_at, READY).await?;
+    address_parity(node, &zaino, pq.as_str()).await?;
+    address_parity(node, &zaino, &miner).await?;
+    // the block's coinbase claims the subsidy the lockboxes leave and four
+    // tenths of the fee; the rest of the fee leaves circulation (ZIP 235)
+    let at = format!("[\"{funded_at}\", 2]");
+    let mined = assert_rpc_parity("getblock", &at, node, &zaino, &[]).await?;
+    let paid: u64 = mined["tx"][0]["vout"]
+        .as_array()
+        .context("vout")?
+        .iter()
+        .filter_map(|out| out["valueZat"].as_u64())
+        .sum();
+    let removed = funded.fee * 6 / 10;
+    assert_eq!(
+        paid,
+        subsidy - deposits.iter().sum::<u64>() + funded.fee - removed
+    );
+    let fee_delta = mined["tx"][0]["valuePoolDeltas"]
+        .as_array()
+        .context("deltas")?
+        .iter()
+        .find(|delta| delta["bundleType"] == json!(5))
+        .context("the coinbase's fee delta")?;
+    assert_eq!(fee_delta["valueZat"], json!(funded.fee));
+    // Zaino serves its own chain work (Zakura reports 0) and zebrad's shape,
+    // which has no top-level `nsmValueBalanceZat`
+    let chain = assert_rpc_parity(
+        "getblockchaininfo",
+        "",
+        node,
+        &zaino,
+        &["chainwork", "nsmValueBalanceZat"],
+    )
+    .await?;
+    assert_eq!(chain["nsmValueBalance"]["chainValueZat"], json!(removed));
+    let lower = zaino
+        .call_value("getaddressutxos", json!([{ "addresses": [pq.as_str()] }]))
+        .await?;
+    let upper = zaino
+        .call_value(
+            "getaddressutxos",
+            json!([{ "addresses": [pq.as_str().to_uppercase()] }]),
+        )
+        .await?;
+    assert_eq!(lower, upper);
+    assert_eq!(lower[0]["address"], json!(pq.as_str()));
+    assert_eq!(lower[0]["script"], json!(""));
+    assert_eq!(lower[0]["satoshis"], json!(PQ_VALUE));
+    assert_eq!(lower[0]["outputIndex"], json!(1));
+    let txid = funded.txid_hex();
+    let raw = format!("[\"{txid}\", 1]");
+    let object = assert_rpc_parity("getrawtransaction", &raw, node, &zaino, &[]).await?;
+    assert_eq!(object["pqvout"][0]["parameterSet"], json!("bonsai"));
+    assert_eq!(
+        object["pqvout"][0]["commitment"],
+        json!(hex::encode(signer.commitment()))
+    );
+    renders_as_the_node(node, &txid, funded_at).await?;
+
+    let utxos = zainod
+        .get_address_utxos(vec![pq.as_str().to_owned()], 0, 0)
+        .await?;
+    let [utxo] = utxos.as_slice() else {
+        anyhow::bail!("one PQ coin, served {}", utxos.len());
+    };
+    let lock = utxo.pq.as_ref().context("a PQ coin")?;
+    assert_eq!((lock.format, lock.scheme), (0, 1));
+    assert_eq!(lock.commitment, signer.commitment().to_vec());
+    assert!(utxo.script.is_empty());
+    let compact = zainod.get_block(funded_at).await?;
+    let funding = compact
+        .vtx
+        .iter()
+        .find(|tx| tx.txid == funded.txid.to_vec())
+        .context("the funding, in its compact block")?;
+    assert_eq!(funding.pq_vout[0].commitment, signer.commitment().to_vec());
+    assert_eq!(funding.fee, u32::try_from(funded.fee)?);
+    let unspent = zaino
+        .call_value("getspentinfo", json!([{ "txid": txid, "index": 1 }]))
+        .await;
+    assert!(unspent.is_err(), "the coin is unspent: {unspent:?}");
+
+    // spend it with a signed PQ input
+    let spent: Built = signer.spend(Coin {
+        txid: funded.txid,
+        index: 1,
+        value: PQ_VALUE,
+    })?;
+    assert_eq!(
+        zakurad.send_raw_transaction(&spent.bytes).await?,
+        spent.txid_hex()
+    );
+    in_mempool(&zaino, &spent.txid_hex()).await?;
+    let spent_at = zakurad.generate_blocks(1).await?;
+    zainod.wait_for_block(spent_at, READY).await?;
+    address_parity(node, &zaino, pq.as_str()).await?;
+    address_parity(node, &zaino, &miner).await?;
+    let raw = format!("[\"{}\", 1]", spent.txid_hex());
+    let object = assert_rpc_parity("getrawtransaction", &raw, node, &zaino, &[]).await?;
+    assert_eq!(object["pqvin"][0]["txid"], json!(txid));
+    assert_eq!(object["pqvin"][0]["vout"], json!(1));
+    renders_as_the_node(node, &spent.txid_hex(), spent_at).await?;
+
+    // what only Zaino serves
+    assert_eq!(
+        zaino
+            .call_value("getspentinfo", json!([{ "txid": txid, "index": 1 }]))
+            .await?,
+        json!({ "txid": spent.txid_hex(), "index": 0, "inputList": "pqvin", "height": spent_at })
+    );
+    let deltas = zaino
+        .call_value("getaddressdeltas", json!([{ "addresses": [pq.as_str()] }]))
+        .await?;
+    let deltas: Vec<(i64, &Value, &Value)> = deltas
+        .as_array()
+        .context("deltas")?
+        .iter()
+        .map(|delta| {
+            (
+                delta["satoshis"].as_i64().unwrap_or(0),
+                &delta["index"],
+                &delta["height"],
+            )
+        })
+        .collect();
+    let value = i64::try_from(PQ_VALUE)?;
+    assert_eq!(
+        deltas,
+        [
+            (value, &json!(1), &json!(funded_at)),
+            (-value, &json!(0), &json!(spent_at)),
+        ]
+    );
+    let hash = zakurad.best_block_hash().await?;
+    let block_deltas = zaino.call_value("getblockdeltas", json!([hash])).await?;
+    let debit = block_deltas["deltas"]
+        .as_array()
+        .context("deltas")?
+        .iter()
+        .find(|delta| delta["txid"] == json!(spent.txid_hex()))
+        .context("the spend's delta")?;
+    assert_eq!(
+        debit["pqinputs"],
+        json!([{
+            "address": pq.as_str(), "satoshis": -value, "index": 0, "prevtxid": txid, "prevout": 1,
+        }])
+    );
+    let set = zaino.call_value("gettxoutsetinfo", json!([])).await?;
+    assert_eq!(set["height"], json!(spent_at));
+    let ranged = zainod
+        .get_block_range_with_pools(funded_at, spent_at, vec![PoolType::PqTransparent as i32])
+        .await?;
+    let lists: Vec<(usize, usize)> = ranged
+        .iter()
+        .flat_map(|block| &block.vtx)
+        .map(|tx| (tx.pq_vin.len(), tx.pq_vout.len()))
+        .collect();
+    assert_eq!(lists, [(0, 1), (1, 0)]);
+    Ok(())
+}
+
+/// A reorg that drops the block holding a PQ funding: the indexer follows
+/// the node to the longer branch, where the coin does not exist.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reorg_across_a_v7_block_is_followed() -> Result<()> {
+    let heights = regtest_heights(Some(NU8));
+    let state = chain_state::<Zakurad>("zakura", heights, BASE).await?;
+    let config = ZakuradConfig::regtest(heights)
+        .state_from(&state)
+        .expect_height(BASE);
+    let zakurad = Zakurad::launch(config.clone()).await?;
+    let other = Zakurad::launch(config).await?;
+    let zainod = Zainod::launch(IndexerConfig::json_rpc(&zakurad)).await?;
+    let (node, zaino) = (zakurad.rpc(), zainod.json_rpc());
+    let signer = PqSigner::from_seed(2);
+    let pq = signer.lookup_address()?;
+
+    zakurad.generate_blocks(NU8 - BASE).await?;
+    let funded = signer.fund(coinbase_coin(node, 4).await?, PQ_VALUE)?;
+    zakurad.send_raw_transaction(&funded.bytes).await?;
+    let funded_at = zakurad.generate_blocks(1).await?;
+    zainod.wait_for_block(funded_at, READY).await?;
+    let held = zaino
+        .call_value("getaddressbalance", json!([{ "addresses": [pq.as_str()] }]))
+        .await?;
+    assert_eq!(held["balance"], json!(PQ_VALUE));
+
+    // a longer branch from the same base, without the funding
+    let longer = other.generate_blocks(funded_at - BASE + 2).await?;
+    for height in BASE + 1..=longer {
+        zakurad
+            .submit_block(&other.raw_block(height).await?)
+            .await?;
+    }
+    assert_eq!(
+        zakurad.best_block_hash().await?,
+        other.best_block_hash().await?
+    );
+    zainod.wait_for_block(longer, READY).await?;
+    let tip = other.best_block_hash().await?;
+    process::poll(
+        "the indexer reorganising to the longer branch",
+        Duration::from_millis(100),
+        READY,
+        || async {
+            let best = zaino.call_value("getbestblockhash", json!([])).await.ok()?;
+            (best == json!(tip)).then_some(())
+        },
+    )
+    .await?;
+    address_parity(node, &zaino, pq.as_str()).await?;
+    address_parity(node, &zaino, &op_true_address()?).await?;
+    let gone = zaino
+        .call_value("getaddressbalance", json!([{ "addresses": [pq.as_str()] }]))
+        .await?;
+    assert_eq!(gone["balance"], json!(0));
+    let at = format!("[\"{funded_at}\", 2]");
+    assert_rpc_parity("getblock", &at, node, &zaino, &[]).await?;
+    Ok(())
+}
+
+/// An indexer restarted over its own database, against the same node,
+/// answers as before for a PQ address.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restarted_indexer_answers_the_same() -> Result<()> {
+    let heights = regtest_heights(Some(NU8));
+    let state = chain_state::<Zakurad>("zakura", heights, BASE).await?;
+    let zakurad = Zakurad::launch(
+        ZakuradConfig::regtest(heights)
+            .state_from(&state)
+            .expect_height(BASE),
+    )
+    .await?;
+    let zainod = Zainod::launch(IndexerConfig::json_rpc(&zakurad)).await?;
+    let node = zakurad.rpc();
+    let signer = PqSigner::from_seed(3);
+    let pq = signer.lookup_address()?;
+
+    zakurad.generate_blocks(NU8 - BASE).await?;
+    let funded = signer.fund(coinbase_coin(node, 2).await?, PQ_VALUE)?;
+    zakurad.send_raw_transaction(&funded.bytes).await?;
+    let tip = zakurad.generate_blocks(3).await?;
+    zainod.wait_for_block(tip, READY).await?;
+    let requests = [
+        ("getaddressbalance", json!([{ "addresses": [pq.as_str()] }])),
+        ("getaddressutxos", json!([{ "addresses": [pq.as_str()] }])),
+        ("getaddressdeltas", json!([{ "addresses": [pq.as_str()] }])),
+        ("gettxoutsetinfo", json!([])),
+    ];
+    let mut before = Vec::new();
+    for (method, params) in &requests {
+        before.push(zainod.json_rpc().call_value(method, params.clone()).await?);
+    }
+    assert_eq!(before[0]["balance"], json!(PQ_VALUE));
+
+    let (db, _kept) = zainod.stop_keeping_db().await?;
+    let restarted = Zainod::launch(IndexerConfig::json_rpc(&zakurad).db_from(db)).await?;
+    restarted.wait_for_block(tip, READY).await?;
+    for ((method, params), before) in requests.iter().zip(before) {
+        let after = restarted
+            .json_rpc()
+            .call_value(method, params.clone())
+            .await?;
+        assert_eq!(after, before, "{method}");
+    }
+    address_parity(node, &restarted.json_rpc(), pq.as_str()).await?;
+    Ok(())
+}

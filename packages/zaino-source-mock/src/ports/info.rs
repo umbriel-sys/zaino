@@ -137,8 +137,10 @@ struct Pools {
 }
 
 pub(super) fn tree_sizes(block: &MockBlock) -> BlockTreeSizes {
+    // as zebrad: an empty tree is left out
     let size = |info: Option<&zaino_primitives::types::TreeRootInfo>| {
-        info.map_or(TreeSize::ZERO, |info| info.size)
+        info.map(|info| info.size)
+            .filter(|size| *size != TreeSize::ZERO)
     };
     BlockTreeSizes {
         sapling: size(block.tree_roots.sapling.as_ref()),

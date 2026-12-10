@@ -139,10 +139,12 @@ pub struct ChainMetadata {
 
 impl From<super::BlockTreeSizes> for ChainMetadata {
     fn from(sizes: super::BlockTreeSizes) -> Self {
+        // a pool the validator left out holds no notes
+        let size = |listed: Option<TreeSize>| listed.unwrap_or(TreeSize::ZERO);
         Self {
-            sapling_tree_size: sizes.sapling,
-            orchard_tree_size: sizes.orchard,
-            ironwood_tree_size: sizes.ironwood,
+            sapling_tree_size: size(sizes.sapling),
+            orchard_tree_size: size(sizes.orchard),
+            ironwood_tree_size: size(sizes.ironwood),
         }
     }
 }

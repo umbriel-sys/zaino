@@ -11,7 +11,9 @@ use jsonrpsee::proc_macros::rpc;
 use jsonrpsee::types::ErrorObjectOwned;
 use zaino_chain::{AddressRead as _, BlockId, BlockRead as _, ForkReconcile as _, TreestateRead};
 use zaino_primitives::types::rpc::{SubtreeRoots, TransactionVerbosity};
-use zaino_primitives::types::{BlockVerbosity, Height, MempoolInfo, TransactionId};
+use zaino_primitives::types::{
+    BlockVerbosity, Height, MempoolInfo, PqLookupAddress, TransactionId,
+};
 use zaino_service::{ServiceError, ServiceSnapshot, ServiceSource};
 use zaino_source::{SolutionRateWindow, TransactionAnswer, UtxoPage};
 
@@ -451,9 +453,16 @@ impl<S: ServiceSource + 'static> ZainoRpcServer for JsonRpcMethods<S> {
 
     async fn z_validate_address(&self, address: String) -> RpcResult<ZValidateAddressWire> {
         tracing::warn!("{}", zaino_address::DEPRECATION_NOTICE);
-        Ok(ZValidateAddressWire::from_domain(
-            zaino_address::z_validate_address(address, &self.address_network()),
-        ))
+        // a PQ lookup address (ZIP 273) is a `tu` unified address published
+        // `zcash_address` cannot read: valid for this chain and echoed as
+        // sent, as Zakura answers. `validateaddress` calls it invalid, as
+        // every address that is not a transparent one.
+        let network = self.backend.info.network;
+        let validated = match PqLookupAddress::parse(&address, network) {
+            Ok(_) => zaino_address::ZValidatedAddress::Unified { address },
+            Err(_) => zaino_address::z_validate_address(address, &self.address_network()),
+        };
+        Ok(ZValidateAddressWire::from_domain(validated))
     }
 
     async fn get_address_balance(

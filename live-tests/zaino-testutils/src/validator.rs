@@ -123,10 +123,6 @@ pub trait Validator: Send + Sync {
     fn network(&self) -> &Network;
     /// JSON-RPC listen address.
     fn rpc_addr(&self) -> SocketAddr;
-    /// Indexer gRPC listen address (zebra's `indexer_listen_addr`).
-    fn indexer_grpc_addr(&self) -> SocketAddr;
-    /// The state directory, the `zebra_db_path` a state-backend indexer reads.
-    fn state_dir(&self) -> &Path;
     /// A JSON-RPC client for it.
     fn rpc(&self) -> &JsonRpcClient;
     /// Tip height.
@@ -141,6 +137,30 @@ pub trait Validator: Send + Sync {
     async fn generate_blocks_to(&self, n: u32, address: &str) -> Result<u32>;
     /// Stops the node cleanly and copies its state directory to `dir`.
     async fn snapshot(self, dir: &Path) -> Result<()>;
+}
+
+/// A validator whose state an indexer can read in place: zebrad.
+pub trait ReadState: Validator {
+    /// Indexer gRPC listen address (zebra's `indexer_listen_addr`).
+    fn indexer_grpc_addr(&self) -> SocketAddr;
+    /// The state directory, the `zebra_db_path` a state-backend indexer reads.
+    fn state_dir(&self) -> &Path;
+}
+
+/// A validator the harness can launch on a regtest and build a chain with.
+pub trait Launch: Validator + Sized {
+    /// Its name in a cache key.
+    const NAME: &'static str;
+    /// How it is launched.
+    type Config: Clone + Send;
+    /// A fresh regtest on `heights`.
+    fn regtest(heights: ActivationHeights) -> Self::Config;
+    /// The same launch from the state directory at `dir`, holding `height`.
+    fn restored(config: Self::Config, dir: &Path, height: u32) -> Self::Config;
+    /// The version of the binary in use.
+    async fn version() -> Result<String>;
+    /// Launches it and waits until it answers.
+    async fn launch(config: Self::Config) -> Result<Self>;
 }
 
 /// Reads a schedule from `getblockchaininfo`'s `upgrades` object.

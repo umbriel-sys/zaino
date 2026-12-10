@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use zaino_primitives::types::{CoinAddress, TransparentAddress};
+use zaino_primitives::types::{CoinAddress, PqLookupAddress, TransparentAddress};
 use zcash_address::{ConversionError, TryFromAddress, ZcashAddress};
 use zcash_protocol::consensus::NetworkType;
 
@@ -51,7 +51,8 @@ fn is_tex(address: &str) -> bool {
 }
 
 /// The addresses of a request: at most [`MAX_REQUEST_ADDRESSES`], each a
-/// transparent P2PKH or P2SH address, each once and in the order sent.
+/// transparent P2PKH or P2SH address or a PQ lookup address, each once and
+/// in the order sent.
 pub fn checked_addresses(addresses: &[String]) -> Result<Vec<CoinAddress>, AddressesError> {
     if addresses.len() > MAX_REQUEST_ADDRESSES {
         return Err(AddressesError::TooMany);
@@ -59,21 +60,45 @@ pub fn checked_addresses(addresses: &[String]) -> Result<Vec<CoinAddress>, Addre
     let mut seen = HashSet::new();
     let mut checked = Vec::with_capacity(addresses.len());
     for address in addresses {
-        let parsed =
-            TransparentAddress::try_new(address.as_str()).map_err(|error| {
-                match is_tex(address) {
-                    true => AddressesError::Tex,
-                    false => AddressesError::Invalid {
-                        address: address.clone(),
-                        reason: error.to_string(),
-                    },
-                }
-            })?;
+        let parsed = coin_address(address)?;
         if seen.insert(parsed.clone()) {
-            checked.push(CoinAddress::Legacy(parsed));
+            checked.push(parsed);
         }
     }
     Ok(checked)
+}
+
+/// `address` as a legacy transparent address or a PQ lookup address
+/// (ZIP 273) of whichever network its encoding names; the read refuses one
+/// for another network than the chain's. A lookup address is kept under its
+/// canonical spelling, so two spellings of one are one address.
+fn coin_address(address: &str) -> Result<CoinAddress, AddressesError> {
+    let invalid = |reason: String| AddressesError::Invalid {
+        address: address.to_owned(),
+        reason,
+    };
+    let legacy = match TransparentAddress::try_new(address) {
+        Ok(legacy) => return Ok(CoinAddress::Legacy(legacy)),
+        Err(error) => error,
+    };
+    if is_tex(address) {
+        return Err(AddressesError::Tex);
+    }
+    match PqLookupAddress::parse_reported(address) {
+        Ok(lookup) => Ok(CoinAddress::Pq(lookup)),
+        // a unified `tu` string is refused for what makes it no lookup
+        // address; anything else for what makes it no transparent address
+        Err(error) if is_lookup_shaped(address) => Err(invalid(error.to_string())),
+        Err(_) => Err(invalid(legacy.to_string())),
+    }
+}
+
+/// Whether `address` carries a `tu` unified prefix, in either case.
+fn is_lookup_shaped(address: &str) -> bool {
+    let lower = address.to_ascii_lowercase();
+    ["tu1", "tutest1", "turegtest1"]
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
 }
 
 #[cfg(test)]

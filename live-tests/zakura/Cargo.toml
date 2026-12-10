@@ -1,0 +1,32 @@
+[package]
+name = "zakura"
+description = "Live tests against a Zakura node on a regtest past NU8: v7 transactions and PQ transparent coins, signed here. Run by hand with ZAKURAD_BIN."
+publish = false
+
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+edition.workspace = true
+license.workspace = true
+version = "0.2.0"
+
+[dependencies]
+zaino-testutils = { workspace = true }
+zaino-primitives = { workspace = true }
+anyhow = { workspace = true }
+hex = { workspace = true }
+serde_json = { workspace = true }
+
+# The v7 encoder and transaction digests the signer builds on.
+zaino-encoding = { path = "../../packages/zaino-encoding" }
+zaino-consensus = { path = "../../packages/zaino-consensus" }
+# The published Bonsai signature scheme (plan D7); the draft pins this release.
+zpq-blake2-160 = "=0.4.0-rc.1"
+blake2b_simd = "1"
+
+[dev-dependencies]
+tokio = { workspace = true }
+zaino-proto = { workspace = true }
+# The JSON-RPC adapter, to read the node's verbose transactions as domain objects.
+zaino-source-zcash-rpc = { path = "../../packages/zaino-source-zcash-rpc" }
+zaino-source = { path = "../../packages/zaino-source" }

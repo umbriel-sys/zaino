@@ -146,7 +146,7 @@ async fn consensus_branch_flips_at_the_nu7_boundary_on_both_backends() -> Result
 /// tree-size deltas match its served actions and whose final tree sizes match the
 /// validator's; the boundary treestate agrees between both backends and the
 /// validator; and the standard fee passes the validator's answer through, over
-/// JSON-RPC and gRPC (lightwallet-protocol v0.6.0).
+/// JSON-RPC and gRPC (the lightwallet-protocol draft v0.7.0-pq.1).
 #[tokio::test(flavor = "multi_thread")]
 async fn served_chain_is_continuous_across_the_nu7_boundary() -> Result<()> {
     let cache = ChainCache::ensure_fixture(nu7_boundary()).await?;
@@ -264,7 +264,7 @@ async fn served_chain_is_continuous_across_the_nu7_boundary() -> Result<()> {
         let fee = grpc.get_standard_fee(Empty {}).await?.into_inner();
         assert_eq!((fee.fee_zat, fee.estimator_version), (1000, 0));
         let lightd_info = grpc.get_lightd_info(Empty {}).await?.into_inner();
-        assert_eq!(lightd_info.lightwallet_protocol_version, "v0.6.0");
+        assert_eq!(lightd_info.lightwallet_protocol_version, "v0.7.0-pq.1");
     }
     Ok(())
 }

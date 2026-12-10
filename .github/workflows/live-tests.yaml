@@ -91,4 +91,5 @@ jobs:
 
       - name: Run the live suite
         working-directory: live-tests
-        run: cargo nextest run --locked --workspace
+        # the zakura crate needs a zakurad binary and is run by hand
+        run: cargo nextest run --locked --workspace --exclude zakura

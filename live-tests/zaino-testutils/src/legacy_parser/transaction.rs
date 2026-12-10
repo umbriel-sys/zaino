@@ -358,6 +358,9 @@ impl FullTransaction {
             ironwood_actions,
             vin,
             vout,
+            // this parser reads v1 to v6, which have no PQ lists
+            pq_vin: Vec::new(),
+            pq_vout: Vec::new(),
         })
     }
 

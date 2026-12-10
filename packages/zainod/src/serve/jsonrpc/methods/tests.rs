@@ -1028,3 +1028,5 @@ async fn jsonrpc_getblock_omits_empty_trees() {
     );
     assert!(trees.values().all(|tree| tree["size"].as_u64() > Some(0)));
 }
+
+mod nu8;

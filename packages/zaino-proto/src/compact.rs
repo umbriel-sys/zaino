@@ -15,8 +15,8 @@
 
 use prost::encoding::{encode_key, encode_varint, encoded_len_varint, key_len, WireType};
 use zaino_primitives::types::{
-    ActionOutput, ChainMetadata, CompactAction, CompactBlock, PoolFilter, PreIndexCompactTx,
-    SaplingOutput, ShieldedPool, TransparentInput, TransparentOutput, Zatoshis,
+    ActionOutput, ChainMetadata, CompactAction, CompactBlock, CompactPqOutput, PoolFilter,
+    PreIndexCompactTx, SaplingOutput, ShieldedPool, TransparentInput, TransparentOutput, Zatoshis,
 };
 
 use crate::proto::compact_formats as proto;
@@ -97,6 +97,27 @@ pub fn compact_tx_to_wire(index: usize, tx: &PreIndexCompactTx) -> proto::Compac
                 script_pub_key: output.script.as_bytes().to_vec(),
             })
             .collect(),
+        pq_vin: tx
+            .pq_inputs
+            .iter()
+            .map(|input| proto::CompactTxIn {
+                prevout_txid: <[u8; 32]>::from(input.prev_txid).to_vec(),
+                prevout_index: input.prev_index,
+            })
+            .collect(),
+        pq_vout: tx.pq_outputs.iter().map(pq_output_to_wire).collect(),
+    }
+}
+
+/// A PQ output with its outpoint index, as the protocol's message.
+pub fn pq_output_to_wire(coin: &CompactPqOutput) -> proto::CompactPqTxOut {
+    let lock = coin.output.lock;
+    proto::CompactPqTxOut {
+        value: u64::from(coin.output.value),
+        format: u32::from(lock.format),
+        scheme: u32::from(lock.scheme),
+        commitment: lock.commitment.to_vec(),
+        index: coin.index,
     }
 }
 
@@ -118,6 +139,9 @@ pub fn pool_filter_from_wire(filter: &PoolTypeFilter) -> PoolFilter {
     let mut domain = PoolFilter::none();
     if filter.includes_transparent() {
         domain = domain.with_transparent();
+    }
+    if filter.includes_pq_transparent() {
+        domain = domain.with_pq_transparent();
     }
     for (pool, included) in [
         (ShieldedPool::Sapling, filter.includes_sapling()),
@@ -198,6 +222,33 @@ fn write_tx(index: usize, tx: &PreIndexCompactTx, out: &mut Vec<u8>) {
         message_field(9, action_len(action), out);
         write_action(action, out);
     }
+    for input in &tx.pq_inputs {
+        message_field(10, input_len(input), out);
+        bytes_field(1, &<[u8; 32]>::from(input.prev_txid), out);
+        varint_field(2, u64::from(input.prev_index), out);
+    }
+    for coin in &tx.pq_outputs {
+        let lock = coin.output.lock;
+        message_field(11, pq_output_len(coin), out);
+        varint_field(1, u64::from(coin.output.value), out);
+        varint_field(2, u64::from(lock.format), out);
+        varint_field(3, u64::from(lock.scheme), out);
+        bytes_field(4, &lock.commitment, out);
+        varint_field(5, u64::from(coin.index), out);
+    }
+}
+
+fn pq_output_len(coin: &CompactPqOutput) -> usize {
+    let lock = coin.output.lock;
+    [
+        varint_len(1, u64::from(coin.output.value)),
+        varint_len(2, u64::from(lock.format)),
+        varint_len(3, u64::from(lock.scheme)),
+        bytes_len(4, lock.commitment.len()),
+        varint_len(5, u64::from(coin.index)),
+    ]
+    .into_iter()
+    .fold(0, usize::saturating_add)
 }
 
 fn tx_len(index: usize, tx: &PreIndexCompactTx) -> usize {
@@ -224,6 +275,8 @@ fn tx_len(index: usize, tx: &PreIndexCompactTx) -> usize {
             &mut tx.transparent_outputs.iter().map(transparent_output_len),
         ),
         repeated(9, &mut tx.ironwood_actions.iter().map(action_len)),
+        repeated(10, &mut tx.pq_inputs.iter().map(input_len)),
+        repeated(11, &mut tx.pq_outputs.iter().map(pq_output_len)),
     ]
     .into_iter()
     .fold(0, usize::saturating_add)
@@ -355,7 +408,7 @@ mod tests {
     use prost::Message as _;
     use zaino_primitives::types::{
         BlockHash, CompactCiphertext, CompactDifficulty, EphemeralKey, NoteCommitment, Nullifier,
-        Script, TransactionId, TreeSize,
+        PqLock, PqOutput, Script, TransactionId, TreeSize,
     };
 
     const REGTEST_BITS: u32 = 0x200f_0f0f;
@@ -409,9 +462,26 @@ mod tests {
             proptest::collection::vec(action(), few),
             proptest::option::of(zatoshis()),
             0u16..3,
+            proptest::collection::vec((bytes32(), any::<u32>()), 0..3usize),
+            proptest::collection::vec(
+                (zatoshis(), any::<[u8; 2]>(), bytes32(), any::<u32>()),
+                0..3usize,
+            ),
         )
             .prop_map(
-                |(txid, inputs, outputs, nullifiers, sapling, orchard, ironwood, fee, unread)| {
+                |(
+                    txid,
+                    inputs,
+                    outputs,
+                    nullifiers,
+                    sapling,
+                    orchard,
+                    ironwood,
+                    fee,
+                    unread,
+                    pq_inputs,
+                    pq_outputs,
+                )| {
                     PreIndexCompactTx {
                         sapling_outputs_unread: unread,
                         txid: TransactionId::from(txid),
@@ -429,8 +499,29 @@ mod tests {
                                 script: Script::new(script),
                             })
                             .collect(),
-                        pq_inputs: Vec::new(),
-                        pq_outputs: Vec::new(),
+                        pq_inputs: pq_inputs
+                            .into_iter()
+                            .map(|(prev_txid, prev_index)| TransparentInput {
+                                prev_txid: TransactionId::from(prev_txid),
+                                prev_index,
+                            })
+                            .collect(),
+                        pq_outputs: pq_outputs
+                            .into_iter()
+                            .map(
+                                |(value, [format, scheme], commitment, index)| CompactPqOutput {
+                                    index,
+                                    output: PqOutput {
+                                        value,
+                                        lock: PqLock {
+                                            format,
+                                            scheme,
+                                            commitment,
+                                        },
+                                    },
+                                },
+                            )
+                            .collect(),
                         sapling_nullifiers: nullifiers.into_iter().map(Nullifier::from).collect(),
                         sapling_outputs: sapling
                             .into_iter()
@@ -751,5 +842,57 @@ mod tests {
         .into_iter()
         .fold(PoolFilter::none(), PoolFilter::with_pool);
         assert_eq!(pool_filter_from_wire(&PoolTypeFilter::default()), shielded);
+        // PQ transparent is a pool of its own: transparent does not select it
+        let named = |pools: &[i32]| {
+            pool_filter_from_wire(&PoolTypeFilter::new_from_slice(pools).expect("known pools"))
+        };
+        assert_eq!(named(&[1]), PoolFilter::none().with_transparent());
+        assert_eq!(named(&[5]), PoolFilter::none().with_pq_transparent());
+        assert_eq!(
+            named(&[1, 2, 3, 4, 5]),
+            PoolFilter::all(),
+            "every pool named is every pool"
+        );
+    }
+
+    /// A PQ output keeps its outpoint index and its lock on the wire, and a
+    /// PQ input its outpoint (draft protocol fields 10 and 11).
+    #[test]
+    fn pq_coins_reach_the_wire() {
+        let mut tx = tx_with(None, 0);
+        tx.pq_inputs = vec![TransparentInput {
+            prev_txid: TransactionId::from([0xbb; 32]),
+            prev_index: 4,
+        }];
+        tx.pq_outputs = vec![CompactPqOutput {
+            index: 2,
+            output: PqOutput {
+                value: Zatoshis::new(9_000).expect("in range"),
+                lock: PqLock {
+                    format: 0,
+                    scheme: 1,
+                    commitment: [0x5a; 32],
+                },
+            },
+        }];
+        let wire = compact_tx_to_wire(3, &tx);
+        assert_eq!(
+            wire.pq_vin,
+            [proto::CompactTxIn {
+                prevout_txid: vec![0xbb; 32],
+                prevout_index: 4,
+            }]
+        );
+        assert_eq!(
+            wire.pq_vout,
+            [proto::CompactPqTxOut {
+                value: 9_000,
+                format: 0,
+                scheme: 1,
+                commitment: vec![0x5a; 32],
+                index: 2,
+            }]
+        );
+        assert!(wire.has_pool_data());
     }
 }

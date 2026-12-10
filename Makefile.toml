@@ -176,7 +176,13 @@ cargo clippy --manifest-path live-tests/Cargo.toml --all-targets --all-features 
 description = "The live suite against the zebrad on PATH (or ZEBRAD_BIN), two tests at a time. See docs/testing.md."
 cwd = "live-tests"
 command = "cargo"
-args = ["nextest", "run", "--locked", "--workspace", "-j", "2"]
+args = ["nextest", "run", "--locked", "--workspace", "--exclude", "zakura", "-j", "2"]
+
+[tasks.live-zakura]
+description = "The NU8 live tests against the zakurad at ZAKURAD_BIN (or on PATH). Run by hand: no workflow runs it. See docs/testing.md."
+cwd = "live-tests"
+command = "cargo"
+args = ["nextest", "run", "--locked", "-p", "zakura", "-j", "1"]
 
 [tasks.nix]
 description = "The flake's checks, then the zainod package."

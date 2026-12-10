@@ -159,7 +159,10 @@ client opening many streams slows itself, not the server.
 `saplingActivationHeight` is the validator's. A validator whose upgrade
 schedule has no Sapling activation is refused with `INTERNAL`; the height is
 never reported as 0. `upgradeName` and `upgradeHeight` are empty and 0 when
-no upgrade is pending, as the protocol defines.
+no upgrade is pending, as the protocol defines. `pqTransparentSupport` and
+`pqCompactSupport` are true: the address methods take PQ lookup addresses
+and the compact methods serve `pqVin` and `pqVout`
+([NU8](../../docs/rpc_api.md#nu8-v7-transactions-and-pq-transparent-coins)).
 
 `version`, `gitCommit`, `branch`, `buildDate` and `buildUser` describe this
 build. `buildDate` is in seconds since the Unix epoch: `SOURCE_DATE_EPOCH`
@@ -231,7 +234,10 @@ grpcurl -plaintext -max-time 30 \
 ### JSON-RPC
 
 Parameters, results and error codes follow zebrad v7; the shapes are Zaino's
-own types, pinned to JSON captured from zebra-rpc. Requests may be JSON-RPC
+own types, pinned to JSON captured from zebra-rpc. What a chain past NU8
+adds (PQ lookup addresses in every address method, `pqvin`/`pqvout`,
+`valuePoolDeltas`, the coinbase bundle, `pqinputs`/`pqoutputs`, `inputList`)
+is in [the RPC guide](../../docs/rpc_api.md#nu8-v7-transactions-and-pq-transparent-coins). Requests may be JSON-RPC
 2.0, lightwalletd's `"jsonrpc": "1.0"` or bitcoind's keyless form, and are
 answered in kind.
 

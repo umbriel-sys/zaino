@@ -123,17 +123,16 @@ pub struct BlockVerbose {
 
 /// Cumulative note commitment tree sizes after a block.
 ///
-/// Counts rather than `Option`s: a pool not yet active has contributed no
-/// notes, so its size is genuinely zero. Same distinction
-/// [`ChainMetadata`](super::ChainMetadata) draws against
-/// [`TreeRoots`](super::TreeRoots), where an absent root and a zero root are
-/// different facts.
+/// Each as the validator lists it: `None` is a pool it left out, which is
+/// not the same answer as a listed size of zero. zebrad leaves out an empty
+/// tree; Zakura lists Ironwood's from its activation, empty or not. A pool
+/// left out holds no notes ([`ChainMetadata`](super::ChainMetadata)).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct BlockTreeSizes {
     /// Sapling notes committed as of this block.
-    pub sapling: TreeSize,
+    pub sapling: Option<TreeSize>,
     /// Orchard notes committed as of this block.
-    pub orchard: TreeSize,
+    pub orchard: Option<TreeSize>,
     /// Ironwood notes committed as of this block (NU6.3).
-    pub ironwood: TreeSize,
+    pub ironwood: Option<TreeSize>,
 }

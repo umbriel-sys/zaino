@@ -47,6 +47,26 @@ impl BlockDeltas {
                             index: output.index,
                         })
                         .collect(),
+                    pq_inputs: delta
+                        .pq_inputs
+                        .into_iter()
+                        .map(|input| InputDelta {
+                            address: input.address.as_str().to_owned(),
+                            satoshis: input.satoshis.as_i64(),
+                            index: input.index,
+                            prevtxid: display_hex(input.prev_txid.into()),
+                            prevout: input.prev_output,
+                        })
+                        .collect(),
+                    pq_outputs: delta
+                        .pq_outputs
+                        .into_iter()
+                        .map(|output| OutputDelta {
+                            address: output.address.as_str().to_owned(),
+                            satoshis: output.satoshis.as_u64(),
+                            index: output.index,
+                        })
+                        .collect(),
                 })
                 .collect(),
         }
@@ -137,6 +157,17 @@ pub struct BlockDelta {
     /// amount in zatoshis. Outputs without a single transparent address (e.g.,
     /// OP_RETURN, bare multisig with multiple addresses) are omitted.
     pub outputs: Vec<OutputDelta>,
+
+    /// PQ input deltas (ZIP 273), omitted when there are none: `address` is
+    /// the canonical lookup string, `index` the position in `pqvin`, and
+    /// `prevout` an index in the spent transaction's outpoint space.
+    #[serde(rename = "pqinputs", default, skip_serializing_if = "Vec::is_empty")]
+    pub pq_inputs: Vec<InputDelta>,
+
+    /// PQ output deltas, omitted when there are none: `index` is the
+    /// output's index in the outpoint space, after the legacy outputs.
+    #[serde(rename = "pqoutputs", default, skip_serializing_if = "Vec::is_empty")]
+    pub pq_outputs: Vec<OutputDelta>,
 }
 
 /// A single transparent input delta within a transaction.
@@ -267,6 +298,50 @@ mod tests {
         assert_eq!(json["deltas"][0]["inputs"][0]["satoshis"], -5_000i64);
         assert_eq!(json["deltas"][0]["inputs"][0]["prevout"], 3);
         assert_eq!(json["deltas"][0]["outputs"][0]["satoshis"], 5_000i64);
+        // no PQ activity: neither PQ list is written
+        let delta = json["deltas"][0].as_object().expect("an object");
+        assert!(!delta.contains_key("pqinputs") && !delta.contains_key("pqoutputs"));
+    }
+
+    /// PQ inputs and outputs have lists of their own under the canonical
+    /// lookup address (D12): an input by its place in `pqvin`, an output by
+    /// its index in the outpoint space.
+    #[test]
+    fn pq_deltas_have_their_own_lists() {
+        use zaino_primitives::types::{Network, PqKey, PqLookupAddress};
+        let key = PqKey {
+            scheme: 1,
+            commitment: [0x5a; 32],
+        };
+        let address = PqLookupAddress::from_key(key, Network::Regtest).expect("encodes");
+        let mut deltas = sample();
+        deltas.deltas[0].pq_inputs = vec![domain::rpc::PqInputDelta {
+            address: address.clone(),
+            satoshis: SignedZatoshis::try_new(-7_000).expect("within the supply"),
+            index: 0,
+            prev_txid: domain::TransactionId::from([0xbb; 32]),
+            prev_output: 4,
+        }];
+        deltas.deltas[0].pq_outputs = vec![domain::rpc::PqOutputDelta {
+            address: address.clone(),
+            satoshis: Zatoshis::new(6_000).unwrap(),
+            index: 1,
+        }];
+        let json = serde_json::to_value(BlockDeltas::from_domain(deltas)).unwrap();
+        assert_eq!(
+            json["deltas"][0]["pqinputs"],
+            serde_json::json!([{
+                "address": address.as_str(),
+                "satoshis": -7_000,
+                "index": 0,
+                "prevtxid": hex::encode([0xbb; 32]),
+                "prevout": 4,
+            }])
+        );
+        assert_eq!(
+            json["deltas"][0]["pqoutputs"],
+            serde_json::json!([{ "address": address.as_str(), "satoshis": 6_000, "index": 1 }])
+        );
     }
 
     /// The largest-magnitude delta a [`SignedZatoshis`] can hold renders on the

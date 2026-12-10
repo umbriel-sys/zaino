@@ -407,6 +407,8 @@ fn utxo_reply(utxo: zaino_primitives::types::Utxo) -> Result<GetAddressUtxosRepl
             tonic::Status::unknown("Error: Index out of range. Failed to convert to i32.")
         })?,
         script: Vec::<u8>::from(script),
+        // a PQ coin is refused above
+        pq: None,
         value_zat: i64::try_from(u64::from(satoshis)).map_err(|_| {
             tonic::Status::unknown("Error: Satoshis out of range. Failed to convert to i64.")
         })?,
@@ -1815,6 +1817,9 @@ impl<V: ChainIndexSourcePorts + ServiceSource> LightWalletIndexer
                 .next_upgrade
                 .map_or(0, |upgrade| u64::from(u32::from(upgrade.activation_height))),
             lightwallet_protocol_version: "v0.6.0".to_string(),
+            // this legacy path serves no PQ data
+            pq_transparent_support: false,
+            pq_compact_support: false,
         })
     }
 

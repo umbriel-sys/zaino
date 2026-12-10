@@ -25,7 +25,7 @@ use zaino_proto::proto::light_client::{
 use zaino_proto::proto::service::{
     Address, AddressList, Balance, BlockId, BlockRange, GetAddressUtxosArg, GetAddressUtxosReply,
     GetAddressUtxosReplyList, GetMempoolTxRequest, GetSubtreeRootsArg, LightdInfo, PingResponse,
-    RawTransaction, SendResponse, ShieldedProtocol, StandardFee, SubtreeRoot,
+    PqOutputData, RawTransaction, SendResponse, ShieldedProtocol, StandardFee, SubtreeRoot,
     TransparentAddressBlockFilter, TreeState, TxFilter,
 };
 use zaino_proto::proto::utils::{GetBlockRangeError, PoolTypeFilter, ValidatedBlockRangeRequest};
@@ -191,11 +191,17 @@ fn utxo_reply(utxo: Utxo) -> Result<GetAddressUtxosReply, tonic::Status> {
         satoshis,
         height,
     } = utxo;
-    // this protocol version's reply has no field for a PQ lock
-    let TransparentLock::Script(script) = lock else {
-        return Err(tonic::Status::unimplemented(
-            "Error: PQ coins are not served by this protocol version.",
-        ));
+    // a PQ coin has no script: its lock is `pq`, under its lookup address
+    let (script, pq) = match lock {
+        TransparentLock::Script(script) => (Vec::<u8>::from(script), None),
+        TransparentLock::Pq(lock) => (
+            Vec::new(),
+            Some(PqOutputData {
+                format: u32::from(lock.format),
+                scheme: u32::from(lock.scheme),
+                commitment: lock.commitment.to_vec(),
+            }),
+        ),
     };
     Ok(GetAddressUtxosReply {
         address: String::from(address),
@@ -203,7 +209,8 @@ fn utxo_reply(utxo: Utxo) -> Result<GetAddressUtxosReply, tonic::Status> {
         index: i32::try_from(output_index).map_err(|_| {
             tonic::Status::unknown("Error: Index out of range. Failed to convert to i32.")
         })?,
-        script: Vec::<u8>::from(script),
+        script,
+        pq,
         value_zat: i64::try_from(u64::from(satoshis)).map_err(|_| {
             tonic::Status::unknown("Error: Satoshis out of range. Failed to convert to i64.")
         })?,
@@ -1010,7 +1017,12 @@ impl<S: ServiceSource> Lightwallet<S> {
             upgrade_height: schedule
                 .next_upgrade
                 .map_or(0, |upgrade| height(upgrade.activation_height)),
-            lightwallet_protocol_version: "v0.6.0".to_owned(),
+            // the draft adopted for NU8 (lightwallet-protocol pull request 39)
+            lightwallet_protocol_version: "v0.7.0-pq.1".to_owned(),
+            // the address methods take PQ lookup addresses, and the compact
+            // methods serve `pqVin` and `pqVout`
+            pq_transparent_support: true,
+            pq_compact_support: true,
         })
     }
 

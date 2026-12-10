@@ -31,6 +31,7 @@ cargo nextest run -E 'test(/seam/)'      # a filter
 | `packages/*` | host (`cargo nextest`) | The production crates. No live validator — but *not* network-free: e.g. `zainod`'s gRPC regression tests bind a loopback socket and stand up a tonic server. |
 | `clientless` | host, `live-tests/`    | Drives `zainod` over its gRPC and JSON-RPC surfaces against a live `zebrad`, with no wallet — fetch-vs-state backend parity, validator-vs-Zaino oracle checks, reorgs. |
 | `e2e`        | host, `live-tests/`    | A librustzcash wallet drives `zainod` end to end — a wallet's full-stack view of the indexer.                                                                       |
+| `zakura`     | host, `live-tests/`, by hand | `zainod` over a Zakura regtest that crosses NU8: v7 coinbases, a PQ coin funded and spent by the crate's own signer, every answer compared with the node's, a reorg across a v7 block, a restart. See [NU8 on Zakura](#nu8-on-zakura). |
 
 ## What the live suite needs
 
@@ -70,6 +71,42 @@ run pays for it once. `ZAINO_CHAIN_CACHE` moves the cache root.
 an existing state directory (`ZEBRA_STATE_DIR`, else `~/.cache/zebra`) with no
 mining. No test uses it yet; it is the entry point for sync and parity tests
 against a real chain, which are opt-in by that variable.
+
+## NU8 on Zakura
+
+zebrad 7.3.0 serves no v7 transaction, so NU8 is tested against a second
+validator: a `zakurad` binary, found at `ZAKURAD_BIN` or on `PATH`. Zaino
+links no Zakura crate; the binary is only run.
+
+```sh
+ZAKURAD_BIN=/path/to/zakurad makers live-zakura
+```
+
+No workflow runs this, and `makers live-suite` and the live workflow exclude
+the crate, so the suite needs no `zakurad`. The harness (`Zakurad`) runs a
+regtest whose schedule both validators accept: NU6 below NU6.1, a deferred
+lockbox stream from NU6, an FDLDF stream from NU8, the NU6.1 lockbox
+disbursement Zakura requires, and coinbases paid to the `OP_TRUE` P2SH
+address, which a transaction spends without a signature. The tests start
+from a cached 104-block chain (`chain_state`, keyed by the validator's name
+and version) and mine across NU8 at 106.
+
+The crate's signer builds v7 transactions with `zaino-encoding`'s encoder
+and signs PQ inputs with the published `zpq-blake2-160` crate, pinned to the
+release Zakura uses. `pq-sign` is the same signer on the command line, for a
+run by hand against any regtest node whose coinbases pay the `OP_TRUE`
+address:
+
+```sh
+cargo run -p zakura --bin pq-sign -- address 1
+cargo run -p zakura --bin pq-sign -- fund 1 <txid> <index> <coin zatoshis> <pq zatoshis>
+cargo run -p zakura --bin pq-sign -- spend 1 <txid> <index> <coin zatoshis>
+```
+
+The PQ drafts disagree on the signature: zebra's draft branch uses a later
+`zpq-blake2-160` release and another signing context than Zakura, so a spend
+signed here is valid on Zakura only. Funding needs no signature and works on
+both.
 
 ## Parallelism
 

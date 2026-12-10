@@ -22,9 +22,16 @@ So each value is stated here with its provenance in the protocol specification.
 
 Independence is only safe if the two readings are checked against each other
 somewhere. That somewhere is `zaino-primitives`' `zebra` module (feature
-`zebra`), which owns our relationship to zebra's types, and takes
-`zaino-consensus` as a **dev-dependency** so the check costs nothing at build
-time. See its `consensus_agreement` module: it asserts the constants match.
+`zebra`), which owns our relationship to zebra's types. See its
+`consensus_agreement` module: it asserts the constants match.
+
+`branch_id` names each upgrade's consensus branch, and `branch_id::ORDER` and
+`branch_id::rank` their activation order. A schedule may activate several
+upgrades at one height (a regtest often does at height 1); the later one in
+this order is in force, whatever order a validator lists them in. A branch
+this crate does not know ranks after every one it does.
+`zaino-primitives` depends on this crate for that order
+(`NetworkUpgradeInfo::activation_order`, `branch_at`).
 (The difficulty pipeline — nBits validation and work expansion — is
 `CompactDifficulty` in the same crate, with its own agreement sweep in the
 sibling `difficulty_agreement` module.)

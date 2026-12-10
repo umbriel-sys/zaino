@@ -1,7 +1,8 @@
 //! Live-test harness.
 //!
 //! Two ports and their implementations: [`Validator`] (a `zebrad` subprocess,
-//! [`Zebrad`]) and [`Wallet`] (an in-process librustzcash wallet,
+//! [`Zebrad`], or a `zakurad` one, [`Zakurad`], found at `ZAKURAD_BIN`) and
+//! [`Wallet`] (an in-process librustzcash wallet,
 //! [`LrzWallet`]), plus the in-process indexer launcher ([`Zainod`]) and the
 //! fixture cache ([`ChainCache`]) every test starts from. The remaining
 //! modules are the small helpers the tests share: JSON-RPC parity assertions
@@ -27,9 +28,10 @@ pub mod process;
 pub mod rpc;
 pub mod validator;
 pub mod wallet;
+pub mod zakurad;
 pub mod zebrad;
 
-pub use cache::{ChainCache, Event, Fixture, Manifest, Party};
+pub use cache::{chain_state, ChainCache, Event, Fixture, Manifest, Party};
 pub use finalised::wait_for_finalised;
 pub use indexer::{Backend, IndexerConfig, Zainod};
 pub use json::{
@@ -39,10 +41,12 @@ pub use json::{
 pub use librustzcash::LrzWallet;
 pub use rpc::{assert_rpc_parity, JsonRpcClient};
 pub use validator::{
-    Network, Pool, Validator, FAUCET_SEED, FILLER_ADDRESS, ORCHARD_MINER_ADDRESS, RECIPIENT_SEED,
-    REGTEST_ACTIVATION_HEIGHTS, SAPLING_MINER_ADDRESS, TRANSPARENT_MINER_ADDRESS,
+    Launch, Network, Pool, ReadState, Validator, FAUCET_SEED, FILLER_ADDRESS,
+    ORCHARD_MINER_ADDRESS, RECIPIENT_SEED, REGTEST_ACTIVATION_HEIGHTS, SAPLING_MINER_ADDRESS,
+    TRANSPARENT_MINER_ADDRESS,
 };
 pub use wallet::{PoolBalances, Wallet};
+pub use zakurad::{Zakurad, ZakuradConfig};
 pub use zebrad::{Zebrad, ZebradConfig, ZEBRAD_MIN_VERSION};
 
 pub use zaino_primitives::types::ActivationHeights;

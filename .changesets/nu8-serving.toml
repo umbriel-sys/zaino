@@ -1,0 +1,92 @@
+[[changes]]
+crate = "zainod"
+kind = "feature"
+description = """
+A chain past NU8 is served. Every transparent address method, on JSON-RPC \
+and gRPC, takes PQ lookup addresses (ZIP 273) beside legacy ones. Verbose \
+transactions carry `pqvin`, `pqvout`, `valuePoolDeltas` and the v7 coinbase \
+bundle; `getblockdeltas` has `pqinputs` and `pqoutputs`; \
+`z_validateaddress` answers a PQ lookup address as a valid unified address. \
+gRPC follows the lightwallet-protocol draft v0.7.0-pq.1: \
+`pqTransparentSupport` and `pqCompactSupport` are true, `GetBlock` carries \
+`pqVin` and `pqVout`, `GetBlockRange` and `GetMempoolTx` carry them when \
+`PQ_TRANSPARENT` is named, and `GetAddressUtxos` answers a PQ coin with \
+`pq` set. See `docs/rpc_api.md`."""
+
+[[changes]]
+crate = "zainod"
+kind = "fix"
+description = """
+`getblock` serves `trees` with the pools the validator listed: an Ironwood \
+tree of size 0, which Zakura lists from Ironwood's activation, is no longer \
+dropped."""
+
+[[changes]]
+crate = "zaino-primitives"
+kind = "fix"
+description = """
+`branch_at` picks the latest upgrade where several activate at one height, \
+whatever order the validator lists them in. It picked the last one listed, \
+so a regtest activating several upgrades at one height could be read under \
+an earlier branch (and its history tree refused)."""
+
+[[changes]]
+crate = "zaino-primitives"
+kind = "breaking"
+description = """
+`BlockTreeSizes`' fields are `Option<TreeSize>`: `None` is a pool the \
+validator left out of `trees`. `NetworkUpgradeInfo::activation_order` is \
+new, and the crate now depends on `zaino-consensus`."""
+migration = "Wrap a listed size in `Some`; read a missing one as no notes."
+
+[[changes]]
+crate = "zaino-consensus"
+kind = "feature"
+description = """
+`branch_id::ORDER` and `branch_id::rank`: the upgrades' activation order."""
+
+[[changes]]
+crate = "zaino-service"
+kind = "fix"
+description = """
+`schedule_at` names the branch in force and the next upgrade by the \
+upgrades' own order where several share a height."""
+
+[[changes]]
+crate = "zaino-proto"
+kind = "breaking"
+description = """
+The vendored protocol is the lightwallet-protocol draft v0.7.0-pq.1 (pull \
+request 39): `CompactTx.pq_vin` / `pq_vout`, `CompactPqTxOut`, \
+`PoolType::PqTransparent`, `PqOutputData`, `GetAddressUtxosReply.pq` and \
+`LightdInfo.pq_transparent_support` / `pq_compact_support`. \
+`PoolTypeFilter` knows the fifth pool (`includes_pq_transparent`), which \
+the default filter leaves out; `compact` writes PQ lists \
+(`pq_output_to_wire`) and maps the pool to the domain filter."""
+migration = """
+Set the new fields where a generated message is built by hand: empty PQ \
+lists, `pq: None`, and the two support flags."""
+
+[[changes]]
+crate = "zaino-source-zcash-rpc"
+kind = "feature"
+description = """
+`getblockdeltas` entries' `pqinputs` and `pqoutputs` are read, and a \
+verbose block's `trees` keeps which pools the validator listed."""
+
+[[changes]]
+crate = "zaino-chain-store-service"
+kind = "fix"
+description = """
+A compact read naming PQ transparent without transparent reads the \
+transparent index: it answered empty PQ lists."""
+
+[[changes]]
+crate = "zaino-source-mock"
+kind = "internal"
+description = "A verbose block lists a tree only where it holds notes, as zebrad."
+
+[[changes]]
+crate = "zaino-state"
+kind = "internal"
+description = "Compiles against the PQ protocol fields; it serves no PQ data."

@@ -12,7 +12,9 @@ use zaino_primitives::types::ActivationHeights;
 
 use crate::process::{self, Process};
 use crate::rpc::JsonRpcClient;
-use crate::validator::{activation_heights_from_info, Network, Pool, Validator, LOCKBOX_ADDRESS};
+use crate::validator::{
+    activation_heights_from_info, Launch, Network, Pool, ReadState, Validator, LOCKBOX_ADDRESS,
+};
 
 /// Oldest zebrad the harness drives: the release whose crates zaino links.
 pub const ZEBRAD_MIN_VERSION: (u16, u16, u16) = (7, 3, 0);
@@ -286,14 +288,6 @@ impl Validator for Zebrad {
         self.rpc_addr
     }
 
-    fn indexer_grpc_addr(&self) -> SocketAddr {
-        self.indexer_grpc_addr
-    }
-
-    fn state_dir(&self) -> &Path {
-        &self.state_dir
-    }
-
     fn rpc(&self) -> &JsonRpcClient {
         &self.rpc
     }
@@ -339,6 +333,37 @@ impl Validator for Zebrad {
         .await?;
         self.process.stop(STOP_GRACE).await?;
         process::copy_dir(&self.state_dir, dir)
+    }
+}
+
+impl ReadState for Zebrad {
+    fn indexer_grpc_addr(&self) -> SocketAddr {
+        self.indexer_grpc_addr
+    }
+
+    fn state_dir(&self) -> &Path {
+        &self.state_dir
+    }
+}
+
+impl Launch for Zebrad {
+    const NAME: &'static str = "zebrad";
+    type Config = ZebradConfig;
+
+    fn regtest(heights: ActivationHeights) -> ZebradConfig {
+        ZebradConfig::regtest(heights)
+    }
+
+    fn restored(config: ZebradConfig, dir: &Path, height: u32) -> ZebradConfig {
+        config.state_from(dir).expect_height(height)
+    }
+
+    async fn version() -> Result<String> {
+        version(&Self::binary()).await
+    }
+
+    async fn launch(config: ZebradConfig) -> Result<Self> {
+        Zebrad::launch(config).await
     }
 }
 
