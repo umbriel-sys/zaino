@@ -36,14 +36,14 @@ pub(super) fn branch_known(branch: ConsensusBranchId) -> bool {
 }
 
 /// The activation height Zaino holds where zebra compiles none: NU8 on the
-/// Public Testnet, at Zakura's height.
+/// Public Testnet, at ZIP 280's height.
 pub(super) fn uncompiled_height(
     network: &zebra_chain::parameters::Network,
     upgrade: zebra_chain::parameters::NetworkUpgrade,
 ) -> Option<zebra_chain::block::Height> {
     (network.is_default_testnet() && upgrade == zebra_chain::parameters::NetworkUpgrade::Nu8)
         .then_some(zebra_chain::block::Height(
-            zaino_consensus::ZAKURA_TESTNET_NU8_ACTIVATION_HEIGHT,
+            zaino_consensus::TESTNET_NU8_ACTIVATION_HEIGHT,
         ))
 }
 

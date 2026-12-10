@@ -160,7 +160,10 @@ async fn a_pq_coin_is_funded_spent_and_served() -> Result<()> {
     );
     in_mempool(&zaino, &funded.txid_hex()).await?;
     let listed = assert_rpc_parity("getrawmempool", "[true]", node, &zaino, &[]).await?;
-    assert_eq!(listed[funded.txid_hex()]["descendantfees"], json!(funded.fee));
+    assert_eq!(
+        listed[funded.txid_hex()]["descendantfees"],
+        json!(funded.fee)
+    );
     let mut pending = zainod
         .grpc()
         .get_mempool_tx(GetMempoolTxRequest {
@@ -400,6 +403,13 @@ async fn a_pq_coin_is_funded_spent_and_served() -> Result<()> {
     let refused = json!([spent_at.to_string(), 3]);
     let ours = zaino.call_value("getblock", refused.clone()).await;
     let theirs = node.call_value("getblock", refused).await;
+    assert_eq!(
+        ours.err().map(|error| error.to_string()),
+        theirs.err().map(|error| error.to_string())
+    );
+    let unknown = json!(["11".repeat(32), 1]);
+    let ours = zaino.call_value("getrawtransaction", unknown.clone()).await;
+    let theirs = node.call_value("getrawtransaction", unknown).await;
     assert_eq!(
         ours.err().map(|error| error.to_string()),
         theirs.err().map(|error| error.to_string())

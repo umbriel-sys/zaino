@@ -458,7 +458,8 @@ mod consensus_agreement {
     }
 
     /// zebra compiles no NU8 height on either public network. When it gains
-    /// a Testnet one, `ZAKURA_TESTNET_NU8_ACTIVATION_HEIGHT` is replaced by it.
+    /// a Testnet one, it replaces `TESTNET_NU8_ACTIVATION_HEIGHT`, which
+    /// states ZIP 280's meanwhile.
     #[test]
     fn zebra_compiles_no_nu8_height() {
         use zebra_chain::parameters::{Network, NetworkUpgrade};

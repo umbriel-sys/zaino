@@ -113,8 +113,8 @@ when it is in force.
 `network = "ConfiguredTestnet"` serves a test network that shares the public
 testnet's genesis and addresses but has its own activation schedule. It needs
 `validator.kind = "zcash_rpc"`, and keeps its own store directory
-(`configured-testnet`). The public testnet's NU8 height is Zakura's
-(4,726,000) until zebra compiles one; a `zebra` validator whose schedule
+(`configured-testnet`). The public testnet's NU8 height is ZIP 280's
+(4,726,000), held by Zaino until zebra compiles it; a `zebra` validator whose schedule
 includes NU8 is refused, with an error naming `zcash_rpc`.
 
 ## Serving

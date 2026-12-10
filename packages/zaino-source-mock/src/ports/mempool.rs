@@ -178,9 +178,15 @@ impl zaino_source::OneShotGetMempoolVerbose for MockChain {
         for (txid, size, fee, depends) in &own {
             let (mut count, mut sizes, mut fees) = (1u64, *size, u64::from(*fee));
             for (_, size, fee, _) in own.iter().filter(|(_, _, _, on)| on.contains(txid)) {
-                count += 1;
-                sizes += size;
-                fees += u64::from(*fee);
+                let summed = (
+                    count.checked_add(1),
+                    sizes.checked_add(*size),
+                    fees.checked_add(u64::from(*fee)),
+                );
+                let (Some(more), Some(larger), Some(paid)) = summed else {
+                    return Err(fault(format!("{txid}: descendant figures overflow")));
+                };
+                (count, sizes, fees) = (more, larger, paid);
             }
             entries.push(MempoolEntryVerbose {
                 txid: *txid,

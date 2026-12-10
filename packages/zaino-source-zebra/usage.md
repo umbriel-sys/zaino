@@ -59,8 +59,8 @@ them in; and the `ConfiguredTestnet` kind, which has no zebra network.
 `verify_network` is the same verification without a runtime network, for a
 backend that reads no zebra state. It also checks a `ConfiguredTestnet`,
 whose schedule is the validator's as a regtest's is. On the Public Testnet
-zebra compiles no NU8 height, so the height checked is Zakura's
-(`zaino_consensus::ZAKURA_TESTNET_NU8_ACTIVATION_HEIGHT`).
+zebra compiles no NU8 height, so the height checked is ZIP 280's
+(`zaino_consensus::TESTNET_NU8_ACTIVATION_HEIGHT`).
 
 Neither wait is open-ended. `connect` fails with the cause when zebra serves
 no tip within five minutes, or when the state sits behind zebra's tip for

@@ -254,7 +254,8 @@ fn addresses_error(error: AddressesError) -> ErrorObjectOwned {
 fn no_such_transaction() -> ErrorObjectOwned {
     rpc_error(
         INVALID_ADDRESS_OR_KEY,
-        "No such mempool or main chain transaction",
+        // zebrad's and Zakura's wording
+        "Transaction not found in mempool or best chain",
     )
 }
 
