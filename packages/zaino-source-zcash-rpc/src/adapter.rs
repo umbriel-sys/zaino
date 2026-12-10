@@ -768,6 +768,27 @@ impl zaino_source::OneShotGetMempoolMetadata for ZcashRpcAdapter {
     }
 }
 
+impl zaino_source::OneShotGetMempoolVerbose for ZcashRpcAdapter {
+    async fn get_mempool_verbose(
+        &self,
+    ) -> Result<
+        Vec<zaino_primitives::types::rpc::MempoolEntryVerbose>,
+        QueryError<zaino_source::GetMempoolVerboseError>,
+    > {
+        // a whole-mempool walk, bounded as `get_mempool_metadata` is
+        self.call_parsed_classified(
+            "getrawmempool",
+            vec![serde_json::Value::Bool(true)],
+            Some(zaino_rpc::HEAVY_METHOD_TIMEOUT),
+            parse::parse_mempool_verbose,
+            |error| {
+                method_missing_or_fetch(error, || zaino_source::GetMempoolVerboseError::Unavailable)
+            },
+        )
+        .await
+    }
+}
+
 impl zaino_source::OneShotGetRawMempoolTransaction for ZcashRpcAdapter {
     async fn get_raw_mempool_transaction(
         &self,

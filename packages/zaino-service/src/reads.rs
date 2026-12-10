@@ -14,8 +14,9 @@ use zaino_indexes::IndexId;
 use zaino_persistence_lsm_tree::LsmTreeReader;
 use zaino_primitives::types::rpc::{
     AddressDeltas, AddressDeltasRequest, BlockDelta, BlockDeltas, BlockHeaderVerbose, BlockSubsidy,
-    InputDelta, MiningInfo, NetworkInfo, NodeInfo, OutputDelta, PeerInfo, PqInputDelta,
-    PqOutputDelta, SpentInfo, SpentOutpoint, StandardFee, TransactionVerbosity, TxOut,
+    InputDelta, MempoolEntryVerbose, MiningInfo, NetworkInfo, NodeInfo, OutputDelta, PeerInfo,
+    PqInputDelta, PqOutputDelta, SpentInfo, SpentOutpoint, StandardFee, TransactionVerbosity,
+    TxOut,
 };
 use zaino_primitives::types::{
     BlockConfirmations, BlockHash, BlockRef, BlockVerbose, BlockVerbosity, BlockchainInfo,
@@ -556,6 +557,12 @@ impl<S: ServiceSource> ServiceSnapshot<S> {
         include_mempool: bool,
     ) -> Result<Option<TxOut>> {
         passthrough(self.source.get_tx_out(txid, index, include_mempool).await)
+    }
+
+    /// The validator's verbose mempool listing: its mempool, which can be a
+    /// moment ahead of or behind the one Zaino holds.
+    pub async fn mempool_verbose(&self) -> Result<Vec<MempoolEntryVerbose>> {
+        passthrough(self.source.get_mempool_verbose().await)
     }
 
     /// Submits a transaction, refused here if larger than a block.

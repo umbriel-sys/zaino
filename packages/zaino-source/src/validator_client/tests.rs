@@ -276,6 +276,9 @@ mod generated {
             -> (BlockHash, Height), std::convert::Infallible;
         GetMempoolTxids / OneShotGetMempoolTxids :: get_mempool_txids()
             -> Vec<TransactionId>, crate::GetMempoolTxidsError;
+        GetMempoolVerbose / OneShotGetMempoolVerbose :: get_mempool_verbose()
+            -> Vec<zaino_primitives::types::rpc::MempoolEntryVerbose>,
+               crate::GetMempoolVerboseError;
         GetMiningInfo / OneShotGetMiningInfo :: get_mining_info()
             -> zaino_primitives::types::rpc::MiningInfo, crate::GetMiningInfoError;
         GetNetworkSolPs / OneShotGetNetworkSolPs :: get_network_sol_ps(

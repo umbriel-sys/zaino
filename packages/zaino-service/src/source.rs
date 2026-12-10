@@ -8,6 +8,7 @@ pub trait ServiceSource:
     + zaino_chain_store::ChainStoreSource
     + zaino_source::OneShotGetMempoolTxids
     + zaino_source::OneShotGetMempoolMetadata
+    + zaino_source::OneShotGetMempoolVerbose
     + zaino_source::OneShotGetRawMempoolTransaction
     + zaino_source::OneShotGetMempoolSourceTip
     + zaino_source::OneShotGetBestBlockHeight
@@ -38,6 +39,7 @@ impl<T> ServiceSource for T where
         + zaino_chain_store::ChainStoreSource
         + zaino_source::OneShotGetMempoolTxids
         + zaino_source::OneShotGetMempoolMetadata
+        + zaino_source::OneShotGetMempoolVerbose
         + zaino_source::OneShotGetRawMempoolTransaction
         + zaino_source::OneShotGetMempoolSourceTip
         + zaino_source::OneShotGetBestBlockHeight

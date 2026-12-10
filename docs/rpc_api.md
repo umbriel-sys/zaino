@@ -62,6 +62,7 @@ Shapes and codes follow zebrad 7.
 | `getaddressbalance`, `getaddresstxids`, `getaddressutxos`, `getaddressdeltas` | Zaino |
 | `z_gettreestate`, `z_getsubtreesbyindex` | Zaino |
 | `getrawmempool`, `getmempoolinfo` | Mempool |
+| `getrawmempool true` | Validator: its own mempool, which can be a moment ahead of or behind the txids Zaino lists |
 | `sendrawtransaction` | Validator |
 | `validateaddress`, `z_validateaddress` | Zaino (no chain data) |
 | `getblockchaininfo` | Validator, with Zaino's chainwork where it holds the block |
@@ -76,8 +77,6 @@ Where Zaino answers differently from the validator, by design:
   cumulative work. zebrad and Zakura report a placeholder `0` in
   `getblockchaininfo` and none in `getblockheader`.
 - `getmempoolinfo.usage`: the memory of Zaino's own mempool.
-- `getrawmempool true`: the verbose listing is not served: refused as invalid
-  parameters.
 - `getchaintips`, `getblockhashes`, `getblockdeltas`, `getaddressdeltas`,
   `getspentinfo`, `gettxoutsetinfo`: served by Zaino where the validator has
   no such method.

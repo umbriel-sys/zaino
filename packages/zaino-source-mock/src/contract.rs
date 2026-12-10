@@ -904,18 +904,50 @@ where
     S: zaino_source::OneShotGetBestBlockHeight
         + zaino_source::OneShotGetMempoolTxids
         + zaino_source::OneShotGetMempoolMetadata
+        + zaino_source::OneShotGetMempoolVerbose
         + zaino_source::OneShotGetMempoolSourceTip
         + zaino_source::OneShotGetTransaction,
 {
     let tip = tip(source).await?;
     let txids = answered("mempool txids", source.get_mempool_txids().await)?;
     let metadata = answered("mempool metadata", source.get_mempool_metadata().await)?;
+    let verbose = answered("verbose mempool", source.get_mempool_verbose().await)?;
     let listed: BTreeSet<_> = txids.iter().collect();
     ensure(listed == metadata.iter().map(|m| &m.txid).collect(), || {
         "mempool listings disagree".to_owned()
     })?;
+    ensure(listed == verbose.iter().map(|e| &e.txid).collect(), || {
+        "the verbose mempool listing disagrees".to_owned()
+    })?;
     for txid in &txids {
         let object = both_forms(source, *txid).await?;
+        let entry = verbose
+            .iter()
+            .find(|entry| entry.txid == *txid)
+            .ok_or_else(|| format!("{txid} has no verbose entry"))?;
+        let meta = metadata.iter().find(|meta| meta.txid == *txid);
+        let entered = meta.is_some_and(|meta| {
+            meta.entry_height == entry.height && meta.entry_time == Some(entry.time)
+        });
+        // one answer read twice: the entry's height and time are the metadata's
+        ensure(entered, || format!("{txid}: the listings' entry differs"))?;
+        let dependents: Vec<_> = verbose
+            .iter()
+            .filter(|other| other.depends.contains(txid))
+            .collect();
+        let summed = entry.size == object.hex.len() as u64
+            && entry.modified_fee == entry.fee
+            && entry.depends.iter().all(|parent| listed.contains(parent))
+            && entry.descendant_count == dependents.len() as u64 + 1
+            && entry.descendant_size
+                == entry.size + dependents.iter().map(|other| other.size).sum::<u64>()
+            && u64::from(entry.descendant_fees)
+                == u64::from(entry.fee)
+                    + dependents
+                        .iter()
+                        .map(|other| u64::from(other.fee))
+                        .sum::<u64>();
+        ensure(summed, || format!("{txid}: verbose entry {entry:?}"))?;
         let unplaced = object.location() == TransactionLocation::Mempool
             && object.confirmations.is_none()
             && object.in_active_chain != Some(true)

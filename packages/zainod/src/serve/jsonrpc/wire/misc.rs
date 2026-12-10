@@ -42,6 +42,65 @@ impl MempoolInfoWire {
     }
 }
 
+/// Response to `getrawmempool`: the txids, or with `verbose` the
+/// validator's entry for each.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum RawMempoolWire {
+    /// The txids, as displayed.
+    Txids(Vec<String>),
+    /// Each txid's entry.
+    Verbose(std::collections::BTreeMap<String, MempoolEntryWire>),
+}
+
+/// One entry of the verbose `getrawmempool`, in zebrad's fields: fees in
+/// ZEC, `descendantfees` in zatoshis.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct MempoolEntryWire {
+    size: u64,
+    fee: f64,
+    #[serde(rename = "modifiedfee")]
+    modified_fee: f64,
+    time: i64,
+    height: u32,
+    #[serde(rename = "descendantcount")]
+    descendant_count: u64,
+    #[serde(rename = "descendantsize")]
+    descendant_size: u64,
+    #[serde(rename = "descendantfees")]
+    descendant_fees: u64,
+    depends: Vec<String>,
+}
+
+impl RawMempoolWire {
+    /// Renders the validator's verbose listing.
+    pub fn from_domain(entries: Vec<zaino_primitives::types::rpc::MempoolEntryVerbose>) -> Self {
+        Self::Verbose(
+            entries
+                .into_iter()
+                .map(|entry| {
+                    let wire = MempoolEntryWire {
+                        size: entry.size,
+                        fee: super::zats_to_zec(entry.fee),
+                        modified_fee: super::zats_to_zec(entry.modified_fee),
+                        time: entry.time,
+                        height: entry.height.into(),
+                        descendant_count: entry.descendant_count,
+                        descendant_size: entry.descendant_size,
+                        descendant_fees: entry.descendant_fees.as_u64(),
+                        depends: entry
+                            .depends
+                            .into_iter()
+                            .map(|txid| super::display_hex(txid.into()))
+                            .collect(),
+                    };
+                    (super::display_hex(entry.txid.into()), wire)
+                })
+                .collect(),
+        )
+    }
+}
+
 /// Response to `getnetworksolps`: the estimated network hash rate.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(transparent)]

@@ -192,7 +192,10 @@ marginal fee for the block after the tip; `get_block_subsidy` answers the
 schedule's subsidy at any height, split as zebrad's `getblocksubsidy` (miner,
 founders, lockbox streams; Zakura's FDLDF lockbox after the deferred one).
 The mempool lists its txids ascending as displayed, each entered at the
-tip's time; `get_transaction` on a transaction built without bytes is a
+tip's time. Its verbose listing is zebrad's: each transaction's size and fee
+(a v7 transaction's stated one), the mempool transactions it spends from,
+and its figures summed with those of the mempool transactions spending from
+it. `get_transaction` on a transaction built without bytes is a
 fault, never empty bytes. A side-chain block's verbose `getblock` has no
 supply and no pools, as zebrad's. `nsm_value_balance` is reported at every
 height, as zebrad 7.3.0 does: six tenths of each block's fees from NU7

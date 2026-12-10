@@ -31,8 +31,8 @@ use super::wire::chain_tips::{chain_tips_from_domain, GetChainTipsResponse};
 use super::wire::display_hex;
 use super::wire::mining_info::GetMiningInfoWire;
 use super::wire::misc::{
-    MempoolInfoWire, NetworkSolPsWire, SpentInfoRequestWire, SpentInfoWire, TxOutSetInfoWire,
-    TxOutWire,
+    MempoolInfoWire, NetworkSolPsWire, RawMempoolWire, SpentInfoRequestWire, SpentInfoWire,
+    TxOutSetInfoWire, TxOutWire,
 };
 use super::wire::peer_info::GetPeerInfo;
 use super::wire::served::{
@@ -155,9 +155,10 @@ trait ZainoRpc {
         verbose: Option<bool>,
     ) -> RpcResult<GetBlockHeader>;
 
-    /// The mempool's transaction ids. The verbose listing is not served.
+    /// The mempool's transaction ids; with `verbose`, the validator's entry
+    /// for each transaction in its own mempool.
     #[method(name = "getrawmempool")]
-    async fn get_raw_mempool(&self, verbose: Option<bool>) -> RpcResult<Vec<String>>;
+    async fn get_raw_mempool(&self, verbose: Option<bool>) -> RpcResult<RawMempoolWire>;
 
     /// A block's note commitment trees.
     #[method(name = "z_gettreestate")]
@@ -541,18 +542,22 @@ impl<S: ServiceSource + 'static> ZainoRpcServer for JsonRpcMethods<S> {
         header.ok_or_else(|| block_not_in_best_chain(at))
     }
 
-    async fn get_raw_mempool(&self, verbose: Option<bool>) -> RpcResult<Vec<String>> {
+    async fn get_raw_mempool(&self, verbose: Option<bool>) -> RpcResult<RawMempoolWire> {
+        let snapshot = self.snapshot();
         if verbose == Some(true) {
-            return Err(invalid_params(
-                "the verbose mempool listing is not served: ask without `verbose`",
-            ));
+            return snapshot
+                .mempool_verbose()
+                .await
+                .map(RawMempoolWire::from_domain)
+                .map_err(service_error);
         }
-        Ok(self
-            .snapshot()
-            .mempool_txids()
-            .iter()
-            .map(|txid| display_hex((*txid).into()))
-            .collect())
+        Ok(RawMempoolWire::Txids(
+            snapshot
+                .mempool_txids()
+                .iter()
+                .map(|txid| display_hex((*txid).into()))
+                .collect(),
+        ))
     }
 
     async fn z_get_treestate(&self, hash_or_height: String) -> RpcResult<TreestateWire> {

@@ -385,6 +385,14 @@ impl OneShotGetMempoolMetadata for ZebraValidator {
     }
 }
 
+impl OneShotGetMempoolVerbose for ZebraValidator {
+    async fn get_mempool_verbose(
+        &self,
+    ) -> Result<Vec<rpc::MempoolEntryVerbose>, QueryError<GetMempoolVerboseError>> {
+        self.rpc.get_mempool_verbose().await
+    }
+}
+
 impl OneShotGetRawMempoolTransaction for ZebraValidator {
     async fn get_raw_mempool_transaction(
         &self,

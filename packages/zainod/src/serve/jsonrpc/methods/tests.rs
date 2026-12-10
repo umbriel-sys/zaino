@@ -510,11 +510,33 @@ async fn jsonrpc_transactions_and_the_mempool_are_the_chains() {
         ok(&rpc, "getrawmempool", json!([false])).await,
         ok(&rpc, "getrawmempool", json!([])).await
     );
-    // the verbose listing is refused, not answered in the other shape
-    assert_eq!(
-        call(&rpc, "getrawmempool", json!([true])).await,
-        Err(jsonrpsee::types::ErrorCode::InvalidParams.code())
-    );
+    // the verbose listing is the validator's, entry for entry
+    use zaino_source::OneShotGetMempoolVerbose as _;
+    let verbose = ok(&rpc, "getrawmempool", json!([true])).await;
+    let entries = chain.get_mempool_verbose().await.expect("answered");
+    assert_eq!(entries.len(), pending.len());
+    assert_eq!(verbose.as_object().expect("a map").len(), entries.len());
+    for entry in entries {
+        let fee = u64::from(entry.fee) as f64 / 1e8;
+        assert_eq!(
+            verbose[display_hex(entry.txid.into())],
+            json!({
+                "size": entry.size,
+                "fee": fee,
+                "modifiedfee": fee,
+                "time": entry.time,
+                "height": u32::from(entry.height),
+                "descendantcount": entry.descendant_count,
+                "descendantsize": entry.descendant_size,
+                "descendantfees": u64::from(entry.descendant_fees),
+                "depends": entry
+                    .depends
+                    .iter()
+                    .map(|txid| display_hex((*txid).into()))
+                    .collect::<Vec<_>>(),
+            })
+        );
+    }
     let info = ok(&rpc, "getmempoolinfo", json!([])).await;
     assert_eq!(info["size"], json!(pending.len()));
     assert_eq!(

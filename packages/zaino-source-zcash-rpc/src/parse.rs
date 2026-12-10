@@ -28,9 +28,9 @@ use incrementalmerkletree::frontier::CommitmentTree;
 use zaino_primitives::types::{
     rpc::{
         BlockDelta, BlockDeltas, BlockHeaderVerbose, BlockSubsidy, ChainTip, ChainTipStatus,
-        FundingStream, InputDelta, LocalAddress, LockboxStream, MiningInfo, NetworkEntry,
-        NetworkInfo, NodeInfo, OutputDelta, PeerInfo, PqInputDelta, PqOutputDelta, SpentInfo,
-        StandardFee, TxOut,
+        FundingStream, InputDelta, LocalAddress, LockboxStream, MempoolEntryVerbose, MiningInfo,
+        NetworkEntry, NetworkInfo, NodeInfo, OutputDelta, PeerInfo, PqInputDelta, PqOutputDelta,
+        SpentInfo, StandardFee, TxOut,
     },
     AbsoluteChainWork, AddressBalance, AddressDelta, BlockCommitments, BlockConfirmations,
     BlockHash, BlockchainInfo, CoinAddress, CompactDifficulty, ConsensusBranchId,
@@ -916,6 +916,40 @@ pub(crate) fn parse_mempool_metadata(
                 // acts on, and a validator that omits the timestamp is still
                 // giving a usable answer.
                 entry_time: opt_field(meta, "time").map(as_i64).transpose()?,
+            })
+        })
+        .collect()
+}
+
+/// Parse a `getrawmempool verbose` response whole, for serving: every field
+/// of every entry, as zebrad and Zakura write them (`fee` and `modifiedfee`
+/// in ZEC, `descendantfees` in zatoshis).
+pub(crate) fn parse_mempool_verbose(
+    value: &serde_json::Value,
+) -> Result<Vec<MempoolEntryVerbose>, ParseError> {
+    let entries = value
+        .as_object()
+        .ok_or_else(|| ParseError::unexpected("object", value))?;
+    enforce_listing_cap("verbose", entries.len())?;
+
+    entries
+        .iter()
+        .map(|(txid_hex, entry)| {
+            Ok(MempoolEntryVerbose {
+                txid: as_txid(&serde_json::Value::String(txid_hex.clone()))?,
+                size: as_u64(field(entry, "size")?)?,
+                fee: zec_to_zatoshis(as_f64(field(entry, "fee")?)?)?,
+                modified_fee: zec_to_zatoshis(as_f64(field(entry, "modifiedfee")?)?)?,
+                time: as_i64(field(entry, "time")?)?,
+                height: as_height(field(entry, "height")?)?,
+                descendant_count: as_u64(field(entry, "descendantcount")?)?,
+                descendant_size: as_u64(field(entry, "descendantsize")?)?,
+                descendant_fees: Zatoshis::new(as_u64(field(entry, "descendantfees")?)?)
+                    .map_err(|e| ParseError::Amount(e.to_string()))?,
+                depends: as_array(field(entry, "depends")?)?
+                    .iter()
+                    .map(as_txid)
+                    .collect::<Result<_, _>>()?,
             })
         })
         .collect()
@@ -1886,6 +1920,59 @@ mod tests {
 
         assert!(info.value_pools.is_empty());
         assert_eq!(info.nsm_value_balance, None);
+    }
+
+    /// The whole verbose entry, in the fields and units Zakura `d38a60ec1`
+    /// answered with for a PQ funding on a regtest (zebrad's): fees in ZEC
+    /// but `descendantfees` in zatoshis. The dependent entry is built here.
+    #[test]
+    fn verbose_mempool_is_read_whole() {
+        let parent = "e70a3e3234fc55f1956fc5ea4f3f26905b9bf2c3d8077f4a814fbfaa5824f03b";
+        let value = json!({
+            parent: {
+                "depends": [], "descendantcount": 2, "descendantfees": 280_000,
+                "descendantsize": 8_090, "fee": 0.0001, "height": 107,
+                "modifiedfee": 0.0001, "size": 172, "time": 1_796_894_035i64,
+            },
+            ASYMMETRIC_HEX: {
+                "depends": [parent], "descendantcount": 1, "descendantfees": 270_000,
+                "descendantsize": 7_918, "fee": 0.0027, "height": 107,
+                "modifiedfee": 0.0027, "size": 7_918, "time": 1_796_894_036i64,
+            },
+        });
+        let entries = parse_mempool_verbose(&value).expect("parses");
+        let funding = entries
+            .iter()
+            .find(|entry| entry.txid.to_string() == parent)
+            .expect("listed");
+        assert_eq!(
+            (
+                funding.size,
+                u64::from(funding.fee),
+                u64::from(funding.modified_fee)
+            ),
+            (172, 10_000, 10_000)
+        );
+        assert_eq!(
+            (funding.time, u32::from(funding.height)),
+            (1_796_894_035, 107)
+        );
+        assert_eq!(
+            (funding.descendant_count, funding.descendant_size),
+            (2, 8_090)
+        );
+        assert_eq!(u64::from(funding.descendant_fees), 280_000);
+        assert!(funding.depends.is_empty());
+        let spend = entries.iter().find(|entry| entry.txid != funding.txid);
+        assert_eq!(spend.expect("listed").depends, vec![funding.txid]);
+
+        // a missing field is an error, never a default
+        let mut short = value;
+        short[parent]
+            .as_object_mut()
+            .expect("an entry")
+            .remove("fee");
+        assert!(parse_mempool_verbose(&short).is_err());
     }
 
     /// The verbose listing carries far more per entry than Zaino reads. Only

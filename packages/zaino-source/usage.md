@@ -194,6 +194,11 @@ that already exist. They cannot, and each split is load-bearing:
   listing is cheap and the verbose listing is a whole-mempool walk. A consumer
   polls the first every tick and reaches for the second only when the diff shows
   additions. Folding them would make every poll pay the walk.
+- **`GetMempoolVerbose` is the same call read whole**
+  (`rpc::MempoolEntryVerbose`: size, fees, entry time and height, dependency
+  and descendant figures), for serving `getrawmempool true` to a client. The
+  mempool itself does not use it: it needs two fields, and parsing the rest
+  on every refresh would bind it to their shape.
 - **`GetRawMempoolTransaction` is separate from `GetTransaction`** because
   `GetTransaction` may be routed to a state database that has no mempool. Bytes
   assembled from one source against a listing from another are not a mempool.

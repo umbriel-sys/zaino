@@ -1,12 +1,14 @@
 //! Transactions and the mempool.
 
+use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 
-use zaino_primitives::types::rpc::TransactionVerbosity;
-use zaino_primitives::types::{BlockHash, Height, TransactionId};
+use zaino_primitives::types::rpc::{MempoolEntryVerbose, TransactionVerbosity};
+use zaino_primitives::types::{BlockHash, Height, TransactionId, Zatoshis};
 use zaino_source::{
-    GetMempoolMetadataError, GetMempoolTxidsError, GetRawMempoolTransactionError,
-    GetTransactionError, MempoolTxMeta, QueryError, TransactionAnswer,
+    GetMempoolMetadataError, GetMempoolTxidsError, GetMempoolVerboseError,
+    GetRawMempoolTransactionError, GetTransactionError, MempoolTxMeta, QueryError,
+    TransactionAnswer,
 };
 
 use super::{fault, refused};
@@ -94,6 +96,107 @@ impl zaino_source::OneShotGetMempoolMetadata for MockChain {
                 entry_time: Some(time),
             })
             .collect())
+    }
+}
+
+impl zaino_source::OneShotGetMempoolVerbose for MockChain {
+    /// zebrad's verbose listing: each transaction's size and fee, the entry
+    /// height and time of [`get_mempool_metadata`], the mempool transactions
+    /// it spends from, and its own figures summed with those of the mempool
+    /// transactions spending from it. A v7 transaction pays its stated fee;
+    /// another pays what its transparent side leaves and its pools release.
+    ///
+    /// [`get_mempool_metadata`]: zaino_source::OneShotGetMempoolMetadata::get_mempool_metadata
+    async fn get_mempool_verbose(
+        &self,
+    ) -> Result<Vec<MempoolEntryVerbose>, QueryError<GetMempoolVerboseError>> {
+        let served = self.enter("get_mempool_verbose", CallArg::None).await?;
+        let Some(tip) = served
+            .mempool_height()
+            .and_then(|height| served.at(Height::try_from(height).ok()?))
+        else {
+            return refused(GetMempoolVerboseError::Unavailable);
+        };
+        let (height, time) = (tip.height(), i64::from(tip.block.header.time));
+        let mempool = served.mempool();
+        let chain = served
+            .best_chain()
+            .flat_map(|block| block.block.transactions());
+        let values: HashMap<_, i128> = chain
+            .chain(mempool.iter().map(|(tx, _)| tx))
+            .flat_map(|tx| {
+                tx.transparent
+                    .coins()
+                    .map(|(index, coin)| ((tx.txid, index), i128::from(u64::from(coin.value()))))
+            })
+            .collect();
+        let pending: HashSet<TransactionId> = mempool.iter().map(|(tx, _)| tx.txid).collect();
+
+        // each transaction's size, fee and the mempool transactions it spends
+        let mut own = Vec::with_capacity(mempool.len());
+        for (tx, bytes) in &mempool {
+            let txid = tx.txid;
+            let bytes = bytes
+                .as_ref()
+                .ok_or_else(|| fault(format!("mempool transaction {txid} has no bytes")))?;
+            let spends = || {
+                tx.transparent
+                    .inputs
+                    .iter()
+                    .chain(&tx.transparent.pq_inputs)
+            };
+            let fee = match &tx.v7 {
+                Some(v7) => v7.fee_paid().map_err(|e| fault(format!("{txid}: {e}")))?,
+                None => {
+                    let mut paid: i128 = tx.transparent.coins().fold(0, |paid, (_, coin)| {
+                        paid - i128::from(u64::from(coin.value()))
+                    });
+                    for input in spends() {
+                        paid += values
+                            .get(&(input.prev_txid, input.prev_index))
+                            .ok_or_else(|| fault(format!("{txid} spends an unknown output")))?;
+                    }
+                    paid += i128::from(tx.sapling.value_balance.as_i64())
+                        + i128::from(tx.orchard.value_balance.as_i64())
+                        + i128::from(tx.ironwood.value_balance.as_i64());
+                    u64::try_from(paid)
+                        .ok()
+                        .and_then(|paid| Zatoshis::new(paid).ok())
+                        .ok_or_else(|| fault(format!("{txid} pays a fee of {paid}")))?
+                }
+            };
+            let mut depends = Vec::new();
+            for input in spends() {
+                if pending.contains(&input.prev_txid) && !depends.contains(&input.prev_txid) {
+                    depends.push(input.prev_txid);
+                }
+            }
+            own.push((txid, bytes.len() as u64, fee, depends));
+        }
+
+        let mut entries = Vec::with_capacity(own.len());
+        for (txid, size, fee, depends) in &own {
+            let (mut count, mut sizes, mut fees) = (1u64, *size, u64::from(*fee));
+            for (_, size, fee, _) in own.iter().filter(|(_, _, _, on)| on.contains(txid)) {
+                count += 1;
+                sizes += size;
+                fees += u64::from(*fee);
+            }
+            entries.push(MempoolEntryVerbose {
+                txid: *txid,
+                size: *size,
+                fee: *fee,
+                modified_fee: *fee,
+                time,
+                height,
+                descendant_count: count,
+                descendant_size: sizes,
+                descendant_fees: Zatoshis::new(fees)
+                    .map_err(|e| fault(format!("{txid}: descendant fees: {e}")))?,
+                depends: depends.clone(),
+            });
+        }
+        Ok(entries)
     }
 }
 

@@ -248,6 +248,7 @@ mod get {
         let missing = format!("[\"{txid}\", 99]");
         let output = assert_rpc_parity("gettxout", &missing, vrpc, &irpc, &[]).await?;
         assert!(output.is_null());
+        assert_rpc_parity("getrawmempool", "[true]", vrpc, &irpc, &[]).await?;
         Ok(())
     }
 

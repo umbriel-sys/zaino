@@ -269,6 +269,10 @@ is absent when the validator reports none; so is Zakura's signed
 `nsmValueBalanceZat` in `getblockchaininfo`. A `getblock` verbosity the
 validator refuses is −8 `invalid verbosity value`, as the validator words it.
 
+`getrawmempool` lists Zaino's own mempool; `getrawmempool true` is the
+validator's verbose listing of its own, which can be a moment ahead of or
+behind it.
+
 `getrawtransaction` is the validator's answer at either verbosity for a
 transaction Zaino's state knows: mined on the best chain, in a side-chain
 block (verbose: `height` −1, `confirmations` 0, as zebrad) or listed in the

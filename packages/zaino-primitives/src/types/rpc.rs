@@ -41,6 +41,7 @@ mod block_deltas;
 mod block_header;
 mod block_subsidy;
 mod chain_tip;
+mod mempool_entry;
 mod mining_info;
 mod network_info;
 mod node_info;
@@ -58,6 +59,7 @@ pub use block_deltas::{
 pub use block_header::{BlockHeaderVerbose, HeaderDisplay};
 pub use block_subsidy::{BlockSubsidy, FundingStream, LockboxStream};
 pub use chain_tip::{ChainTip, ChainTipStatus};
+pub use mempool_entry::MempoolEntryVerbose;
 pub use mining_info::MiningInfo;
 pub use network_info::{LocalAddress, NetworkEntry, NetworkInfo};
 pub use node_info::NodeInfo;

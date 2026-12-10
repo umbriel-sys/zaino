@@ -159,6 +159,8 @@ async fn a_pq_coin_is_funded_spent_and_served() -> Result<()> {
         funded.txid_hex()
     );
     in_mempool(&zaino, &funded.txid_hex()).await?;
+    let listed = assert_rpc_parity("getrawmempool", "[true]", node, &zaino, &[]).await?;
+    assert_eq!(listed[funded.txid_hex()]["descendantfees"], json!(funded.fee));
     let mut pending = zainod
         .grpc()
         .get_mempool_tx(GetMempoolTxRequest {
