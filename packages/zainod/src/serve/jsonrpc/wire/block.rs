@@ -330,12 +330,27 @@ fn input(input: &InputVerbose) -> Result<Value> {
 
 /// A `pqvin` entry (ZIP 273): its script has no disassembly.
 fn pq_input(input: &PqInputVerbose) -> Value {
-    json!({
+    let mut object = json!({
         "txid": display(input.txid.into()),
         "vout": input.vout,
         "scriptSig": { "hex": hex::encode(&input.script_sig) },
         "sequence": input.sequence,
-    })
+    });
+    if let (Some(prevout), Value::Object(object)) = (&input.prevout, &mut object) {
+        object.insert(
+            "prevout".to_owned(),
+            json!({
+                "generated": prevout.generated,
+                "height": u32::from(prevout.height),
+                "value": zec(prevout.value),
+                "parameterSet": prevout.parameter_set,
+                "format": prevout.format,
+                "scheme": prevout.scheme,
+                "commitment": hex::encode(prevout.commitment),
+            }),
+        );
+    }
+    object
 }
 
 /// A `pqvout` entry (ZIP 273).
@@ -569,4 +584,40 @@ fn hex_value(bytes: impl AsRef<[u8]>) -> Value {
 #[allow(clippy::cast_precision_loss)]
 fn signed_zec(value: SignedZatoshis) -> f64 {
     i64::from(value) as f64 / 100_000_000.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zaino_primitives::types::{rpc::PqPrevoutVerbose, Height, Zatoshis};
+
+    /// A `pqvin` entry carries the spent PQ output at verbosity 3, shaped as
+    /// zebra's draft (`06e4fa33`) serves it, and has none below it.
+    #[test]
+    fn a_pq_input_carries_its_prevout() {
+        let input = |prevout| PqInputVerbose {
+            txid: [0x22; 32].into(),
+            vout: 1,
+            script_sig: vec![0xab],
+            sequence: 7,
+            prevout,
+        };
+        let spent = PqPrevoutVerbose {
+            generated: false,
+            height: Height::try_from(108).expect("in range"),
+            value: Zatoshis::new(100_000_000).expect("in range"),
+            parameter_set: "bonsai".into(),
+            format: 0,
+            scheme: 1,
+            commitment: [0x33; 32],
+        };
+        assert_eq!(
+            pq_input(&input(Some(Box::new(spent))))["prevout"],
+            json!({
+                "commitment": "33".repeat(32), "format": 0, "generated": false,
+                "height": 108, "parameterSet": "bonsai", "scheme": 1, "value": 1.0,
+            })
+        );
+        assert!(pq_input(&input(None)).get("prevout").is_none());
+    }
 }

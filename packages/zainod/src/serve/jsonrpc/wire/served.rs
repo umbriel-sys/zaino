@@ -137,6 +137,8 @@ pub struct BlockchainInfoWire {
     value_pools: Vec<ValuePoolWire>,
     #[serde(rename = "nsmValueBalance", skip_serializing_if = "Option::is_none")]
     nsm_value_balance: Option<ValuePoolWire>,
+    #[serde(rename = "nsmValueBalanceZat", skip_serializing_if = "Option::is_none")]
+    nsm_value_balance_zat: Option<i64>,
     upgrades: indexmap::IndexMap<String, UpgradeWire>,
     consensus: ConsensusWire,
     headers: u32,
@@ -187,6 +189,7 @@ impl BlockchainInfoWire {
             chain_supply: ValuePoolWire::chain_supply(&info.chain_supply),
             value_pools,
             nsm_value_balance: info.nsm_value_balance.as_ref().map(ValuePoolWire::reported),
+            nsm_value_balance_zat: info.nsm_value_balance_zat.map(i64::from),
             upgrades,
             consensus: ConsensusWire {
                 chain_tip: format!("{:08x}", u32::from(info.consensus.chain_tip)),
@@ -739,6 +742,7 @@ mod tests {
                 unmonitored("ironwood"),
             ],
             nsm_value_balance: Some(pool("nsm", 13, None)),
+            nsm_value_balance_zat: None,
             upgrades: vec![
                 NetworkUpgradeInfo {
                     branch_id: ConsensusBranchId::new(0x76b8_09bb),
@@ -850,6 +854,22 @@ mod tests {
             json!(format!("{}2a", "00".repeat(31))),
             "Zaino's own wins"
         );
+    }
+
+    /// Zakura's signed NSM counter is served where the validator reports
+    /// it, and is absent where it does not (zebrad).
+    #[test]
+    fn the_signed_nsm_counter_is_the_validators() {
+        let rendered = |zats: Option<i64>| {
+            let info = BlockchainInfo {
+                nsm_value_balance_zat: zats
+                    .map(|zats| SignedZatoshis::try_new(zats).expect("in range")),
+                ..blockchain_info()
+            };
+            json_of(&BlockchainInfoWire::from_domain(info, None))
+        };
+        assert_eq!(rendered(Some(-7))["nsmValueBalanceZat"], json!(-7));
+        assert!(rendered(None).get("nsmValueBalanceZat").is_none());
     }
 
     /// `valuePools` is the validator's list: every pool it reports, in its

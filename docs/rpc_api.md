@@ -70,6 +70,18 @@ Shapes and codes follow zebrad 7.
 
 A method the validator does not answer is −32601.
 
+Where Zaino answers differently from the validator, by design:
+
+- `chainwork` (`getblockchaininfo`, `getblockheader`): Zaino's own
+  cumulative work. zebrad and Zakura report a placeholder `0` in
+  `getblockchaininfo` and none in `getblockheader`.
+- `getmempoolinfo.usage`: the memory of Zaino's own mempool.
+- `getrawmempool true`: the verbose listing is not served: refused as invalid
+  parameters.
+- `getchaintips`, `getblockhashes`, `getblockdeltas`, `getaddressdeltas`,
+  `getspentinfo`, `gettxoutsetinfo`: served by Zaino where the validator has
+  no such method.
+
 ## NU8: v7 transactions and PQ transparent coins
 
 Draft: ZIP 248 (v7 transactions), ZIP 273 (PQ transparent coins) and the
@@ -103,7 +115,9 @@ spends only a legacy output, a PQ input only a PQ output.
 | `getspentinfo` (Zaino's own) | `index` is the spending input's place in its own list, and `inputList: "pqvin"` says it is a PQ input; absent for a legacy spender |
 | `gettxoutsetinfo` (Zaino's own) | PQ coins count in `transactions`, `txouts` and `total_amount`; each adds 78 bytes to `bytes_serialized` and is hashed under its own tag |
 | `gettxout` | The validator's answer, which is `null` for every PQ output: `null` does not mean spent. Use `getspentinfo` |
-| `getblockchaininfo` | The value pools the validator reports, in its order (Zakura adds `fdldf`), and `nsmValueBalance`. Zakura's extra top-level `nsmValueBalanceZat` is not served: the same amount is `nsmValueBalance.chainValueZat` |
+| `getblockchaininfo` | The value pools the validator reports, in its order (Zakura adds `fdldf`), `nsmValueBalance`, and Zakura's signed `nsmValueBalanceZat` where the validator reports it (zebrad has no such field) |
+| `getblock` (verbosity 3) | The validator's `prevout` on each `pqvin` entry (`generated`, `height`, `value`, `parameterSet`, `format`, `scheme`, `commitment`), as zebra's draft serves it. Zakura serves no verbosity 3: −8 `invalid verbosity value`, from Zaino as from the node |
+| `z_gettreestate` (Zaino's own) | zebrad's shape: a pool with no tree at the block is left out. Zakura lists Ironwood with empty `commitments` before its activation; Zaino does not |
 
 No validator serves `getaddressdeltas`, `getblockdeltas`, `getspentinfo` or
 `gettxoutsetinfo` past NU8, so these four have no validator to fall back to

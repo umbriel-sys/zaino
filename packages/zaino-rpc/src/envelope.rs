@@ -19,7 +19,7 @@ pub(crate) fn build_request(method: &str, params: Vec<Value>, id: i64) -> Value 
 /// Parse a JSON-RPC 2.0 response body.
 ///
 /// Returns the `result` field on success. Returns an `RpcError` if
-/// the response contains an error object or a null result.
+/// the response contains an error object, or neither member.
 pub(crate) fn parse_response(body: &[u8]) -> Result<ResponseOutcome, RpcError> {
     let envelope: RpcResponseEnvelope = serde_json::from_slice(body).map_err(RpcError::Json)?;
 
@@ -54,8 +54,15 @@ pub(crate) enum ResponseOutcome {
 struct RpcResponseEnvelope {
     #[allow(dead_code)]
     id: Value,
+    #[serde(default, deserialize_with = "present")]
     result: Option<Value>,
     error: Option<RpcErrorObject>,
+}
+
+/// A `result` member that is there, `null` included: `null` is an answer
+/// (`ping`, `gettxout` for an output that is not unspent).
+fn present<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Value>, D::Error> {
+    <Value as serde::Deserialize>::deserialize(deserializer).map(Some)
 }
 
 /// JSON-RPC error object within the envelope.
@@ -101,8 +108,17 @@ mod tests {
     }
 
     #[test]
-    fn parse_null_result_without_error_is_err() {
+    fn a_null_result_is_an_answer() {
         let body = br#"{"id":1,"jsonrpc":"2.0","result":null}"#;
+        match parse_response(body).expect("valid") {
+            ResponseOutcome::Success(v) => assert_eq!(v, Value::Null),
+            ResponseOutcome::RpcError { .. } => panic!("expected success"),
+        }
+    }
+
+    #[test]
+    fn a_response_with_neither_member_is_err() {
+        let body = br#"{"id":1,"jsonrpc":"2.0"}"#;
         assert!(matches!(parse_response(body), Err(RpcError::NullResult)));
     }
 

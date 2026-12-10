@@ -1110,6 +1110,12 @@ pub(crate) fn parse_blockchain_info(
         nsm_value_balance: opt_field(value, "nsmValueBalance")
             .map(parse_value_pool)
             .transpose()?,
+        nsm_value_balance_zat: opt_field(value, "nsmValueBalanceZat")
+            .map(|zats| {
+                SignedZatoshis::try_new(as_i64(zats)?)
+                    .map_err(|e| ParseError::Amount(e.to_string()))
+            })
+            .transpose()?,
         upgrades: parse_upgrades(opt_field(value, "upgrades"))?,
         consensus: ConsensusBranchIds {
             chain_tip: parse_branch_id(field(consensus, "chaintip")?)?,
@@ -1731,12 +1737,14 @@ mod tests {
                 { "id": "ironwood", "chainValueZat": 5u64, "monitored": true },
             ],
             "nsmValueBalance": { "id": "nsm", "chainValueZat": 6u64, "monitored": true },
+            "nsmValueBalanceZat": -7,
             "consensus": { "chaintip": "00000000", "nextblock": "00000000" },
         }))
         .expect("a well-formed getblockchaininfo parses");
 
         let nsm = info.nsm_value_balance.as_ref().expect("the NSM entry");
         assert_eq!((nsm.id.as_str(), u64::from(nsm.chain_value)), ("nsm", 6));
+        assert_eq!(info.nsm_value_balance_zat.map(i64::from), Some(-7));
 
         assert_eq!(
             info.value_pools

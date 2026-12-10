@@ -135,16 +135,17 @@ impl<S: ServiceSource> ServiceSnapshot<S> {
         let Some(hash) = self.pinned(at).await? else {
             return Ok(None);
         };
-        found(
-            self.source.get_block_verbose_by_hash(hash, verbosity).await,
-            |error| {
-                matches!(
-                    error,
-                    GetBlockVerboseError::BlockNotFound(_)
-                        | GetBlockVerboseError::HeightNotFound(_)
-                )
-            },
-        )
+        match self.source.get_block_verbose_by_hash(hash, verbosity).await {
+            Ok(block) => Ok(Some(block)),
+            Err(QueryError::Domain(
+                GetBlockVerboseError::BlockNotFound(_) | GetBlockVerboseError::HeightNotFound(_),
+            )) => Ok(None),
+            // worded as the validators word it
+            Err(QueryError::Domain(GetBlockVerboseError::VerbosityRefused(_))) => Err(
+                ServiceError::InvalidParameter("invalid verbosity value".to_owned()),
+            ),
+            Err(error) => Err(ServiceError::from_query(error)),
+        }
     }
 
     /// The validator's `getrawtransaction` answer at `verbosity`, for a

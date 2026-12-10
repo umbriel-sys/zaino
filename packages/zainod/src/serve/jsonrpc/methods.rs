@@ -155,9 +155,9 @@ trait ZainoRpc {
         verbose: Option<bool>,
     ) -> RpcResult<GetBlockHeader>;
 
-    /// The mempool's transaction ids.
+    /// The mempool's transaction ids. The verbose listing is not served.
     #[method(name = "getrawmempool")]
-    async fn get_raw_mempool(&self) -> RpcResult<Vec<String>>;
+    async fn get_raw_mempool(&self, verbose: Option<bool>) -> RpcResult<Vec<String>>;
 
     /// A block's note commitment trees.
     #[method(name = "z_gettreestate")]
@@ -541,7 +541,12 @@ impl<S: ServiceSource + 'static> ZainoRpcServer for JsonRpcMethods<S> {
         header.ok_or_else(|| block_not_in_best_chain(at))
     }
 
-    async fn get_raw_mempool(&self) -> RpcResult<Vec<String>> {
+    async fn get_raw_mempool(&self, verbose: Option<bool>) -> RpcResult<Vec<String>> {
+        if verbose == Some(true) {
+            return Err(invalid_params(
+                "the verbose mempool listing is not served: ask without `verbose`",
+            ));
+        }
         Ok(self
             .snapshot()
             .mempool_txids()

@@ -506,6 +506,15 @@ async fn jsonrpc_transactions_and_the_mempool_are_the_chains() {
         listed,
         pending.iter().map(|(txid, _)| txid.clone()).collect()
     );
+    assert_eq!(
+        ok(&rpc, "getrawmempool", json!([false])).await,
+        ok(&rpc, "getrawmempool", json!([])).await
+    );
+    // the verbose listing is refused, not answered in the other shape
+    assert_eq!(
+        call(&rpc, "getrawmempool", json!([true])).await,
+        Err(jsonrpsee::types::ErrorCode::InvalidParams.code())
+    );
     let info = ok(&rpc, "getmempoolinfo", json!([])).await;
     assert_eq!(info["size"], json!(pending.len()));
     assert_eq!(

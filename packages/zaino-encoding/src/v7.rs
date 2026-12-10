@@ -51,8 +51,8 @@ const PQ_OUTPUT_LEN: usize = 42;
 /// `lockboxId` and value.
 const MIN_DEPOSIT_LEN: usize = 9;
 const MINER_SIGNAL_LEN: usize = 2;
-/// `sizeSighashInfo` and the signature.
-const MIN_SIGNATURE_LEN: usize = 65;
+/// `sizeSighashInfo`, the sighash variant and the signature.
+const MIN_SIGNATURE_LEN: usize = 66;
 
 /// `sizeProofsOrchard` is `2720 + 2272 * nActionsOrchard`.
 const ORCHARD_PROOF_BASE_LEN: usize = 2720;
@@ -281,7 +281,7 @@ fn read_transparent_auth<'a>(
     }
     // legacy records, then PQ records, each list in its inputs' order
     for input in raw.inputs.iter_mut().chain(raw.pq_inputs.iter_mut()) {
-        input.sighash_info = Some(r.var_bytes()?);
+        input.sighash_info = Some(read_sighash_info(r)?);
         input.script = Some(r.var_bytes()?);
     }
     Ok(())
@@ -367,9 +367,24 @@ fn read_counted<'a, T>(
     read_each(r, count, read)
 }
 
+/// A `sighashInfo` of a transparent, Sapling, Orchard or Ironwood bundle at
+/// variant 0 (ZIP 248, bundle-aware parsing rules 2 and 3): it names a
+/// sighash variant, and variant 0 carries no associated data. Another
+/// variant is read as it stands.
+fn read_sighash_info<'a>(r: &mut Reader<'a>) -> Result<&'a [u8], DecodeError> {
+    let info = r.var_bytes()?;
+    match info {
+        [] => Err(DecodeError::EmptySighashInfo),
+        [0, associated @ ..] if !associated.is_empty() => {
+            Err(DecodeError::SighashAssociatedData(associated.len()))
+        }
+        _ => Ok(info),
+    }
+}
+
 fn read_signature<'a>(r: &mut Reader<'a>) -> Result<RawSignature<'a>, DecodeError> {
     Ok(RawSignature {
-        sighash_info: Some(r.var_bytes()?),
+        sighash_info: Some(read_sighash_info(r)?),
         signature: r.take(SIGNATURE_LEN)?,
     })
 }

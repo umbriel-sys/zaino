@@ -449,6 +449,7 @@ fn pq_input(input: &RawInput<'_>) -> Result<PqInputVerbose, RenderError> {
         vout: input.prev_index,
         script_sig: script.to_vec(),
         sequence: input.sequence,
+        prevout: None,
     })
 }
 

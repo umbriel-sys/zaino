@@ -93,7 +93,7 @@ and version) and mine across NU8 at 106.
 
 The crate's signer builds v7 transactions with `zaino-encoding`'s encoder
 and signs PQ inputs with the published `zpq-blake2-160` crate, pinned to the
-release Zakura uses. `pq-sign` is the same signer on the command line, for a
+release Zakura and zebra's draft both use. `pq-sign` is the same signer on the command line, for a
 run by hand against any regtest node whose coinbases pay the `OP_TRUE`
 address:
 
@@ -103,10 +103,9 @@ cargo run -p zakura --bin pq-sign -- fund 1 <txid> <index> <coin zatoshis> <pq z
 cargo run -p zakura --bin pq-sign -- spend 1 <txid> <index> <coin zatoshis>
 ```
 
-The PQ drafts disagree on the signature: zebra's draft branch uses a later
-`zpq-blake2-160` release and another signing context than Zakura, so a spend
-signed here is valid on Zakura only. Funding needs no signature and works on
-both.
+A spend signed here is valid on Zakura main (`606c3aff4` and later) and on
+zebra's PQ draft: both sign under ZIP 273's fixed context. An older Zakura
+build signs under a per-network context and refuses it.
 
 ## Parallelism
 

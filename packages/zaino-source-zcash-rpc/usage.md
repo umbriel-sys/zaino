@@ -95,7 +95,9 @@ hide a Zaino bug as a silent not-found. It is safe on the methods using
 `absent_or_fetch` because **every parameter there is rendered from a domain
 type**: a `Height` is always a decimal `u32`, a `BlockHash` always exactly 64
 hex characters, and the verbosity arguments are literals in the file. A
-malformed parameter cannot arise.
+malformed parameter cannot arise. One `-8` is not absence: verbose `getblock`
+answering `invalid verbosity value` is `VerbosityRefused` (Zakura serves no
+verbosity 3).
 
 The address-keyed methods are the exception, and take `-5` only. There, `-8`
 means the *request envelope* was wrong — a bad range, a missing field — which is

@@ -223,6 +223,13 @@ pub enum DecodeError {
     /// v7 transparent authorizing data without an input of either kind.
     #[error("transparent authorizing data without inputs")]
     TransparentAuthWithoutInputs,
+    /// A v7 `sighashInfo` of no bytes: it names no sighash variant.
+    #[error("empty sighashInfo")]
+    EmptySighashInfo,
+    /// A v7 `sighashInfo` of sighash variant 0 with associated data, which
+    /// that variant does not have.
+    #[error("sighash variant 0 with {0} bytes of associated data")]
+    SighashAssociatedData(usize),
     /// A PQ input naming the null outpoint.
     #[error("PQ input names the null outpoint")]
     PqNullOutpoint,

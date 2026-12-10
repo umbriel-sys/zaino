@@ -1684,6 +1684,7 @@ impl zaino_source::OneShotGetBlockchainInfo for ZebraReadStateAdapter {
             chain_supply,
             value_pools,
             nsm_value_balance: Some(nsm_value_balance),
+            nsm_value_balance_zat: None,
             upgrades,
             consensus: ConsensusBranchIds {
                 chain_tip: branch_at(height),

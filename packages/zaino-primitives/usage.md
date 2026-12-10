@@ -100,7 +100,9 @@ use zaino_primitives::types::rpc::{BlockDeltas, MiningInfo, NodeInfo, PeerInfo};
   `getblock`'s transaction object.
 - `types::BlockVerbose` — the validator's verbose `getblock` answer, every
   field, its transactions as ids or `TransactionVerbose` objects per the
-  asked `BlockVerbosity` (1, 2, or 3 with prevouts and fees).
+  asked `BlockVerbosity` (1, 2, or 3 with prevouts and fees; a PQ input's
+  prevout is a `PqPrevoutVerbose`). `BlockchainInfo::nsm_value_balance_zat`
+  is Zakura's signed NSM counter, `None` from a validator without the field.
 
 ### Bytes are allowed; JSON is not
 

@@ -65,9 +65,9 @@ has NU6 at 1 and NU6.1 and NU6.2 at 2.
 `subsidy_tests` holds the schedule to zebra-chain's own functions, runs
 zebra's subsidy and miner-fee consensus checks on the builder's blocks, and
 pins the coinbases and lockbox pools zebrad 7.3.0 and Zakura mined on
-Regtest with the same schedule. NSM reissuance is not modelled: a
-block past the third halving of a schedule with NU7 is a panic, and its
-subsidy a fault. `undefined_pq_pair_transaction` is a v7 transaction
+Regtest with the same schedule. NSM reissuance (ZIP 237) never starts on
+these schedules, by zebra's own rule, at any height.
+`undefined_pq_pair_transaction` is a v7 transaction
 with a PQ output no upgrade defines, for a decoder's refusal. The `Full`
 check stops at v6: zebra 7.3.0 parses no v7.
 
@@ -104,7 +104,9 @@ tree, unhashed.
 `BlockSpec::seeded` gives a branch distinct
 hashes; `next_block` builds one block on any parent. `NodeFacts` holds what a
 node reports about itself (network, schedule and lockbox streams, version,
-peers, fees). A `MockChain::new` over blocks built on a schedule takes that
+peers, fees). `NodeFacts.network` chooses how addresses and the chain's name
+are written and nothing else: whatever it says, the chain follows the
+Regtest rules above on its own schedule, as a configured test network does. A `MockChain::new` over blocks built on a schedule takes that
 schedule's `upgrades()` and `lockbox_streams()` in its facts, as
 `ChainBuilder::build` sets them.
 

@@ -1,0 +1,71 @@
+[[changes]]
+crate = "zaino-rpc"
+kind = "fix"
+description = """
+A `null` result is an answer, returned as `Value::Null`. It was refused as \
+`NullResult`, so `ping` and `gettxout` for an output that is not unspent \
+failed with −32603 against every validator. `NullResult` is now a response \
+with neither a `result` nor an `error` member."""
+
+[[changes]]
+crate = "zaino-source"
+kind = "breaking"
+description = """
+`GetBlockVerboseError::VerbosityRefused`: the validator does not serve the \
+verbosity asked (Zakura has no verbosity 3)."""
+migration = "Add an arm for `VerbosityRefused` where the error is matched exhaustively."
+
+[[changes]]
+crate = "zaino-source-zcash-rpc"
+kind = "fix"
+description = """
+Verbose `getblock` answering `invalid verbosity value` is \
+`VerbosityRefused`, not a missing block. `getblockchaininfo` reads Zakura's \
+`nsmValueBalanceZat`, and a verbosity 3 `pqvin` entry's `prevout` is read."""
+
+[[changes]]
+crate = "zaino-primitives"
+kind = "breaking"
+description = """
+`BlockchainInfo::nsm_value_balance_zat` (Zakura's signed NSM counter) and \
+`PqInputVerbose::prevout` (`PqPrevoutVerbose`, verbosity 3) are new fields."""
+migration = "Set both where the types are built: `None` for a validator that reports neither."
+
+[[changes]]
+crate = "zaino-service"
+kind = "fix"
+description = """
+`block_verbose` answers a verbosity the validator refuses as \
+`InvalidParameter("invalid verbosity value")`. It answered `None`, a missing \
+block."""
+
+[[changes]]
+crate = "zainod"
+kind = "fix"
+description = """
+Found by comparing every method with Zakura and with zebra's PQ draft: \
+`ping` and `gettxout` no longer fail where the validator answers `null`; \
+`getblock` at a verbosity the validator refuses is −8 `invalid verbosity \
+value`, not `block height not in best chain`; `getblockchaininfo` serves \
+Zakura's `nsmValueBalanceZat`; verbosity 3 serves the `prevout` of a `pqvin` \
+entry."""
+
+[[changes]]
+crate = "zaino-source-mock"
+kind = "breaking"
+description = """
+The subsidy is answered at every height: NSM reissuance (ZIP 237) never \
+starts on the mock's schedules, by zebra's rule, so the refusal from the \
+third halving is gone, and `SubsidyError::Reissuance` with it."""
+migration = "Drop the `Reissuance` arm."
+
+[[changes]]
+crate = "zaino-encoding"
+kind = "breaking"
+description = """
+The v7 decoder enforces ZIP 248's bundle-aware parsing rules 2 and 3, added \
+to the ZIP on 2026-12-09: a `sighashInfo` of no bytes is \
+`DecodeError::EmptySighashInfo`, and one of sighash variant 0 with \
+associated data is `DecodeError::SighashAssociatedData`. Another variant is \
+read as it stands."""
+migration = "Add arms for the two variants where `DecodeError` is matched exhaustively."

@@ -467,6 +467,8 @@ impl zaino_source::OneShotGetBlockchainInfo for MockChain {
             chain_supply: supply,
             value_pools: balances,
             nsm_value_balance: nsm,
+            // zebrad has no such field
+            nsm_value_balance_zat: None,
             upgrades,
             consensus: ConsensusBranchIds {
                 chain_tip: branch(&facts.upgrades, Some(height)),
@@ -689,8 +691,7 @@ impl zaino_source::OneShotPing for MockChain {
 impl zaino_source::OneShotGetBlockSubsidy for MockChain {
     /// The schedule's subsidy at any height, split as zebrad's
     /// `getblocksubsidy` splits it; Zakura lists the FDLDF lockbox after the
-    /// deferred one. A fault from the NSM reissuance height, which the mock
-    /// does not model.
+    /// deferred one.
     async fn get_block_subsidy(
         &self,
         height: Height,

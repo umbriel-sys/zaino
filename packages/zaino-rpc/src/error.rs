@@ -52,8 +52,8 @@ pub enum RpcError {
         max_in_flight: usize,
     },
 
-    /// Server returned null result without an error object.
-    #[error("null result without error")]
+    /// The response has neither a `result` nor an `error` member.
+    #[error("response has neither a result nor an error")]
     NullResult,
 
     /// The response body exceeded the size this client is willing to buffer,

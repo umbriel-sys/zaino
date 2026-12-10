@@ -125,6 +125,27 @@ pub struct PqInputVerbose {
     pub script_sig: Vec<u8>,
     /// The sequence number.
     pub sequence: u32,
+    /// The spent PQ output (verbosity 3).
+    pub prevout: Option<Box<PqPrevoutVerbose>>,
+}
+
+/// The PQ output a PQ input spends (verbosity 3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PqPrevoutVerbose {
+    /// Whether a coinbase transaction created it.
+    pub generated: bool,
+    /// The height of the block that created it.
+    pub height: Height,
+    /// Its value.
+    pub value: Zatoshis,
+    /// The validator's name for the format and scheme pair (`bonsai`).
+    pub parameter_set: String,
+    /// The format byte.
+    pub format: u8,
+    /// The scheme byte.
+    pub scheme: u8,
+    /// The commitment to the spending script.
+    pub commitment: [u8; 32],
 }
 
 /// A PQ transparent output (`pqvout`).

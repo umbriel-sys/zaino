@@ -5,9 +5,10 @@
 //! the published `zpq-blake2-160` crate. Transactions are encoded with
 //! `zaino-encoding`'s v7 encoder.
 //!
-//! Two draft parameters follow Zakura main (`d38a60ec1`), where the drafts
-//! disagree (plan 4.12): the commitment hash is BLAKE2b-256 personalized
-//! `ZcashIP273Script`, and no hash-type byte follows a PQ signature.
+//! As ZIP 273, Zakura main (`606c3aff4`) and zebra's draft (`3743261d`) have
+//! it: the commitment hash is BLAKE2b-256 personalized `ZcashIP273Script`,
+//! the signature is over the input's digest under the fixed context
+//! `ZcashT`, and no hash-type byte follows it.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -25,9 +26,8 @@ const SIGHASH_INFO: [u8; 1] = [0];
 const OP_CHECKPQSIG: u8 = 0xba;
 /// The commitment hash's personalization (ZIP 273 head and Zakura main).
 const COMMITMENT_PERSONAL: &[u8; 16] = b"ZcashIP273Script";
-/// The context a regtest Bonsai signature is bound to: the network, then
-/// the output's format and scheme.
-const SIGNING_CONTEXT: &[u8] = b"ZCASH/PQ/OUT/regtest\x00\x01";
+/// The context every PQ transparent signature is made under (ZIP 273).
+const SIGNING_CONTEXT: &[u8] = b"ZcashT";
 /// ZIP 317's marginal fee.
 const MARGINAL_FEE: u64 = 5_000;
 
@@ -212,10 +212,10 @@ impl PqSigner {
         // the id covers no input script, so the placeholder's is the final one
         let txid = RawTransaction::parse(&unsigned)?.txid()?;
         let digest = pq_signature_digest(&txid, coin, self.commitment(), u32::MAX, 0);
-        let mut message = vec![u8::try_from(SIGNING_CONTEXT.len())?];
-        message.extend(SIGNING_CONTEXT);
-        message.extend(digest);
-        let signature = self.key.sign(&message);
+        let signature = self
+            .key
+            .sign(&digest, SIGNING_CONTEXT)
+            .map_err(|error| anyhow::anyhow!("the PQ signature: {error:?}"))?;
         let built = Built::new(build(fee, &signature)?, fee)?;
         ensure!(built.txid == txid, "signing changed the transaction id");
         Ok(built)
@@ -321,12 +321,10 @@ mod tests {
         // PUSHDATA2, the signature, then the pushed body
         let signature = &script[3..3 + SIGNATURE_BYTES];
         let digest = pq_signature_digest(&spent.txid, coin, signer.commitment(), u32::MAX, 0);
-        let mut message = vec![SIGNING_CONTEXT.len() as u8];
-        message.extend(SIGNING_CONTEXT);
-        message.extend(digest);
         assert!(zpq_blake2_160::verify(
             &signer.key.public_key(),
-            &message,
+            &digest,
+            SIGNING_CONTEXT,
             signature
         ));
         assert!(spent.fee >= 2 * MARGINAL_FEE);

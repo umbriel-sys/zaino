@@ -8,8 +8,12 @@
 //! activation block disburses from the deferred lockbox (ZIP 271), which
 //! Zakura requires of every network.
 //!
-//! NSM reissuance (ZIP 234) is not modelled: it starts after the third
-//! halving of a schedule with NU7, and a subsidy from there is refused.
+//! NSM reissuance (ZIP 237) never starts on these schedules. It starts where
+//! the reference subsidy, 1,375 ten-billionths of the unissued supply, falls
+//! below the scheduled one after the third halving; here the unissued
+//! supply stays near 21 million ZEC (reference about 2.88 ZEC) and the
+//! scheduled subsidy is by then at most 1.5625 ZEC. `subsidy_tests` holds
+//! this against zebra's own rule.
 
 use zaino_primitives::types::TransparentAddress;
 
@@ -25,18 +29,10 @@ const POST_BLOSSOM_SPACING: u64 = 75;
 const POST_NU7_SPACING: u64 = 25;
 /// A funding stream's share is in hundredths.
 const STREAM_DENOMINATOR: u64 = 100;
-/// The halving after which a schedule with NU7 reissues.
-const REISSUANCE_HALVING: u32 = 3;
 
 /// Why the mock states no subsidy or claim.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SubsidyError {
-    /// The height is past the third halving of a schedule with NU7, where
-    /// the subsidy depends on the NSM balance.
-    Reissuance {
-        /// The height asked.
-        height: u32,
-    },
     /// No founders' address is defined for the height.
     FoundersAddress {
         /// The height asked.
@@ -51,10 +47,6 @@ pub enum SubsidyError {
 impl core::fmt::Display for SubsidyError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            Self::Reissuance { height } => write!(
-                f,
-                "height {height} is past the third halving with NU7: NSM reissuance is not modelled"
-            ),
             Self::FoundersAddress { height } => {
                 write!(f, "no founders' address for height {height}")
             }
@@ -107,9 +99,6 @@ pub(crate) fn halving(activations: &Activations, height: u32) -> Result<u32, Sub
 /// `BlockSubsidy(height)`.
 pub(crate) fn block_subsidy(activations: &Activations, height: u32) -> Result<u64, SubsidyError> {
     let halving = halving(activations, height)?;
-    if activations.since(Upgrade::Nu7).is_some() && halving >= REISSUANCE_HALVING {
-        return Err(SubsidyError::Reissuance { height });
-    }
     let at_spacing = MAX_BLOCK_SUBSIDY * spacing(activations, height) / PRE_BLOSSOM_SPACING;
     // past 63 halvings nothing is issued
     Ok(at_spacing.checked_shr(halving).unwrap_or(0))

@@ -12,7 +12,7 @@ use zebra_chain::parameters::Network;
 use zebra_chain::serialization::ZcashDeserialize as _;
 
 use crate::builder::FEE;
-use crate::subsidy::{self, Issuance, SubsidyError};
+use crate::subsidy::{self, Issuance};
 use crate::{Activations, BlockSpec, ChainBuilder, MockBlock, NodeFacts, Upgrade};
 
 fn zats(amount: zebra_chain::amount::Amount<zebra_chain::amount::NonNegative>) -> u64 {
@@ -89,13 +89,16 @@ fn schedules() -> Vec<Activations> {
 }
 
 /// The halving index, the subsidy, the founders' reward and the fee
-/// contribution are zebra's at every height; the mock refuses a subsidy
-/// wherever zebra's depends on the NSM balance.
+/// contribution are zebra's at every height, through every halving; zebra
+/// never reissues on these schedules (ZIP 237 finds no crossing).
 #[test]
 fn the_schedule_is_zebras() {
     for activations in schedules() {
         let net = network(&activations);
-        for height in (0..400).chain((400..6_000).step_by(7)) {
+        for height in (0..400)
+            .chain((400..6_000).step_by(7))
+            .chain((6_000..80_000).step_by(997))
+        {
             let at = ZebraHeight(height);
             let context = format!("{activations:?} at {height}");
             assert_eq!(
@@ -110,16 +113,8 @@ fn the_schedule_is_zebras() {
                     "{context} fees {fees}"
                 );
             }
-            let ours = Issuance::at(&activations, height, 0);
-            if zebra::nsm_reissuance_is_active(at, &net) {
-                assert_eq!(ours, Err(SubsidyError::Reissuance { height }), "{context}");
-                continue;
-            }
-            let Ok(ours) = ours else {
-                // refused from the third halving, before zebra's crossing
-                assert!(zebra::halving(at, &net) >= 3, "{context}");
-                continue;
-            };
+            assert!(!zebra::nsm_reissuance_is_active(at, &net), "{context}");
+            let ours = Issuance::at(&activations, height, 0).expect("scheduled");
             let scheduled = zebra::block_subsidy(at, &net).expect("scheduled");
             assert_eq!(ours.subsidy, zats(scheduled), "{context}");
             assert_eq!(
@@ -283,7 +278,7 @@ async fn the_issuance_contract_holds_from_the_founders_reward_on() {
 }
 
 /// `getblocksubsidy` splits the schedule's subsidy as zebrad does, at any
-/// height; past the third halving of a schedule with NU7 it is a fault.
+/// height, the third halving of a schedule with NU7 included.
 #[tokio::test]
 async fn the_port_answers_the_schedule() {
     for activations in [Activations::default(), early()] {
@@ -325,18 +320,19 @@ async fn the_port_answers_the_schedule() {
         }
     }
     let activations = Activations::through(Upgrade::Nu7, 1);
+    let net = network(&activations);
     let third_halving = (1..10_000)
         .find(|height| subsidy::halving(&activations, *height) == Ok(3))
         .expect("within reach");
-    let reissuing = ChainBuilder::with(NodeFacts::regtest(), activations)
+    let chain = ChainBuilder::with(NodeFacts::regtest(), activations)
         .blocks(3)
         .build();
-    reissuing
-        .get_block_subsidy(Height::try_from(third_halving - 1).expect("small"))
-        .await
-        .expect("before the third halving");
-    assert!(reissuing
-        .get_block_subsidy(Height::try_from(third_halving).expect("small"))
-        .await
-        .is_err());
+    for height in [third_halving - 1, third_halving, third_halving + 1] {
+        let answered = chain
+            .get_block_subsidy(Height::try_from(height).expect("small"))
+            .await
+            .expect("any height");
+        let scheduled = zebra::block_subsidy(ZebraHeight(height), &net).expect("no reissuance");
+        assert_eq!(u64::from(answered.total_block_subsidy), zats(scheduled));
+    }
 }

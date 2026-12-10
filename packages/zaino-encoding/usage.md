@@ -52,7 +52,9 @@ bundle type no upgrade defines (`bundle_type` lists the seven) or one in a
 map it may not appear in, a variant other than 0, a map out of order, a zero
 value pool delta, authorizing data without effecting data, a payload not
 consumed exactly, an empty bundle, a PQ output whose format and scheme are
-not (`PQ_FORMAT`, `PQ_SCHEME`), a PQ input naming the null outpoint, and a
+not (`PQ_FORMAT`, `PQ_SCHEME`), a PQ input naming the null outpoint, a
+`sighashInfo` of no bytes or of sighash variant 0 with associated data
+(another variant is read as it stands), and a
 coinbase bundle outside its encoding rules. A coinbase `blockHeight` above
 `Height`'s bound is refused when converting to the domain.
 

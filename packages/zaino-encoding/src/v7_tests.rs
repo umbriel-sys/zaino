@@ -311,6 +311,28 @@ fn unvectored_rules() {
     ));
 }
 
+/// ZIP 248's bundle-aware parsing rules 2 and 3: a `sighashInfo` names a
+/// variant, and variant 0 has no associated data. Another variant parses.
+#[test]
+fn a_sighash_info_is_checked() {
+    let spend = vec![(0, 0, pq_payload(0, 1, Some(3)))];
+    let parse = |info: &[u8]| {
+        let mut auth = Vec::new();
+        compact(&mut auth, info.len());
+        auth.extend(info);
+        auth.push(0); // an empty input script
+        RawTransaction::parse(&v7_tx(NU8, &[], &spend, &[(0, 0, auth)])).map(drop)
+    };
+    assert!(parse(&[0]).is_ok());
+    assert!(parse(&[1]).is_ok());
+    assert!(parse(&[1, 9]).is_ok());
+    assert!(matches!(parse(&[]), Err(DecodeError::EmptySighashInfo)));
+    assert!(matches!(
+        parse(&[0, 9]),
+        Err(DecodeError::SighashAssociatedData(1))
+    ));
+}
+
 /// Light verification reads a v7 transaction's anchors from its authorizing
 /// data.
 #[test]

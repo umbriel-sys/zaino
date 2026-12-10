@@ -30,7 +30,9 @@ compares it against the block it holds before combining the two.
 
 A port returns what the validator returns and composes nothing: the getblock
 ports (`get_block_verbose`, `get_block_verbose_by_hash`) take the
-`BlockVerbosity` and answer the validator's whole `getblock`.
+`BlockVerbosity` and answer the validator's whole `getblock`. A validator
+that does not serve the verbosity asked (Zakura has no verbosity 3) answers
+`GetBlockVerboseError::VerbosityRefused`, not a missing block.
 
 `get_compact_block(height, pools)` answers the complete compact block: the
 block's compact data and its cumulative tree sizes, as one answer about one

@@ -68,6 +68,11 @@ pub struct BlockchainInfo {
     /// validator does not report it.
     pub nsm_value_balance: Option<ValuePoolBalance>,
 
+    /// The signed NSM counter after the tip (Zakura's `nsmValueBalanceZat`):
+    /// it can be negative before NU7, where [`Self::nsm_value_balance`] is
+    /// absent. `None` when the validator has no such field (zebrad).
+    pub nsm_value_balance_zat: Option<SignedZatoshis>,
+
     /// The validator's network upgrade schedule.
     ///
     /// Load-bearing: Zaino derives its runtime activation heights from this, so

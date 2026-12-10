@@ -204,17 +204,10 @@ async fn a_pq_coin_is_funded_spent_and_served() -> Result<()> {
         .find(|delta| delta["bundleType"] == json!(5))
         .context("the coinbase's fee delta")?;
     assert_eq!(fee_delta["valueZat"], json!(funded.fee));
-    // Zaino serves its own chain work (Zakura reports 0) and zebrad's shape,
-    // which has no top-level `nsmValueBalanceZat`
-    let chain = assert_rpc_parity(
-        "getblockchaininfo",
-        "",
-        node,
-        &zaino,
-        &["chainwork", "nsmValueBalanceZat"],
-    )
-    .await?;
+    // Zaino serves its own chain work; Zakura's is a placeholder 0
+    let chain = assert_rpc_parity("getblockchaininfo", "", node, &zaino, &["chainwork"]).await?;
     assert_eq!(chain["nsmValueBalance"]["chainValueZat"], json!(removed));
+    assert_eq!(chain["nsmValueBalanceZat"], json!(removed));
     let lower = zaino
         .call_value("getaddressutxos", json!([{ "addresses": [pq.as_str()] }]))
         .await?;
@@ -338,6 +331,77 @@ async fn a_pq_coin_is_funded_spent_and_served() -> Result<()> {
         .map(|tx| (tx.pq_vin.len(), tx.pq_vout.len()))
         .collect();
     assert_eq!(lists, [(0, 1), (1, 0)]);
+
+    // every other method both serve
+    for method in [
+        "getinfo",
+        "getbestblockhash",
+        "getblockcount",
+        "getdifficulty",
+        "getmininginfo",
+        "getnetworksolps",
+        "getpeerinfo",
+        "getnetworkinfo",
+        "getchaintips",
+        "getstandardfee",
+        "getrawmempool",
+        "getblocksubsidy",
+        "ping",
+    ] {
+        assert_rpc_parity(method, "", node, &zaino, &[]).await?;
+    }
+    // `usage` is each one's own memory
+    assert_rpc_parity("getmempoolinfo", "", node, &zaino, &["usage"]).await?;
+    for pool in ["sapling", "orchard", "ironwood"] {
+        let from = format!("[\"{pool}\", 0]");
+        assert_rpc_parity("z_getsubtreesbyindex", &from, node, &zaino, &[]).await?;
+    }
+    for height in [2, BASE, NU8, funded_at, spent_at] {
+        let hash =
+            assert_rpc_parity("getblockhash", &format!("[{height}]"), node, &zaino, &[]).await?;
+        let subsidy = format!("[{height}]");
+        assert_rpc_parity("getblocksubsidy", &subsidy, node, &zaino, &[]).await?;
+        for verbosity in [0, 1, 2] {
+            let at = format!("[\"{height}\", {verbosity}]");
+            assert_rpc_parity("getblock", &at, node, &zaino, &[]).await?;
+        }
+        assert_rpc_parity("getblock", &format!("[{hash}, 2]"), node, &zaino, &[]).await?;
+        let raw = format!("[{hash}, false]");
+        assert_rpc_parity("getblockheader", &raw, node, &zaino, &[]).await?;
+        let header = format!("[{hash}, true]");
+        assert_rpc_parity("getblockheader", &header, node, &zaino, &["chainwork"]).await?;
+        let trees = format!("[\"{height}\"]");
+        assert_rpc_parity("z_gettreestate", &trees, node, &zaino, &[]).await?;
+    }
+    for id in [funded.txid_hex(), spent.txid_hex()] {
+        assert_rpc_parity(
+            "getrawtransaction",
+            &format!("[\"{id}\", 0]"),
+            node,
+            &zaino,
+            &[],
+        )
+        .await?;
+        for index in [0, 1, 2] {
+            for mempool in [true, false] {
+                let output = format!("[\"{id}\", {index}, {mempool}]");
+                assert_rpc_parity("gettxout", &output, node, &zaino, &[]).await?;
+            }
+        }
+    }
+    for address in [miner.as_str(), pq.as_str()] {
+        let one = format!("[\"{address}\"]");
+        assert_rpc_parity("validateaddress", &one, node, &zaino, &[]).await?;
+        assert_rpc_parity("z_validateaddress", &one, node, &zaino, &[]).await?;
+    }
+    // Zakura serves no verbosity 3; Zaino refuses it in the node's words
+    let refused = json!([spent_at.to_string(), 3]);
+    let ours = zaino.call_value("getblock", refused.clone()).await;
+    let theirs = node.call_value("getblock", refused).await;
+    assert_eq!(
+        ours.err().map(|error| error.to_string()),
+        theirs.err().map(|error| error.to_string())
+    );
     Ok(())
 }
 

@@ -6,8 +6,8 @@ use zaino_primitives::types::{
     rpc::{
         CoinbaseVerbose, InputVerbose, JoinSplitVerbose, LockboxDepositVerbose, MinerPollVerbose,
         OrchardActionVerbose, OrchardFlagsVerbose, OrchardVerbose, OutputVerbose, PqInputVerbose,
-        PqOutputVerbose, PrevoutVerbose, SaplingOutputVerbose, SaplingSpendVerbose, ScriptPubKey,
-        TransactionVerbose, ValuePoolDeltaVerbose,
+        PqOutputVerbose, PqPrevoutVerbose, PrevoutVerbose, SaplingOutputVerbose,
+        SaplingSpendVerbose, ScriptPubKey, TransactionVerbose, ValuePoolDeltaVerbose,
     },
     BlockConfirmations, BlockTransactions, BlockTreeSizes, BlockVerbose, Height, MinerSignal,
     Script, SignedZatoshis, TransparentAddress, Zatoshis,
@@ -204,6 +204,22 @@ fn parse_pq_input(value: &serde_json::Value) -> Result<PqInputVerbose, ParseErro
         vout: as_u32(field(value, "vout")?)?,
         script_sig: bytes(field(field(value, "scriptSig")?, "hex")?)?,
         sequence: as_u32(field(value, "sequence")?)?,
+        prevout: opt_field(value, "prevout")
+            .map(|prevout| parse_pq_prevout(prevout).map(Box::new))
+            .transpose()?,
+    })
+}
+
+fn parse_pq_prevout(value: &serde_json::Value) -> Result<PqPrevoutVerbose, ParseError> {
+    let height = as_u32(field(value, "height")?)?;
+    Ok(PqPrevoutVerbose {
+        generated: as_bool(field(value, "generated")?)?,
+        height: Height::try_from(height).map_err(|e| ParseError::Height(e.to_string()))?,
+        value: zec_to_zatoshis(as_f64(field(value, "value")?)?)?,
+        parameter_set: as_str(field(value, "parameterSet")?)?.to_owned(),
+        format: as_u8(field(value, "format")?)?,
+        scheme: as_u8(field(value, "scheme")?)?,
+        commitment: fixed(field(value, "commitment")?)?,
     })
 }
 
@@ -450,6 +466,11 @@ mod tests {
             "pqvin": [{
                 "txid": "22".repeat(32), "vout": 3, "scriptSig": { "hex": "ab" },
                 "sequence": 7,
+                "prevout": {
+                    "generated": false, "height": 8, "value": 0.00000005,
+                    "parameterSet": "bonsai", "format": 0, "scheme": 1,
+                    "commitment": "33".repeat(32),
+                },
             }],
             "pqvout": [{
                 "value": 0.00000005, "valueZat": 5, "n": 1, "parameterSet": "bonsai",
@@ -477,6 +498,15 @@ mod tests {
                 vout: 3,
                 script_sig: vec![0xab],
                 sequence: 7,
+                prevout: Some(Box::new(PqPrevoutVerbose {
+                    generated: false,
+                    height: Height::try_from(8).expect("in range"),
+                    value: zats(5),
+                    parameter_set: "bonsai".into(),
+                    format: 0,
+                    scheme: 1,
+                    commitment: [0x33; 32],
+                })),
             }]
         );
         assert_eq!(

@@ -20,8 +20,9 @@ serde_json = { workspace = true }
 # The v7 encoder and transaction digests the signer builds on.
 zaino-encoding = { path = "../../packages/zaino-encoding" }
 zaino-consensus = { path = "../../packages/zaino-consensus" }
-# The published Bonsai signature scheme (plan D7); the draft pins this release.
-zpq-blake2-160 = "=0.4.0-rc.1"
+# The published Bonsai signature scheme (plan D7), at the release Zakura main
+# and zebra's draft both pin.
+zpq-blake2-160 = "=0.4.0-rc.2"
 blake2b_simd = "1"
 
 [dev-dependencies]

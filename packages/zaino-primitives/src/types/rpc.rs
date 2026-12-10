@@ -68,7 +68,7 @@ pub use subtree_roots::SubtreeRoots;
 pub use transaction_verbose::{
     CoinbaseVerbose, InputVerbose, JoinSplitVerbose, LockboxDepositVerbose, MinerPollVerbose,
     OrchardActionVerbose, OrchardFlagsVerbose, OrchardVerbose, OutputVerbose, PqInputVerbose,
-    PqOutputVerbose, PrevoutVerbose, SaplingOutputVerbose, SaplingSpendVerbose, TransactionVerbose,
-    TransactionVerbosity, ValuePoolDeltaVerbose,
+    PqOutputVerbose, PqPrevoutVerbose, PrevoutVerbose, SaplingOutputVerbose, SaplingSpendVerbose,
+    TransactionVerbose, TransactionVerbosity, ValuePoolDeltaVerbose,
 };
 pub use tx_out::{ScriptPubKey, TxOut};
