@@ -1,20 +1,4 @@
 [[changes]]
-crate = "zaino-consensus"
-kind = "breaking"
-description = """
-`ZAKURA_TESTNET_NU8_ACTIVATION_HEIGHT` is `TESTNET_NU8_ACTIVATION_HEIGHT`: \
-ZIP 280 set the Testnet NU8 height on 2026-12-10, at the value Zakura \
-compiles (4,726,000), so the constant states the specification's."""
-migration = "Rename the constant; its value is unchanged."
-
-[[changes]]
-crate = "zaino-source-zebra"
-kind = "internal"
-description = """
-The public Testnet's NU8 height is checked against ZIP 280's, by its new \
-name; the value checked is unchanged."""
-
-[[changes]]
 crate = "zainod"
 kind = "fix"
 description = """

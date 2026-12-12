@@ -196,13 +196,6 @@ pub mod branch_id {
     }
 }
 
-/// NU8's Testnet activation height (ZIP 280, Draft; set 2026-12-10 at zips
-/// `1d64fae0`).
-///
-/// Stated here because the linked zebra crates compile none; Zakura compiles
-/// the same value. ZIP 280 sets no Mainnet height yet.
-pub const TESTNET_NU8_ACTIVATION_HEIGHT: u32 = 4_726_000;
-
 /// Maximum serialised size of a block, in bytes.
 ///
 /// Also the maximum size of a transaction: a transaction must fit in a block,

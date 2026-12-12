@@ -269,7 +269,7 @@ async fn the_ports_render_v7_transactions() {
 }
 
 /// From NU8 the pools count PQ coins as transparent value, report the
-/// deferred lockbox and the FDLDF pool; before it no `fdldf` is reported.
+/// deferred lockbox and the FDLDF pool; before it `fdldf` is listed empty.
 /// The value removed from circulation is six tenths of every block's fees
 /// from NU7, whatever the coinbase's version.
 #[tokio::test]
@@ -279,7 +279,8 @@ async fn the_pools_cross_nu8() {
         .get_block_verbose(height(NU8_AT - 1), BlockVerbosity::TransactionIds)
         .await
         .expect("answered");
-    assert!(before.value_pools.iter().all(|pool| pool.id != "fdldf"));
+    let fdldf = pool(&before.value_pools, "fdldf");
+    assert_eq!((u64::from(fdldf.chain_value), fdldf.monitored), (0, false));
     // two v6 blocks each collected one fee
     let nsm = before.nsm_value_balance.as_ref().expect("reported");
     assert_eq!(

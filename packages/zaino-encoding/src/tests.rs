@@ -267,7 +267,7 @@ fn arbitrary_transactions_match_the_oracle() {
             if raw.branch_id.is_some() {
                 assert_eq!(
                     raw.auth_digest().expect("digests"),
-                    reread.auth_commitment().as_bytes(),
+                    reread.auth_commitment(&()).expect("digests").as_bytes(),
                     "{branch:?} case {case}: authorizing digest"
                 );
                 auth_digests += 1;

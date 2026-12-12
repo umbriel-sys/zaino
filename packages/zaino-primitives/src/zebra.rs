@@ -43,6 +43,10 @@ pub enum ConvertError {
     /// inventing bytes would hide the corruption.
     #[error("ciphertext too short for the compact prefix: {0}")]
     Ciphertext(#[from] CompactCiphertextLength),
+    /// A transaction version this conversion does not read: its v7 data
+    /// would be dropped.
+    #[error("transaction version {0} is not converted")]
+    UnconvertedVersion(u32),
 }
 
 /// Take the 52-byte compact scanning prefix off a full note ciphertext.
@@ -115,6 +119,9 @@ fn solution_from_zebra(solution: zebra_chain::work::equihash::Solution) -> Equih
 pub fn transaction_from_zebra(
     tx: &zebra_chain::transaction::Transaction,
 ) -> Result<Transaction, ConvertError> {
+    if tx.version() >= 7 {
+        return Err(ConvertError::UnconvertedVersion(tx.version()));
+    }
     Ok(Transaction {
         txid: TransactionId::from(tx.hash().0),
         transparent: transparent_from_zebra(tx)?,
@@ -122,7 +129,7 @@ pub fn transaction_from_zebra(
         sapling: sapling_from_zebra(tx)?,
         orchard: orchard_from_zebra(tx)?,
         ironwood: ironwood_from_zebra(tx)?,
-        // zebra-chain 17 has no v7 transaction
+        // a v7 transaction is refused above
         v7: None,
     })
 }
@@ -172,7 +179,7 @@ fn transparent_from_zebra(
     Ok(TransparentData {
         inputs,
         outputs,
-        // zebra-chain 17 has no PQ lists
+        // only a v7 transaction has PQ lists, and one is refused above
         pq_inputs: Vec::new(),
         pq_outputs: Vec::new(),
     })
@@ -457,11 +464,10 @@ mod consensus_agreement {
         assert_eq!(NetworkUpgrade::Nu7.target_spacing().num_seconds(), 25);
     }
 
-    /// zebra compiles no NU8 height on either public network. When it gains
-    /// a Testnet one, it replaces `TESTNET_NU8_ACTIVATION_HEIGHT`, which
-    /// states ZIP 280's meanwhile.
+    /// zebra compiles ZIP 280's NU8 heights: 4,726,000 on Testnet and none
+    /// on Mainnet.
     #[test]
-    fn zebra_compiles_no_nu8_height() {
+    fn zebra_compiles_zip_280s_nu8_heights() {
         use zebra_chain::parameters::{Network, NetworkUpgrade};
 
         assert_eq!(
@@ -470,7 +476,7 @@ mod consensus_agreement {
         );
         assert_eq!(
             NetworkUpgrade::Nu8.activation_height(&Network::new_default_testnet()),
-            None
+            Some(zebra_chain::block::Height(4_726_000))
         );
     }
 }

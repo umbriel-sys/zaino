@@ -31,9 +31,6 @@ pub(crate) struct V7Pools {
     pub(crate) nsm: Pool,
     /// Whether the NSM balance is monitored at the height.
     pub(crate) nsm_monitored: bool,
-    /// Whether NU8 is in force at the height: the `fdldf` pool is reported
-    /// from it.
-    pub(crate) in_force: bool,
 }
 
 /// The v7 pools through the served best block at `through`.
@@ -42,7 +39,6 @@ pub(crate) fn v7_pools(served: &Served<'_>, through: Height) -> Result<V7Pools, 
     let mut created: HashMap<(TransactionId, u32), i128> = HashMap::new();
     let schedule = served.facts().schedule();
     let mut pools = V7Pools {
-        in_force: schedule.from(Upgrade::Nu8, u32::from(through)),
         // as zebrad: from the block before NU7
         nsm_monitored: schedule
             .since(Upgrade::Nu7)

@@ -40,9 +40,8 @@ pub struct AdoptError(String);
 /// The Public Testnet the compiled zebra parameters are used, but the
 /// validator's reported schedule is verified against them first, so a
 /// validator reporting custom activation heights under the `PubTestnet`
-/// kind fails loud here instead of silently drifting from the index. Where
-/// zebra compiles no height (NU8 on the Public Testnet), ZIP 280's is the
-/// one checked. There is no fallback: a silently wrong schedule is the
+/// kind fails loud here instead of silently drifting from the index. There
+/// is no fallback: a silently wrong schedule is the
 /// failure mode this removes. A configured testnet has no zebra network and
 /// is refused; [`verify_network`] checks one.
 ///
@@ -242,9 +241,7 @@ fn verify_reported_upgrades(
             continue;
         };
         let reported = zebra_bridge::height(upgrade_info.activation_height);
-        let compiled = upgrade
-            .activation_height(network)
-            .or_else(|| zebra_bridge::uncompiled_height(network, upgrade));
+        let compiled = upgrade.activation_height(network);
         if compiled != Some(reported) {
             return Err(format!(
                 "the validator reports {upgrade:?} activating at height {}, \
@@ -503,13 +500,15 @@ mod verify_reported_upgrades {
         assert!(reason.contains("4465027"), "got: {reason}");
     }
 
-    /// zebra compiles no Testnet NU8 height, so ZIP 280's is the one
-    /// checked: a validator reporting it passes, and one reporting any other
-    /// is a schedule drift.
+    /// ZIP 280's Testnet NU8 height.
+    const TESTNET_NU8: u32 = 4_726_000;
+
+    /// A validator reporting ZIP 280's Testnet NU8 height passes, and one
+    /// reporting any other is a schedule drift.
     #[test]
     fn the_public_testnet_nu8_height_is_zip_280s() {
         let testnet = zebra_chain::parameters::Network::new_default_testnet();
-        let specified = zaino_consensus::TESTNET_NU8_ACTIVATION_HEIGHT;
+        let specified = TESTNET_NU8;
 
         super::verify_reported_upgrades(
             &testnet,
@@ -526,7 +525,7 @@ mod verify_reported_upgrades {
     fn rejects_a_mainnet_nu8_height() {
         let reason = super::verify_reported_upgrades(
             &zebra_chain::parameters::Network::Mainnet,
-            &[upgrade(NU8, zaino_consensus::TESTNET_NU8_ACTIVATION_HEIGHT)],
+            &[upgrade(NU8, TESTNET_NU8)],
         )
         .expect_err("Mainnet schedules no NU8");
         assert!(reason.contains("None"), "got: {reason}");

@@ -12,7 +12,7 @@ crate = "zainod"
 kind = "feature"
 description = """
 The NU8 consensus branch (`42e13092`) is known. On the public testnet NU8 is \
-verified at Zakura's height, 4,726,000, until zebra compiles one. The `zebra` \
+verified at ZIP 280's height, 4,726,000. The `zebra` \
 validator kind refuses a schedule that includes NU8, with an error naming \
 `zcash_rpc`: the linked zebra crates cannot read it from zebra's state."""
 
@@ -31,9 +31,7 @@ encoding and parameters, no compiled schedule."""
 crate = "zaino-consensus"
 kind = "feature"
 description = """
-`branch_id::NU8` (ZIP 280), and `ZAKURA_TESTNET_NU8_ACTIVATION_HEIGHT`, \
-Zakura's public Testnet NU8 height, which no specification or zebra release \
-sets yet."""
+`branch_id::NU8` (ZIP 280)."""
 
 [[changes]]
 crate = "zaino-source-zebra"
@@ -41,7 +39,7 @@ kind = "feature"
 description = """
 `verify_network` verifies a validator's schedule without constructing a zebra \
 network, and checks a `ConfiguredTestnet`. On the public testnet an NU8 \
-height is checked against Zakura's."""
+height is checked against the one zebra compiles (ZIP 280's, 4,726,000)."""
 
 [[changes]]
 crate = "zaino-source-zebra"

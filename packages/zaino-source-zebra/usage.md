@@ -59,8 +59,7 @@ them in; and the `ConfiguredTestnet` kind, which has no zebra network.
 `verify_network` is the same verification without a runtime network, for a
 backend that reads no zebra state. It also checks a `ConfiguredTestnet`,
 whose schedule is the validator's as a regtest's is. On the Public Testnet
-zebra compiles no NU8 height, so the height checked is ZIP 280's
-(`zaino_consensus::TESTNET_NU8_ACTIVATION_HEIGHT`).
+the NU8 height checked is the one zebra compiles, ZIP 280's (4,726,000).
 
 Neither wait is open-ended. `connect` fails with the cause when zebra serves
 no tip within five minutes, or when the state sits behind zebra's tip for
@@ -234,12 +233,11 @@ this path disagreed on the same upgrade.
 ### Zebra database version
 
 The adapter opens the state database format its `zebra-state` crate was
-built for — format **29** (`state/v29/<network>`) with zebra-state 19, the
-zebrad 7.3.0 crates. It is a read-only secondary: it never creates or
+built for — format **30** (`state/v30/<network>`) with zebra-state 21, the
+zebrad 8.0.0-rc.1 crates. It is a read-only secondary: it never creates or
 migrates a database, it only follows the primary zebrad owns. So zebrad must
 be at least the matching release **and must already have run once** to
-migrate its state (zebrad 7 moves a compatible v28 state into `state/v29`
-automatically). Pointed at a directory holding only an older format, the
+migrate its state (zebrad 8 upgrades a v29 state to `state/v30`, one way). Pointed at a directory holding only an older format, the
 adapter fails at open rather than serving stale data. Keep a copy of the
 previous format directory if a zebrad rollback may be needed; a newer format
 cannot be read by an older zebrad.

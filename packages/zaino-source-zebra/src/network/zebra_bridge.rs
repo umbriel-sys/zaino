@@ -35,18 +35,6 @@ pub(super) fn branch_known(branch: ConsensusBranchId) -> bool {
     id == 0 || zebra_chain::parameters::NetworkUpgrade::try_from(id).is_ok()
 }
 
-/// The activation height Zaino holds where zebra compiles none: NU8 on the
-/// Public Testnet, at ZIP 280's height.
-pub(super) fn uncompiled_height(
-    network: &zebra_chain::parameters::Network,
-    upgrade: zebra_chain::parameters::NetworkUpgrade,
-) -> Option<zebra_chain::block::Height> {
-    (network.is_default_testnet() && upgrade == zebra_chain::parameters::NetworkUpgrade::Nu8)
-        .then_some(zebra_chain::block::Height(
-            zaino_consensus::TESTNET_NU8_ACTIVATION_HEIGHT,
-        ))
-}
-
 /// An owned height as zebra's block height.
 pub(super) fn height(height: Height) -> zebra_chain::block::Height {
     zebra_chain::block::Height(u32::from(height))

@@ -1,0 +1,62 @@
+# zebrad 8.0.0-rc.1 (zebra-chain 19 / zebra-state 21 / zebra-rpc 24) and the
+# librustzcash pre-releases it pins.
+
+[[changes]]
+crate = "zainod"
+kind = "breaking"
+description = """
+Built on the zebrad 8.0.0-rc.1 crates (zebra-chain 19, zebra-state 21, \
+zebra-rpc 24) and the librustzcash pre-releases they pin \
+(`zcash_primitives 0.32.0-pre.1`, `zcash_address 0.15.0-pre.1`, \
+`zcash_protocol 0.12.0-pre.1`, `zcash_transparent 0.13.0-pre.1`, \
+`zcash_keys 0.18.0-pre.1`, `zcash_script 0.7.0-pre.0`, \
+`orchard 0.17.0-pre.0`, `sapling-crypto 0.10.0-pre.0`). The oldest \
+supported zebrad is 8.0.0-rc.1. With `validator.kind = "zebra"` Zaino reads \
+zebrad's state database in format 30, which zebrad 7 does not write. \
+Address checks follow `zcash_address 0.15.0-pre.1`: an all-uppercase Bech32 \
+or Bech32m address is read as its lowercase form."""
+migration = """
+Upgrade zebrad to 8.0.0-rc.1 or later before this zainod. With \
+`validator.kind = "zebra"`, let zebrad run once first so its state is \
+upgraded from `state/v29` to `state/v30`; the upgrade is one way."""
+
+[[changes]]
+crate = "zaino-source-zebra"
+kind = "breaking"
+description = """
+Built on zebra-chain 19, zebra-state 21 and zebra-rpc 24: the read-state \
+adapter opens state format 30 (`state/v30/<network>`). The public Testnet's \
+NU8 height is the one zebra compiles."""
+migration = "Run zebrad 8.0.0-rc.1 or later, once, before connecting."
+
+[[changes]]
+crate = "zaino-consensus"
+kind = "internal"
+description = """
+No activation height is stated here: zebra compiles ZIP 280's Testnet NU8 \
+height."""
+
+[[changes]]
+crate = "zaino-primitives"
+kind = "breaking"
+description = """
+Built on zebra-chain 19 and `orchard 0.17.0-pre.0` (feature `zebra`). \
+`zebra::transaction_from_zebra` and `zebra::block_from_zebra` refuse a v7 \
+transaction with `ConvertError::UnconvertedVersion`."""
+migration = "Handle `ConvertError::UnconvertedVersion`."
+
+[[changes]]
+crate = "zaino-source-mock"
+kind = "fix"
+description = """
+The `fdldf` value pool is listed at every height, empty before NU8, as \
+zebrad 8.0.0-rc.1 and Zakura 1.9.3 list it. It was listed from NU8 only."""
+
+[[changes]]
+crate = "zaino-state"
+kind = "breaking"
+description = """
+Built against zebra-chain 19, zebra-state 21 and zebra-rpc 24 (zebrad \
+8.0.0-rc.1); public traits use their types. A PQ lookup string in an \
+address request is refused with −5, as before."""
+migration = "Upgrade `zebra-chain` to 19, `zebra-state` to 21 and `zebra-rpc` to 24."

@@ -1865,6 +1865,14 @@ impl zaino_source::OneShotGetBlockDeltas for ZebraReadStateAdapter {
 
         let mut deltas = Vec::with_capacity(block.transactions.len());
         for (tx_index, transaction) in block.transactions.iter().enumerate() {
+            if transaction.version() >= 7 {
+                return Err(ReadStateError::off_contract(format!(
+                    "transaction {} is version {}, whose PQ lists this read does not convert",
+                    transaction.hash(),
+                    transaction.version()
+                ))
+                .into());
+            }
             let mut inputs = Vec::new();
             for (index, input) in transaction.inputs().iter().enumerate() {
                 // A coinbase input creates value rather than moving it, and
@@ -1928,7 +1936,7 @@ impl zaino_source::OneShotGetBlockDeltas for ZebraReadStateAdapter {
                 index: tx_index as u32,
                 inputs,
                 outputs,
-                // zebra-chain 17 has no PQ lists
+                // only a v7 transaction has PQ lists, and one is refused above
                 pq_inputs: Vec::new(),
                 pq_outputs: Vec::new(),
             });

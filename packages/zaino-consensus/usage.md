@@ -41,11 +41,9 @@ one of us misread it, and that the answer needs looking up in the specification
 rather than copied across. **Do not fix it by changing our value to match
 zebra's** without reading the spec — that turns the test into a mirror.
 
-`TESTNET_NU8_ACTIVATION_HEIGHT` is ZIP 280's Testnet NU8 height (4,726,000,
-set 2026-12-10; Zakura compiles the same). The linked zebra crates compile
-none, so it is stated here; a test asserts zebra still compiles none, and
-when zebra gains one the constant is replaced by it. ZIP 280 sets no Mainnet
-height yet.
+This crate states no activation height. ZIP 280's Testnet NU8 height
+(4,726,000) is the one the zebra crates compile, which `zaino-primitives`'
+agreement tests pin; ZIP 280 sets no Mainnet height yet.
 
 If you add a constant here, add its agreement test there in the same change.
 The one exception is `MEDIAN_TIME_SPAN`: zebra-state keeps its

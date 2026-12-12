@@ -114,7 +114,7 @@ when it is in force.
 testnet's genesis and addresses but has its own activation schedule. It needs
 `validator.kind = "zcash_rpc"`, and keeps its own store directory
 (`configured-testnet`). The public testnet's NU8 height is ZIP 280's
-(4,726,000), held by Zaino until zebra compiles it; a `zebra` validator whose schedule
+(4,726,000), as the zebra crates compile it; a `zebra` validator whose schedule
 includes NU8 is refused, with an error naming `zcash_rpc`.
 
 ## Serving

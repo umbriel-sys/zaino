@@ -17,7 +17,7 @@ use crate::validator::{
 };
 
 /// Oldest zebrad the harness drives: the release whose crates zaino links.
-pub const ZEBRAD_MIN_VERSION: (u16, u16, u16) = (7, 3, 0);
+pub const ZEBRAD_MIN_VERSION: (u16, u16, u16) = (8, 0, 0);
 
 /// `zebrad --version` output of the binary in use.
 pub static ZEBRAD_VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();

@@ -198,11 +198,12 @@ and its figures summed with those of the mempool transactions spending from
 it. `get_transaction` on a transaction built without bytes is a
 fault, never empty bytes. A side-chain block's verbose `getblock` has no
 supply and no pools, as zebrad's. `nsm_value_balance` is reported at every
-height, as zebrad 7.3.0 does: six tenths of each block's fees from NU7
+height, as zebrad does: six tenths of each block's fees from NU7
 (ZIP 235) and each v7 transaction's NSM delta, monitored from the block
 before NU7, with no reissuance. From NU8 the pools count PQ coins as
-transparent value and the deferred lockbox's deposits under `lockbox`, and
-add an `fdldf` pool after the others.
+transparent value and the deferred lockbox's deposits under `lockbox`. The
+`fdldf` pool is listed after the others at every height, empty before NU8,
+as zebrad 8 and Zakura list it.
 
 The address ports hold PQ coins under their canonical lookup addresses, as
 the validators' drafts do: a PQ coin has no script (its UTXO carries its PQ

@@ -134,18 +134,29 @@ pub(crate) fn branch_id(
 /// whichever backend answers: at most 10,000, and no TEX or malformed address.
 ///
 /// A rejection keeps zebrad's code and message (`-5` for an address, `-8` for
-/// the count) and is served as an invalid argument.
+/// the count) and is served as an invalid argument. A PQ lookup string is
+/// refused with `-5`: this interface serves legacy addresses only.
 pub(crate) fn checked_addresses(
     request: &impl zebra_rpc::methods::ValidateAddresses,
+    network: &zebra_chain::parameters::Network,
 ) -> Result<Vec<domain::CoinAddress>, ChainIndexError> {
+    let refused = |code: i64, message: String| {
+        ChainIndexError::invalid_request(crate::error::LegacyRpcError { code, message })
+    };
+    if let Some(lookup) = request
+        .addresses()
+        .iter()
+        .find(|address| zebra_chain::transparent::pq_address::has_lookup_prefix(address))
+    {
+        return Err(refused(
+            -5,
+            format!("invalid address \"{lookup}\": PQ lookup strings are not served here"),
+        ));
+    }
     request
-        .valid_addresses()
-        .map_err(|error| {
-            ChainIndexError::invalid_request(crate::error::LegacyRpcError {
-                code: i64::from(error.code()),
-                message: error.message().to_string(),
-            })
-        })?
+        .valid_addresses(network.kind())
+        .map_err(|error| refused(i64::from(error.code()), error.message().to_string()))?
+        .transparent
         .into_iter()
         .map(|address| {
             domain::TransparentAddress::try_new(address.to_string())
@@ -286,8 +297,11 @@ mod tests {
     }
 
     fn checked(addresses: Vec<String>) -> ChainIndexError {
-        checked_addresses(&zebra_rpc::client::GetAddressBalanceRequest::new(addresses))
-            .expect_err("the request must be refused")
+        checked_addresses(
+            &zebra_rpc::client::GetAddressBalanceRequest::new(addresses),
+            &zebra_chain::parameters::Network::Mainnet,
+        )
+        .expect_err("the request must be refused")
     }
 
     /// A malformed address and a TEX address are both zebrad's `-5`, served as

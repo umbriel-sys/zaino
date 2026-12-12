@@ -73,7 +73,8 @@ fn pools<E: std::fmt::Debug + std::fmt::Display>(
     let (chain, delta) = pool_values(served, through).map_err(fault)?;
     let v7 = super::v7_pools::v7_pools(served, through).map_err(fault)?;
     // PQ coins are transparent value; the deferred lockbox is `lockbox`;
-    // from NU8 the FDLDF lockbox is a pool of its own, after the others
+    // the FDLDF lockbox is a pool of its own, after the others, at every
+    // height as the validators list it
     let mut values: Vec<(&str, i128, i128)> = POOLS
         .iter()
         .zip(chain)
@@ -87,9 +88,7 @@ fn pools<E: std::fmt::Debug + std::fmt::Display>(
             (*id, value + more.chain, change + more.delta)
         })
         .collect();
-    if v7.in_force {
-        values.push(("fdldf", v7.fdldf.chain, v7.fdldf.delta));
-    }
+    values.push(("fdldf", v7.fdldf.chain, v7.fdldf.delta));
     let balance = |id: &str, value: i128, change: i128, monitored: bool| {
         Ok::<_, QueryError<E>>(ValuePoolBalance {
             id: id.to_owned(),

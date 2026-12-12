@@ -1,6 +1,6 @@
-//! The mock's subsidies and coinbases against zebra-chain 17 (zebrad
-//! 7.3.0): its schedule functions, and its consensus checks run on the
-//! builder's blocks. v7 coinbases are out of its reach (`v7_tests`).
+//! The mock's subsidies and coinbases against zebra-chain 19 (zebrad
+//! 8.0.0-rc.1): its schedule functions, and its consensus checks run on the
+//! builder's blocks through v6 (`v7_tests` covers v7 coinbases).
 
 use std::collections::HashMap;
 
@@ -206,6 +206,8 @@ fn zebra_accepts_the_coinbases() {
 /// (2026-12-10) with this schedule, a deferred stream of 12 hundredths from
 /// NU6, an FDLDF stream of 8 from NU8 and a disbursement of 1: what each
 /// coinbase pays and the lockbox pools after it. zebrad ran to NU7 only.
+/// The `fdldf` pool is listed empty before NU8, as zebrad 8 and Zakura
+/// 1.9.3 list it.
 #[tokio::test]
 async fn the_chain_is_the_one_both_validators_mined() {
     use zaino_primitives::types::BlockVerbosity;
@@ -221,9 +223,9 @@ async fn the_chain_is_the_one_both_validators_mined() {
         .build();
     // height, the coinbase's outputs in total, the lockbox and FDLDF pools
     let mined = [
-        (1, 550_000_000, 75_000_000, None),
-        (2, 183_333_334 + 1, 99_999_998, None),
-        (3, 183_333_334, 124_999_997, None),
+        (1, 550_000_000, 75_000_000, Some(0)),
+        (2, 183_333_334 + 1, 99_999_998, Some(0)),
+        (3, 183_333_334, 124_999_997, Some(0)),
         (8, 166_666_668, 249_999_992, Some(16_666_666)),
         (10, 166_666_668, 299_999_990, Some(49_999_998)),
     ];
