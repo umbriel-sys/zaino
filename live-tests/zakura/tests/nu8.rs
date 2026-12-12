@@ -154,6 +154,16 @@ async fn a_pq_coin_is_funded_spent_and_served() -> Result<()> {
 
     // fund a PQ coin; the indexer's mempool serves it
     let funded: Built = signer.fund(coinbase_coin(node, 3).await?, PQ_VALUE)?;
+    let trailing = json!([format!("{}00", hex::encode(&funded.bytes))]);
+    let ours = zaino
+        .call_value("sendrawtransaction", trailing.clone())
+        .await;
+    let theirs = node.call_value("sendrawtransaction", trailing).await;
+    assert!(theirs.is_err(), "trailing bytes are refused: {theirs:?}");
+    assert_eq!(
+        ours.err().map(|error| error.to_string()),
+        theirs.err().map(|error| error.to_string())
+    );
     assert_eq!(
         zakurad.send_raw_transaction(&funded.bytes).await?,
         funded.txid_hex()
@@ -394,7 +404,8 @@ async fn a_pq_coin_is_funded_spent_and_served() -> Result<()> {
             }
         }
     }
-    for address in [miner.as_str(), pq.as_str()] {
+    let upper = pq.as_str().to_uppercase();
+    for address in [miner.as_str(), pq.as_str(), upper.as_str()] {
         let one = format!("[\"{address}\"]");
         assert_rpc_parity("validateaddress", &one, node, &zaino, &[]).await?;
         assert_rpc_parity("z_validateaddress", &one, node, &zaino, &[]).await?;

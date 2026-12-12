@@ -8,7 +8,8 @@ are specific to the live suite, and overrides the root where it says so.
 Three test crates over a harness crate:
 
 - `e2e` — a wallet drives Zaino over gRPC/JSON-RPC.
-- `clientless` — no wallet; tests gRPC and JSON-RPC directly.
+- `clientless` — no wallet; tests gRPC and JSON-RPC directly. Its `nu8.rs`
+  crosses NU8 on zebrad with the `zakura` crate's signer.
 - `zakura` — NU8 against a `zakurad` binary (`ZAKURAD_BIN`): v7 and PQ
   transactions built and signed by the crate itself. Run by hand
   (`makers live-zakura`); the suite and its workflow exclude it.

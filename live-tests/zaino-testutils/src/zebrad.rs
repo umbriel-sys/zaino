@@ -35,6 +35,8 @@ pub struct ZebradConfig {
     pub network: Network,
     /// Coinbase pool on regtest.
     pub coinbase: Pool,
+    /// A miner address in place of the pool's faucet address.
+    pub miner: Option<String>,
     /// A state directory to start from: copied into the run directory on
     /// regtest, opened in place on the public networks (default:
     /// `ZEBRA_STATE_DIR`, else `~/.cache/zebra`).
@@ -54,6 +56,7 @@ impl ZebradConfig {
         Self {
             network: Network::Regtest(heights),
             coinbase: Pool::Transparent,
+            miner: None,
             state_from: None,
             ports: None,
             expect_height: None,
@@ -65,10 +68,18 @@ impl ZebradConfig {
         Self {
             network,
             coinbase: Pool::Transparent,
+            miner: None,
             state_from: None,
             ports: None,
             expect_height: None,
         }
+    }
+
+    /// Pays coinbase to `address` (transparent) instead of the faucet's.
+    pub fn mine_to_address(mut self, address: impl Into<String>) -> Self {
+        self.coinbase = Pool::Transparent;
+        self.miner = Some(address.into());
+        self
     }
 
     /// Pays coinbase into `pool`.
@@ -106,6 +117,7 @@ pub struct Zebrad {
     rpc: JsonRpcClient,
     network: Network,
     coinbase: Pool,
+    miner: Option<String>,
     _run_dir: TempDir,
 }
 
@@ -176,6 +188,7 @@ impl Zebrad {
             rpc,
             network: config.network.clone(),
             coinbase: config.coinbase,
+            miner: config.miner.clone(),
             _run_dir: run_dir,
         };
         if matches!(config.network, Network::Regtest(_)) && config.state_from.is_none() {
@@ -206,6 +219,7 @@ impl Zebrad {
         let config = ZebradConfig {
             network: self.network.clone(),
             coinbase: self.coinbase,
+            miner: self.miner.clone(),
             state_from: Some(state_from.to_path_buf()),
             ports: Some((self.rpc_addr.port(), self.indexer_grpc_addr.port())),
             expect_height: Some(height),
@@ -239,8 +253,11 @@ impl Zebrad {
     }
 
     /// The miner address coinbase pays to.
-    pub fn miner_address(&self) -> &'static str {
-        self.coinbase.miner_address()
+    pub fn miner_address(&self) -> &str {
+        match &self.miner {
+            Some(address) => address,
+            None => self.coinbase.miner_address(),
+        }
     }
 
     /// The captured logs.
@@ -483,7 +500,10 @@ use_journald = false
     );
     out.push_str(&format!(
         "\n[mining]\nminer_address = \"{}\"\n\n[network.testnet_parameters.activation_heights]\n",
-        config.coinbase.miner_address()
+        match &config.miner {
+            Some(address) => address,
+            None => config.coinbase.miner_address(),
+        }
     ));
     let entries = [
         ("Canopy", heights.canopy),

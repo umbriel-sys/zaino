@@ -1,0 +1,9 @@
+[[changes]]
+crate = "zainod"
+kind = "internal"
+description = """
+The live suite crosses NU8 on zebrad 8.0.0-rc.1 on both backends \
+(`clientless/tests/nu8.rs`): a PQ coin funded and spent, with blocks, \
+transactions, address queries, `sendrawtransaction` refusals and address \
+validation compared with zebrad's. The Zakura tests gain the same refusal \
+and uppercase lookup address cases, and need Zakura 1.9.3 or later."""

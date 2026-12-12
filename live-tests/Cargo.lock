@@ -693,9 +693,13 @@ dependencies = [
  "tokio",
  "tonic",
  "wire_serialized_transaction_test_data",
+ "zaino-encoding",
  "zaino-indexes",
+ "zaino-primitives",
  "zaino-proto",
+ "zaino-source-zcash-rpc",
  "zaino-testutils",
+ "zakura",
  "zcash_history",
 ]
 

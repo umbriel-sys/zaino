@@ -27,3 +27,9 @@ zcash_history = "0.6"
 hex.workspace = true
 zaino-indexes = { path = "../../packages/zaino-indexes" }
 tonic.workspace = true
+# `nu8.rs`: the v7 and PQ signer, and Zaino's renderer against the node's
+# verbose transactions.
+zakura = { path = "../zakura" }
+zaino-encoding = { path = "../../packages/zaino-encoding" }
+zaino-source-zcash-rpc = { path = "../../packages/zaino-source-zcash-rpc" }
+zaino-primitives = { workspace = true }

@@ -72,11 +72,16 @@ an existing state directory (`ZEBRA_STATE_DIR`, else `~/.cache/zebra`) with no
 mining. No test uses it yet; it is the entry point for sync and parity tests
 against a real chain, which are opt-in by that variable.
 
-## NU8 on Zakura
+## NU8
 
-zebrad 7.3.0 serves no v7 transaction, so NU8 is tested against a second
-validator: a `zakurad` binary, found at `ZAKURAD_BIN` or on `PATH`. Zaino
-links no Zakura crate; the binary is only run.
+On zebrad, `clientless/tests/nu8.rs` is part of the suite and its workflow:
+a regtest mined to the `OP_TRUE` address crosses NU8 at 106, a PQ coin is
+funded and spent, and every answer is compared with zebrad's on both
+backends.
+
+The same flow, with a reorg and an indexer restart, runs against a second
+validator: a `zakurad` binary (1.9.3 or later), found at `ZAKURAD_BIN` or on
+`PATH`. Zaino links no Zakura crate; the binary is only run.
 
 ```sh
 ZAKURAD_BIN=/path/to/zakurad makers live-zakura
@@ -91,9 +96,10 @@ address, which a transaction spends without a signature. The tests start
 from a cached 104-block chain (`chain_state`, keyed by the validator's name
 and version) and mine across NU8 at 106.
 
-The crate's signer builds v7 transactions with `zaino-encoding`'s encoder
-and signs PQ inputs with the published `zpq-blake2-160` crate, pinned to the
-release Zakura and zebra's draft both use. `pq-sign` is the same signer on the command line, for a
+The `zakura` crate's signer, which the zebrad test uses too, builds v7
+transactions with `zaino-encoding`'s encoder and signs PQ inputs with the
+published `zpq-blake2-160` crate, pinned to the release Zakura and zebrad
+both use. `pq-sign` is the same signer on the command line, for a
 run by hand against any regtest node whose coinbases pay the `OP_TRUE`
 address:
 
@@ -103,9 +109,8 @@ cargo run -p zakura --bin pq-sign -- fund 1 <txid> <index> <coin zatoshis> <pq z
 cargo run -p zakura --bin pq-sign -- spend 1 <txid> <index> <coin zatoshis>
 ```
 
-A spend signed here is valid on Zakura main (`606c3aff4` and later) and on
-zebra's PQ draft: both sign under ZIP 273's fixed context. An older Zakura
-build signs under a per-network context and refuses it.
+A spend signed here is valid on Zakura 1.9.3 and zebrad 8.0.0-rc.1: both
+sign under ZIP 273's fixed context.
 
 ## Parallelism
 
