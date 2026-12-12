@@ -80,38 +80,6 @@ pub async fn verify_network(
     verify_schedule(kind, validator, &upgrades).map(drop)
 }
 
-/// [`adopt_network`] for the backend that reads zebra's state, which the
-/// linked zebra crates cannot do for a schedule that includes NU8: they read
-/// neither v7 transactions nor the state format zebrad stores them in.
-pub(crate) async fn adopt_network_for_read_state(
-    kind: zaino_primitives::types::Network,
-    validator: &str,
-    source: &impl GetBlockchainInfo,
-) -> Result<zebra_chain::parameters::Network, AdoptError> {
-    let upgrades = reported_schedule(validator, source).await?;
-    refuse_nu8(validator, &upgrades)?;
-    runtime_network(
-        kind,
-        validator,
-        verify_schedule(kind, validator, &upgrades)?,
-    )
-}
-
-/// Refuses a schedule that includes NU8.
-fn refuse_nu8(validator: &str, upgrades: &[NetworkUpgradeInfo]) -> Result<(), AdoptError> {
-    match upgrades
-        .iter()
-        .find(|upgrade| u32::from(upgrade.branch_id) == zaino_consensus::branch_id::NU8)
-    {
-        Some(nu8) => Err(AdoptError(format!(
-            "the validator at {validator} schedules NU8 at height {}, which this build cannot \
-             read from zebra's state; use the JSON-RPC backend",
-            u32::from(nu8.activation_height)
-        ))),
-        None => Ok(()),
-    }
-}
-
 /// The validator's upgrade schedule, its branches in force known to this
 /// build.
 async fn reported_schedule(
@@ -561,7 +529,7 @@ mod verify_reported_upgrades {
 #[cfg(test)]
 mod kinds {
     use super::test_upgrades::*;
-    use super::{refuse_nu8, runtime_network, verify_schedule, Verified};
+    use super::{runtime_network, verify_schedule, Verified};
     use zaino_primitives::types::{ActivationHeights, Network};
 
     /// A configured testnet's schedule is the validator's, whatever its
@@ -601,16 +569,6 @@ mod kinds {
             .expect_err("no zebra network");
         assert!(refused.to_string().contains("JSON-RPC"), "got: {refused}");
         assert!(runtime_network(Network::Regtest, "validator", adopted()).is_ok());
-    }
-
-    /// The read-state backend refuses a schedule that includes NU8, active
-    /// or pending, and no other.
-    #[test]
-    fn the_read_state_backend_refuses_nu8() {
-        let refused = refuse_nu8("validator", &[upgrade(NU7, 2), upgrade(NU8, 9)])
-            .expect_err("NU8 is scheduled");
-        assert!(refused.to_string().contains("height 9"), "got: {refused}");
-        refuse_nu8("validator", &[upgrade(NU7, 2)]).expect("no NU8");
     }
 }
 

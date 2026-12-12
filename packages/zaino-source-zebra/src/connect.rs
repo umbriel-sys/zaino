@@ -9,7 +9,7 @@ use zaino_rpc::{RpcClient, RpcClientConfig};
 use zaino_source::{OneShotGetChainTip as _, RetryPolicy, ValidatorClient};
 use zebra_state::{ReadRequest, ReadResponse};
 
-use crate::network::adopt_network_for_read_state;
+use crate::network::adopt_network;
 use crate::read_state::{Syncer, ZebraReadStateAdapter};
 use crate::routing::ZebraValidator;
 
@@ -115,7 +115,7 @@ impl ZebraValidator {
 
         #[cfg(feature = "tracing")]
         tracing::info!("checking the validator's network and activation heights");
-        let network = adopt_network_for_read_state(
+        let network = adopt_network(
             network,
             &validator,
             &ValidatorClient::new(adapter()?, RetryPolicy::default()),

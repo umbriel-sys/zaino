@@ -5,11 +5,12 @@
 //! value. The `block_from_zebra` entry point composes them.
 
 use crate::types::{
-    Block, BlockCommitments, BlockHash, BlockHeader, CompactCiphertext, CompactCiphertextLength,
-    CompactDifficulty, CompactDifficultyError, EphemeralKey, EquihashSolution, Height, MerkleRoot,
-    NoteCommitment, Nullifier, OrchardAction, OrchardData, SaplingData, SaplingOutput,
-    SaplingSpend, Script, SignedZatoshis, SproutData, Transaction, TransactionId, TransparentData,
-    TransparentInput, TransparentOutput, Zatoshis,
+    Block, BlockCommitments, BlockHash, BlockHeader, CoinbaseBundle, CompactCiphertext,
+    CompactCiphertextLength, CompactDifficulty, CompactDifficultyError, EphemeralKey,
+    EquihashSolution, Height, MerkleRoot, MinerSignal, NoteCommitment, Nullifier, OrchardAction,
+    OrchardData, PqLock, PqOutput, SaplingData, SaplingOutput, SaplingSpend, Script,
+    SignedZatoshis, SproutData, Transaction, TransactionId, TransparentData, TransparentInput,
+    TransparentOutput, V7Data, ValuePoolDeltas, Zatoshis,
 };
 
 /// An Orchard-shaped action as zebra's transaction accessors yield it.
@@ -43,8 +44,7 @@ pub enum ConvertError {
     /// inventing bytes would hide the corruption.
     #[error("ciphertext too short for the compact prefix: {0}")]
     Ciphertext(#[from] CompactCiphertextLength),
-    /// A transaction version this conversion does not read: its v7 data
-    /// would be dropped.
+    /// A transaction version this conversion does not read.
     #[error("transaction version {0} is not converted")]
     UnconvertedVersion(u32),
 }
@@ -119,9 +119,11 @@ fn solution_from_zebra(solution: zebra_chain::work::equihash::Solution) -> Equih
 pub fn transaction_from_zebra(
     tx: &zebra_chain::transaction::Transaction,
 ) -> Result<Transaction, ConvertError> {
-    if tx.version() >= 7 {
-        return Err(ConvertError::UnconvertedVersion(tx.version()));
-    }
+    let v7 = match tx.version() {
+        ..=6 => None,
+        7 => Some(v7_from_zebra(tx)?),
+        version => return Err(ConvertError::UnconvertedVersion(version)),
+    };
     Ok(Transaction {
         txid: TransactionId::from(tx.hash().0),
         transparent: transparent_from_zebra(tx)?,
@@ -129,8 +131,71 @@ pub fn transaction_from_zebra(
         sapling: sapling_from_zebra(tx)?,
         orchard: orchard_from_zebra(tx)?,
         ironwood: ironwood_from_zebra(tx)?,
-        // a v7 transaction is refused above
-        v7: None,
+        v7,
+    })
+}
+
+/// ZIP 248's bundle types that are value pool deltas only, or no pool's.
+mod bundle_type {
+    pub(super) const TRANSPARENT: u64 = 0;
+    pub(super) const COINBASE: u64 = 1;
+    pub(super) const FEE: u64 = 5;
+    pub(super) const NSM: u64 = 6;
+}
+
+fn zatoshis(value: impl Into<u64>) -> Result<Zatoshis, ConvertError> {
+    Zatoshis::new(value.into()).map_err(|e| ConvertError::Value(e.to_string()))
+}
+
+/// What a v7 transaction carries beside its bundles.
+fn v7_from_zebra(tx: &zebra_chain::transaction::Transaction) -> Result<V7Data, ConvertError> {
+    // an absent entry is zero (ZIP 248)
+    let delta = |bundle_type: u64| {
+        let value = tx
+            .value_pool_deltas()
+            .iter()
+            .find(|(entry, _)| entry.to_u64() == bundle_type)
+            .map_or(0, |(_, (_, value))| i64::from(*value));
+        SignedZatoshis::try_new(value).map_err(|e| ConvertError::Value(e.to_string()))
+    };
+    let coinbase = tx
+        .coinbase_bundle()
+        .map(|bundle| {
+            let signals = bundle.miner_signals();
+            Ok::<_, ConvertError>(CoinbaseBundle {
+                block_height: Height::try_from(u32::from(bundle.block_height()))
+                    .map_err(|e| ConvertError::Height(e.to_string()))?,
+                block_subsidy: zatoshis(bundle.block_subsidy())?,
+                lockbox_deposits: bundle
+                    .lockbox_deposits()
+                    .iter()
+                    .map(|(id, value)| {
+                        let id = u32::try_from(id.to_u64())
+                            .map_err(|_| ConvertError::Value(format!("lockbox {}", id.to_u64())))?;
+                        Ok((id, zatoshis(*value)?))
+                    })
+                    .collect::<Result<_, ConvertError>>()?,
+                coinbase_data: bundle.coinbase_data().to_vec(),
+                miner_signals: signals
+                    .into_iter()
+                    .flat_map(|signals| signals.signals())
+                    .map(|signal| MinerSignal {
+                        signal_code: signal.signal_code().to_u8(),
+                        level_of_support: signal.level_of_support().to_u8(),
+                    })
+                    .collect(),
+                poll_digest: signals.map(|signals| signals.poll_digest().to_bytes()),
+            })
+        })
+        .transpose()?;
+    Ok(V7Data {
+        deltas: ValuePoolDeltas {
+            transparent: delta(bundle_type::TRANSPARENT)?,
+            coinbase: delta(bundle_type::COINBASE)?,
+            fee: delta(bundle_type::FEE)?,
+            nsm: delta(bundle_type::NSM)?,
+        },
+        coinbase,
     })
 }
 
@@ -176,12 +241,33 @@ fn transparent_from_zebra(
         })
         .collect::<Result<Vec<_>, ConvertError>>()?;
 
+    let pq_inputs = tx
+        .pq_spent_outpoints()
+        .map(|outpoint| TransparentInput {
+            prev_txid: TransactionId::from(outpoint.hash.0),
+            prev_index: outpoint.index,
+        })
+        .collect();
+    let pq_outputs = tx
+        .pq_outputs()
+        .iter()
+        .map(|output| {
+            Ok(PqOutput {
+                value: zatoshis(output.value)?,
+                lock: PqLock {
+                    format: output.lock.format.to_u8(),
+                    scheme: output.lock.scheme.to_u8(),
+                    commitment: output.lock.commitment,
+                },
+            })
+        })
+        .collect::<Result<Vec<_>, ConvertError>>()?;
+
     Ok(TransparentData {
         inputs,
         outputs,
-        // only a v7 transaction has PQ lists, and one is refused above
-        pq_inputs: Vec::new(),
-        pq_outputs: Vec::new(),
+        pq_inputs,
+        pq_outputs,
     })
 }
 

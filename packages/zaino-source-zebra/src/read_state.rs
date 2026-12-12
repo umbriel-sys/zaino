@@ -520,69 +520,197 @@ impl zaino_source::OneShotGetAddressBalance for ZebraReadStateAdapter {
         QueryError<zaino_source::GetAddressBalanceError, ReadStateError>,
     > {
         let valid = parse_addresses(
-            addresses,
+            &addresses,
             &self.network,
             zaino_source::GetAddressBalanceError::InvalidAddress,
         )?;
-
-        match read(&self.state, ReadRequest::AddressBalance(valid)).await? {
-            ReadResponse::AddressBalance { balance, received } => {
-                Ok(zaino_primitives::types::AddressBalance {
-                    balance: zaino_primitives::types::Zatoshis::new(balance.into())
-                        .map_err(ReadStateError::invalid_data)?,
-                    // A lifetime receipts flow, delivered pre-summed by the
-                    // state service; not supply-bounded, so it lands in the
-                    // flow-sum type through its boundary door rather than
-                    // being rejected by the amount bound.
-                    received: zaino_primitives::types::ZatoshisFlowSum::from_summed(received),
-                })
-            }
-            _ => Err(unexpected_response("AddressBalance").into()),
+        let mut requests = Vec::new();
+        if valid.reads_transparent {
+            requests.push(ReadRequest::AddressBalance(valid.transparent));
         }
+        if !valid.pq.is_empty() {
+            requests.push(ReadRequest::PqKeyBalance(valid.pq));
+        }
+
+        // as zebrad: the two kinds summed
+        let (mut total, mut total_received) = (0u64, 0u64);
+        for response in read_at_one_tip(&self.state, requests).await? {
+            match response {
+                ReadResponse::AddressBalance { balance, received }
+                | ReadResponse::PqKeyBalance { balance, received } => {
+                    total = total
+                        .checked_add(u64::from(balance))
+                        .ok_or_else(|| ReadStateError::off_contract("balance out of range"))?;
+                    total_received = total_received.saturating_add(received);
+                }
+                _ => return Err(unexpected_response("AddressBalance").into()),
+            }
+        }
+        Ok(zaino_primitives::types::AddressBalance {
+            balance: zaino_primitives::types::Zatoshis::new(total)
+                .map_err(ReadStateError::invalid_data)?,
+            // A lifetime receipts flow, delivered pre-summed by the state
+            // service; not supply-bounded, so it lands in the flow-sum type
+            // through its boundary door rather than being rejected by the
+            // amount bound.
+            received: zaino_primitives::types::ZatoshisFlowSum::from_summed(total_received),
+        })
     }
 }
 
-/// Validate transparent addresses before they reach the state service.
+/// The addresses of a request, as zebrad reads them: legacy addresses, and
+/// the locks PQ lookup strings name.
+#[derive(Debug)]
+struct Requested {
+    transparent: std::collections::HashSet<zebra_chain::transparent::Address>,
+    /// Without the lock of a scheme no upgrade defines: no coin has it.
+    pq: std::collections::HashSet<zebra_chain::transparent::PqLock>,
+    /// Whether the legacy index is read: for a legacy address, and for a
+    /// request naming no address.
+    reads_transparent: bool,
+}
+
+/// zebrad's attempts at reading both address indexes at one tip.
+const ONE_TIP_ATTEMPTS: usize = 4;
+
+/// Reads `requests` at one best chain tip, as zebrad does: a block between
+/// the legacy and the PQ read could count a coin twice or not at all.
+async fn read_at_one_tip(
+    state: &ReadStateService,
+    requests: Vec<ReadRequest>,
+) -> Result<Vec<ReadResponse>, ReadStateError> {
+    let read_all = || async {
+        let mut responses = Vec::with_capacity(requests.len());
+        for request in &requests {
+            responses.push(read(state, request.clone()).await?);
+        }
+        Ok::<_, ReadStateError>(responses)
+    };
+    if requests.len() <= 1 {
+        return read_all().await;
+    }
+    let tip = || async {
+        match read(state, ReadRequest::Tip).await? {
+            ReadResponse::Tip(tip) => Ok(tip),
+            _ => Err(unexpected_response("Tip")),
+        }
+    };
+    for _ in 0..ONE_TIP_ATTEMPTS {
+        let before = tip().await?;
+        let responses = read_all().await?;
+        if tip().await? == before {
+            return Ok(responses);
+        }
+    }
+    Err(ReadStateError::off_contract(
+        "the best chain tip changed during every attempt to read the address indexes",
+    ))
+}
+
+/// The lookup address of a PQ lock the state answered: zebrad's own string.
+fn lookup_address(
+    network: &Network,
+    lock: &zebra_chain::transparent::PqLock,
+) -> Result<zaino_primitives::types::PqLookupAddress, ReadStateError> {
+    let address = zebra_chain::transparent::pq_address::encode_lock(network.kind(), lock)
+        .ok_or_else(|| ReadStateError::off_contract("a PQ coin of a format other than 0"))?;
+    zaino_primitives::types::PqLookupAddress::parse_reported(&address)
+        .map_err(ReadStateError::invalid_data)
+}
+
+/// A zebra PQ lock as the domain's.
+fn domain_lock(lock: &zebra_chain::transparent::PqLock) -> zaino_primitives::types::PqLock {
+    zaino_primitives::types::PqLock {
+        format: lock.format.to_u8(),
+        scheme: lock.scheme.to_u8(),
+        commitment: lock.commitment,
+    }
+}
+
+/// Validate addresses before they reach the state service.
 ///
 /// Rejection here is the port's domain error (`InvalidAddress`), as on the
 /// RPC path: the caller asked about something that is not an address, and
 /// retrying will not change that.
 fn parse_addresses<E>(
-    addresses: Vec<String>,
+    addresses: &[String],
     network: &Network,
     invalid_address: impl Fn(String) -> E,
-) -> Result<
-    std::collections::HashSet<zebra_chain::transparent::Address>,
-    QueryError<E, ReadStateError>,
->
+) -> Result<Requested, QueryError<E, ReadStateError>>
 where
     E: std::fmt::Debug + std::fmt::Display,
 {
+    use zebra_chain::transparent::pq_address;
+
     let invalid = |address: &str, reason: &dyn std::fmt::Display| {
         QueryError::Domain(invalid_address(format!(
             "invalid transparent address `{address}`: {reason}"
         )))
     };
-    addresses
-        .into_iter()
-        .map(|address| {
-            match address.parse::<zebra_chain::transparent::Address>() {
-                // Parses, but the index never keys on it: zebrad 7 rejects it
-                // rather than answering empty.
-                Ok(zebra_chain::transparent::Address::Tex { .. }) => Err(invalid(
-                    &address,
-                    &"TEX addresses are not supported by the address index",
-                )),
-                // Another network's address can never match: zcashd refuses
-                // it, so this does too (D-88) rather than answering empty.
-                Ok(parsed) if parsed.network_kind() != network.t_addr_kind() => {
-                    Err(invalid(&address, &"an address for another network"))
-                }
-                Ok(parsed) => Ok(parsed),
-                Err(e) => Err(invalid(&address, &e)),
+    let mut pq = std::collections::HashSet::new();
+    let transparent = addresses
+        .iter()
+        .filter_map(|address| {
+            if pq_address::has_lookup_prefix(address) {
+                return match pq_address::parse(address, network.kind()) {
+                    Ok(lookup) => {
+                        pq.extend(lookup.lock());
+                        None
+                    }
+                    Err(e) => Some(Err(invalid(address, &e))),
+                };
             }
+            Some(legacy_address(address, network, &invalid))
         })
-        .collect()
+        .collect::<Result<std::collections::HashSet<_>, _>>()?;
+    Ok(Requested {
+        reads_transparent: !transparent.is_empty() || addresses.is_empty(),
+        transparent,
+        pq,
+    })
+}
+
+/// The PQ output `outpoint` names in its funding transaction: PQ outputs
+/// follow the legacy ones in the outpoint space (ZIP 273).
+fn spent_pq_output(
+    funder: &zebra_chain::transaction::Transaction,
+    outpoint: &zebra_chain::transparent::OutPoint,
+) -> Result<zebra_chain::transparent::PqOutput, ReadStateError> {
+    usize::try_from(outpoint.index)
+        .ok()
+        .and_then(|index| index.checked_sub(funder.outputs().len()))
+        .and_then(|index| funder.pq_outputs().get(index).copied())
+        .ok_or_else(|| {
+            ReadStateError::off_contract(format!(
+                "a PQ input spends {outpoint:?}, which is no PQ output"
+            ))
+        })
+}
+
+/// One legacy address of a request.
+fn legacy_address<E>(
+    address: &str,
+    network: &Network,
+    invalid: &impl Fn(&str, &dyn std::fmt::Display) -> QueryError<E, ReadStateError>,
+) -> Result<zebra_chain::transparent::Address, QueryError<E, ReadStateError>>
+where
+    E: std::fmt::Debug + std::fmt::Display,
+{
+    match address.parse::<zebra_chain::transparent::Address>() {
+        // Parses, but the index never keys on it: zebrad 7 rejects it
+        // rather than answering empty.
+        Ok(zebra_chain::transparent::Address::Tex { .. }) => Err(invalid(
+            address,
+            &"TEX addresses are not supported by the address index",
+        )),
+        // Another network's address can never match: zcashd refuses
+        // it, so this does too (D-88) rather than answering empty.
+        Ok(parsed) if parsed.network_kind() != network.t_addr_kind() => {
+            Err(invalid(address, &"an address for another network"))
+        }
+        Ok(parsed) => Ok(parsed),
+        Err(e) => Err(invalid(address, &e)),
+    }
 }
 
 /// The `max_entries` that detects an answer over [`MAX_ADDRESS_QUERY_RESULTS`]:
@@ -618,28 +746,39 @@ impl zaino_source::OneShotGetAddressUtxos for ZebraReadStateAdapter {
         use zaino_primitives::types::{Script, TransparentAddress, Utxo, Zatoshis};
 
         let valid = parse_addresses(
-            addresses,
+            &addresses,
             &self.network,
             zaino_source::GetAddressUtxosError::InvalidAddress,
         )?;
-
-        let response = read(
-            &self.state,
-            ReadRequest::UtxosByAddresses {
-                addresses: valid,
-                height_range: zebra_chain::block::Height(u32::from(page.start()))
-                    ..=zebra_chain::block::Height::MAX,
-                max_entries: page
-                    .max_entries()
-                    .map(std::num::NonZeroUsize::get)
-                    .or(ADDRESS_QUERY_PROBE),
-            },
-        )
-        .await?;
-        let utxos = match response {
-            ReadResponse::AddressUtxos(utxos) => utxos,
-            _ => return Err(unexpected_response("UtxosByAddresses").into()),
-        };
+        let height_range =
+            zebra_chain::block::Height(u32::from(page.start()))..=zebra_chain::block::Height::MAX;
+        let max_entries = page
+            .max_entries()
+            .map(std::num::NonZeroUsize::get)
+            .or(ADDRESS_QUERY_PROBE);
+        let mut requests = Vec::new();
+        if valid.reads_transparent {
+            requests.push(ReadRequest::UtxosByAddresses {
+                addresses: valid.transparent,
+                height_range: height_range.clone(),
+                max_entries,
+            });
+        }
+        if !valid.pq.is_empty() {
+            requests.push(ReadRequest::UtxosByPqKeys {
+                keys: valid.pq,
+                height_range,
+                max_entries,
+            });
+        }
+        let (mut utxos, mut pq_utxos) = (None, None);
+        for response in read_at_one_tip(&self.state, requests).await? {
+            match response {
+                ReadResponse::AddressUtxos(answer) => utxos = Some(answer),
+                ReadResponse::PqKeyUtxos(answer) => pq_utxos = Some(answer),
+                _ => return Err(unexpected_response("UtxosByAddresses").into()),
+            }
+        }
 
         // Zebra documents this index as ordered by output location, and Zaino
         // relies on that rather than sorting. Verify it, but as a check that
@@ -649,7 +788,7 @@ impl zaino_source::OneShotGetAddressUtxos for ZebraReadStateAdapter {
             zebra_state::OutputLocation::from_usize(zebra_chain::block::Height(0), 0, 0);
         let mut result = Vec::new();
 
-        for (address, txid, location, output) in utxos.utxos() {
+        for (address, txid, location, output) in utxos.iter().flat_map(|utxos| utxos.utxos()) {
             if result.is_empty() {
                 // The first row has nothing to compare against; `previous` is a
                 // floor, not a real predecessor.
@@ -661,7 +800,7 @@ impl zaino_source::OneShotGetAddressUtxos for ZebraReadStateAdapter {
             }
             previous = *location;
 
-            result.push(Utxo {
+            let utxo = Utxo {
                 address: TransparentAddress::try_new(address.to_string())
                     .map(zaino_primitives::types::CoinAddress::Legacy)
                     .map_err(ReadStateError::invalid_data)?,
@@ -674,8 +813,32 @@ impl zaino_source::OneShotGetAddressUtxos for ZebraReadStateAdapter {
                     .map_err(ReadStateError::invalid_data)?,
                 height: Height::try_from(location.height().0)
                     .map_err(ReadStateError::invalid_data)?,
-            });
+            };
+            result.push((*location, utxo));
         }
+        for (output, txid, location) in pq_utxos.iter().flat_map(|utxos| utxos.utxos()) {
+            let utxo = Utxo {
+                address: zaino_primitives::types::CoinAddress::Pq(lookup_address(
+                    &self.network,
+                    &output.lock,
+                )?),
+                txid: zaino_primitives::types::TransactionId::from(txid.0),
+                output_index: location.output_index().index(),
+                lock: zaino_primitives::types::TransparentLock::Pq(domain_lock(&output.lock)),
+                satoshis: Zatoshis::new(u64::from(output.value()))
+                    .map_err(ReadStateError::invalid_data)?,
+                height: Height::try_from(location.height().0)
+                    .map_err(ReadStateError::invalid_data)?,
+            };
+            result.push((*location, utxo));
+        }
+        // as zebrad: both answers are in chain order and share no location,
+        // so sorting merges them; each holds its first `max_entries`
+        result.sort_by_key(|(location, _)| *location);
+        if let Some(max_entries) = max_entries {
+            result.truncate(max_entries);
+        }
+        let result: Vec<Utxo> = result.into_iter().map(|(_, utxo)| utxo).collect();
 
         page.select(result, |utxo| utxo.height).map_err(|limit| {
             QueryError::Domain(zaino_source::GetAddressUtxosError::TooManyResults { limit })
@@ -717,21 +880,12 @@ impl zaino_source::OneShotGetAddressTxids for ZebraReadStateAdapter {
             ));
         }
 
-        let request = ReadRequest::TransactionIdsByAddresses {
-            addresses: parse_addresses(
-                addresses,
-                &self.network,
-                zaino_source::GetAddressTxidsError::InvalidAddress,
-            )?,
-            height_range: zebra_chain::block::Height(u32::from(start))
-                ..=zebra_chain::block::Height(u32::from(end)),
-            max_entries: ADDRESS_QUERY_PROBE,
-        };
-
-        let hashes = match read(&self.state, request).await? {
-            ReadResponse::AddressesTransactionIds(hashes) => hashes,
-            _ => return Err(unexpected_response("TransactionIdsByAddresses").into()),
-        };
+        let valid = parse_addresses(
+            &addresses,
+            &self.network,
+            zaino_source::GetAddressTxidsError::InvalidAddress,
+        )?;
+        let hashes = self.address_transactions(valid, start, end).await?;
         within_result_cap(hashes.len(), |limit| {
             QueryError::Domain(zaino_source::GetAddressTxidsError::TooManyResults { limit })
         })?;
@@ -750,6 +904,52 @@ impl zaino_source::OneShotGetAddressTxids for ZebraReadStateAdapter {
         }
 
         Ok(result)
+    }
+}
+
+impl ZebraReadStateAdapter {
+    /// The transactions touching the requested addresses in a height range,
+    /// by location: both indexes merged as zebrad merges them. A transaction
+    /// moving a legacy coin into a PQ coin is in both answers at one
+    /// location, and is kept once.
+    async fn address_transactions(
+        &self,
+        requested: Requested,
+        start: Height,
+        end: Height,
+    ) -> Result<
+        std::collections::BTreeMap<
+            zebra_state::TransactionLocation,
+            zebra_chain::transaction::Hash,
+        >,
+        ReadStateError,
+    > {
+        let height_range = zebra_chain::block::Height(u32::from(start))
+            ..=zebra_chain::block::Height(u32::from(end));
+        let mut requests = Vec::new();
+        if requested.reads_transparent {
+            requests.push(ReadRequest::TransactionIdsByAddresses {
+                addresses: requested.transparent,
+                height_range: height_range.clone(),
+                max_entries: ADDRESS_QUERY_PROBE,
+            });
+        }
+        if !requested.pq.is_empty() {
+            requests.push(ReadRequest::TransactionIdsByPqKeys {
+                keys: requested.pq,
+                height_range,
+                max_entries: ADDRESS_QUERY_PROBE,
+            });
+        }
+        let mut located = std::collections::BTreeMap::new();
+        for response in read_at_one_tip(&self.state, requests).await? {
+            match response {
+                ReadResponse::AddressesTransactionIds(answer)
+                | ReadResponse::PqKeysTransactionIds(answer) => located.extend(answer),
+                _ => return Err(unexpected_response("TransactionIdsByAddresses")),
+            }
+        }
+        Ok(located)
     }
 }
 
@@ -790,21 +990,13 @@ impl zaino_source::OneShotGetAddressDeltas for ZebraReadStateAdapter {
             ));
         }
 
-        let request = ReadRequest::TransactionIdsByAddresses {
-            addresses: parse_addresses(
-                addresses.clone(),
-                &self.network,
-                zaino_source::GetAddressDeltasError::InvalidAddress,
-            )?,
-            height_range: zebra_chain::block::Height(u32::from(start))
-                ..=zebra_chain::block::Height(u32::from(end)),
-            max_entries: ADDRESS_QUERY_PROBE,
-        };
-
-        let located = match read(&self.state, request).await? {
-            ReadResponse::AddressesTransactionIds(located) => located,
-            _ => return Err(unexpected_response("TransactionIdsByAddresses").into()),
-        };
+        let valid = parse_addresses(
+            &addresses,
+            &self.network,
+            zaino_source::GetAddressDeltasError::InvalidAddress,
+        )?;
+        let pq_locks = valid.pq.clone();
+        let located = self.address_transactions(valid, start, end).await?;
         within_result_cap(located.len(), |limit| {
             QueryError::Domain(zaino_source::GetAddressDeltasError::TooManyResults { limit })
         })?;
@@ -868,6 +1060,46 @@ impl zaino_source::OneShotGetAddressDeltas for ZebraReadStateAdapter {
                         ))
                     })?;
                 deltas.extend(delta(index, &spent, true)?);
+            }
+
+            // PQ coins of the requested keys: a receive under the shared
+            // outpoint index, a spend under its position in the PQ inputs.
+            if pq_locks.is_empty() {
+                continue;
+            }
+            let pq_delta = |lock: &transparent::PqLock, satoshis: i64, index: usize| {
+                Ok::<_, ReadStateError>(AddressDelta {
+                    satoshis: zaino_primitives::types::SignedZatoshis::try_new(satoshis)
+                        .map_err(ReadStateError::invalid_data)?,
+                    txid: delta_txid,
+                    index: u32::try_from(index).map_err(ReadStateError::invalid_data)?,
+                    height,
+                    address: zaino_primitives::types::CoinAddress::Pq(lookup_address(
+                        &self.network,
+                        lock,
+                    )?),
+                    block_index,
+                })
+            };
+            let legacy_outputs = transaction.outputs().len();
+            for (index, output) in transaction.pq_outputs().iter().enumerate() {
+                if pq_locks.contains(&output.lock) {
+                    let index = legacy_outputs.saturating_add(index);
+                    deltas.push(pq_delta(&output.lock, output.value.zatoshis(), index)?);
+                }
+            }
+            for (index, outpoint) in transaction.pq_spent_outpoints().enumerate() {
+                let funder = match funders.entry(outpoint.hash) {
+                    Entry::Occupied(found) => Arc::clone(found.get()),
+                    Entry::Vacant(slot) => {
+                        Arc::clone(slot.insert(self.mined_transaction(outpoint.hash).await?))
+                    }
+                };
+                let spent = spent_pq_output(&funder, &outpoint)?;
+                if pq_locks.contains(&spent.lock) {
+                    let value = spent.value.zatoshis().saturating_neg();
+                    deltas.push(pq_delta(&spent.lock, value, index)?);
+                }
             }
         }
 
@@ -1611,6 +1843,7 @@ impl zaino_source::OneShotGetBlockchainInfo for ZebraReadStateAdapter {
             ("orchard", balance.orchard_amount()),
             ("lockbox", balance.deferred_amount()),
             ("ironwood", balance.ironwood_amount()),
+            ("fdldf", balance.fdldf_amount()),
         ];
         let value_pools = pools
             .iter()
@@ -1821,7 +2054,7 @@ impl zaino_source::OneShotGetBlockDeltas for ZebraReadStateAdapter {
         QueryError<zaino_source::GetBlockDeltasError, ReadStateError>,
     > {
         use zaino_primitives::types::{
-            rpc::{BlockDelta, BlockDeltas, InputDelta, OutputDelta},
+            rpc::{BlockDelta, BlockDeltas, InputDelta, OutputDelta, PqInputDelta, PqOutputDelta},
             MerkleRoot, SignedZatoshis, TransactionId, TransparentAddress, Zatoshis,
         };
         use zebra_chain::serialization::ZcashSerialize as _;
@@ -1865,14 +2098,43 @@ impl zaino_source::OneShotGetBlockDeltas for ZebraReadStateAdapter {
 
         let mut deltas = Vec::with_capacity(block.transactions.len());
         for (tx_index, transaction) in block.transactions.iter().enumerate() {
-            if transaction.version() >= 7 {
-                return Err(ReadStateError::off_contract(format!(
-                    "transaction {} is version {}, whose PQ lists this read does not convert",
-                    transaction.hash(),
-                    transaction.version()
-                ))
-                .into());
+            let mut pq_inputs = Vec::new();
+            for (index, outpoint) in transaction.pq_spent_outpoints().enumerate() {
+                let previous = self
+                    .prevout_transaction(outpoint.hash)
+                    .await?
+                    .ok_or_else(|| {
+                        ReadStateError::off_contract(format!(
+                            "getblockdeltas: prevout tx {} not in the chain",
+                            outpoint.hash
+                        ))
+                    })?;
+                let spent = spent_pq_output(&previous, &outpoint)?;
+                pq_inputs.push(PqInputDelta {
+                    address: lookup_address(&self.network, &spent.lock)?,
+                    satoshis: SignedZatoshis::try_new(spent.value.zatoshis().saturating_neg())
+                        .map_err(ReadStateError::invalid_data)?,
+                    index: u32::try_from(index).map_err(ReadStateError::invalid_data)?,
+                    prev_txid: TransactionId::from(outpoint.hash.0),
+                    prev_output: outpoint.index,
+                });
             }
+            let legacy_outputs = transaction.outputs().len();
+            let pq_outputs = transaction
+                .pq_outputs()
+                .iter()
+                .enumerate()
+                .map(|(index, output)| {
+                    Ok(PqOutputDelta {
+                        address: lookup_address(&self.network, &output.lock)?,
+                        satoshis: Zatoshis::new(u64::from(output.value))
+                            .map_err(ReadStateError::invalid_data)?,
+                        index: u32::try_from(legacy_outputs.saturating_add(index))
+                            .map_err(ReadStateError::invalid_data)?,
+                    })
+                })
+                .collect::<Result<Vec<_>, ReadStateError>>()?;
+
             let mut inputs = Vec::new();
             for (index, input) in transaction.inputs().iter().enumerate() {
                 // A coinbase input creates value rather than moving it, and
@@ -1936,9 +2198,8 @@ impl zaino_source::OneShotGetBlockDeltas for ZebraReadStateAdapter {
                 index: tx_index as u32,
                 inputs,
                 outputs,
-                // only a v7 transaction has PQ lists, and one is refused above
-                pq_inputs: Vec::new(),
-                pq_outputs: Vec::new(),
+                pq_inputs,
+                pq_outputs,
             });
         }
 
@@ -2022,8 +2283,12 @@ mod address_query_tests {
     fn tex_addresses_are_refused() {
         for network in [NetworkType::Main, NetworkType::Test, NetworkType::Regtest] {
             let tex = ZcashAddress::from_tex(network, [7; 20]).encode();
-            let refused = parse_addresses(vec![tex.clone()], &Network::Mainnet, InvalidAddress)
-                .expect_err("a TEX address must be refused");
+            let refused = parse_addresses(
+                std::slice::from_ref(&tex),
+                &Network::Mainnet,
+                InvalidAddress,
+            )
+            .expect_err("a TEX address must be refused");
             assert!(
                 matches!(&refused, QueryError::Domain(InvalidAddress(why)) if why.contains("TEX")),
                 "{tex}: {refused:?}"
@@ -2035,7 +2300,7 @@ mod address_query_tests {
     #[test]
     fn malformed_addresses_are_invalid_address() {
         let refused = parse_addresses(
-            vec!["not an address".to_owned()],
+            &["not an address".to_owned()],
             &Network::Mainnet,
             InvalidAddress,
         )
@@ -2054,12 +2319,52 @@ mod address_query_tests {
         let testnet = ZcashAddress::from_transparent_p2pkh(NetworkType::Test, [7; 20]).encode();
         let regtest = Network::new_regtest(Default::default());
         assert!(matches!(
-            parse_addresses(vec![mainnet.clone()], &regtest, InvalidAddress),
+            parse_addresses(std::slice::from_ref(&mainnet), &regtest, InvalidAddress),
             Err(QueryError::Domain(InvalidAddress(why))) if why.contains("another network")
         ));
-        assert!(parse_addresses(vec![testnet.clone()], &regtest, InvalidAddress).is_ok());
-        assert!(parse_addresses(vec![mainnet], &Network::Mainnet, InvalidAddress).is_ok());
-        assert!(parse_addresses(vec![testnet], &Network::Mainnet, InvalidAddress).is_err());
+        assert!(parse_addresses(std::slice::from_ref(&testnet), &regtest, InvalidAddress).is_ok());
+        assert!(parse_addresses(&[mainnet], &Network::Mainnet, InvalidAddress).is_ok());
+        assert!(parse_addresses(&[testnet], &Network::Mainnet, InvalidAddress).is_err());
+    }
+
+    /// A PQ lookup string names its lock and reads no legacy index; one of
+    /// a scheme no upgrade defines names no lock, as zebrad reads it; one
+    /// for another network is refused; a request naming no address reads
+    /// the legacy index.
+    #[test]
+    fn pq_lookup_strings_name_their_locks() {
+        use zebra_chain::parameters::NetworkKind;
+        use zebra_chain::transparent::pq_address::encode;
+
+        let regtest = Network::new_regtest(Default::default());
+        let legacy = ZcashAddress::from_transparent_p2pkh(NetworkType::Test, [7; 20]).encode();
+        let defined = encode(NetworkKind::Regtest, 1, &[3; 32]);
+        let undefined = encode(NetworkKind::Regtest, 9, &[3; 32]);
+
+        let both = parse_addresses(&[legacy, defined.clone()], &regtest, InvalidAddress)
+            .expect("both kinds");
+        assert_eq!((both.transparent.len(), both.pq.len()), (1, 1));
+        assert!(both.reads_transparent);
+        let lock = both.pq.iter().next().expect("one lock");
+        assert_eq!(
+            super::lookup_address(&regtest, lock)
+                .expect("format 0")
+                .as_str(),
+            defined
+        );
+
+        let pq_only = parse_addresses(&[defined], &regtest, InvalidAddress).expect("a lock");
+        assert!(!pq_only.reads_transparent && pq_only.pq.len() == 1);
+        let unknown = parse_addresses(&[undefined], &regtest, InvalidAddress).expect("parses");
+        assert!(!unknown.reads_transparent && unknown.pq.is_empty());
+        let none = parse_addresses(&[], &regtest, InvalidAddress).expect("empty");
+        assert!(none.reads_transparent && none.pq.is_empty());
+
+        let mainnet = encode(NetworkKind::Mainnet, 1, &[3; 32]);
+        assert!(matches!(
+            parse_addresses(&[mainnet], &regtest, InvalidAddress),
+            Err(QueryError::Domain(InvalidAddress(_)))
+        ));
     }
 
     /// The probe asks for one row past the cap, so an oversize answer is seen.

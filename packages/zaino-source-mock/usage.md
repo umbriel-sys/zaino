@@ -64,12 +64,12 @@ has NU6 at 1 and NU6.1 and NU6.2 at 2.
 
 `subsidy_tests` holds the schedule to zebra-chain's own functions, runs
 zebra's subsidy and miner-fee consensus checks on the builder's blocks, and
-pins the coinbases and lockbox pools zebrad 7.3.0 and Zakura mined on
+pins the coinbases and lockbox pools zebrad and Zakura mined on
 Regtest with the same schedule. NSM reissuance (ZIP 237) never starts on
 these schedules, by zebra's own rule, at any height.
 `undefined_pq_pair_transaction` is a v7 transaction
 with a PQ output no upgrade defines, for a decoder's refusal. The `Full`
-check stops at v6: zebra 7.3.0 parses no v7.
+check covers v7 blocks too.
 
 A spec a chain cannot hold panics: notes in a pool not yet active, or more
 than a block's 2 MB (`SAPLING_PER_BLOCK`, `ACTIONS_PER_BLOCK`); spread notes
@@ -165,8 +165,8 @@ and transactions.
 mempool first, then the best chain, then side blocks; its object is the same
 renderer's (a side-chain one with its block and no height, a mempool one
 unplaced). `MockChain::zebrad_transaction(txid)` is zebra-rpc's builder's
-JSON, the oracle for a transport's verbose `getrawtransaction`; zebra 7.3.0
-parses no v7 transaction, so it answers `None` for one. `CallArg::Transaction`
+JSON, the oracle for a transport's verbose `getrawtransaction`, v7
+included. `CallArg::Transaction`
 logs the verbosity asked.
 
 Where zcashd and zebra legitimately differ the mock has a `NodeFacts` switch

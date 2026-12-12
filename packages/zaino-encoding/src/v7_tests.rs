@@ -98,6 +98,28 @@ fn every_valid_vector_gives_its_pinned_digests() {
     }
 }
 
+/// zebra reads every whole transaction as this crate does: its conversion
+/// is our domain transaction, and its txid and authorizing digest are ours.
+#[test]
+fn zebra_reads_every_valid_vector_the_same() {
+    use zebra_chain::serialization::ZcashDeserializeInto as _;
+    for (name, tx, _, _) in &valid() {
+        let zebra: zebra_chain::transaction::Transaction = tx
+            .zcash_deserialize_into()
+            .unwrap_or_else(|e| panic!("{name}: zebra: {e}"));
+        let converted = zaino_primitives::zebra::transaction_from_zebra(&zebra)
+            .unwrap_or_else(|e| panic!("{name}: conversion: {e}"));
+        let domain = parse_transaction(tx).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(converted, domain, "{name}");
+        let raw = RawTransaction::parse(tx).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(
+            zebra.auth_digest().map(|digest| digest.0),
+            raw.auth_digest().ok(),
+            "{name}: auth"
+        );
+    }
+}
+
 /// The vectors reach every bundle type, both PQ lists, lockbox deposits and
 /// miner signals.
 #[test]

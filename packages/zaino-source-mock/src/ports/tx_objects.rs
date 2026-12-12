@@ -1,7 +1,7 @@
 //! Transaction objects of `getblock` and `getrawtransaction`, from
 //! `zaino-encoding`'s renderer: the object an adapter reading the validator
 //! holds, for every transaction version. zebra-rpc's own builder is kept as
-//! the test oracle for v1–v6 ([`zebrad_object`]).
+//! the test oracle ([`zebrad_object`]).
 
 use std::sync::Arc;
 
@@ -113,7 +113,7 @@ pub(crate) fn transaction_object<E: std::fmt::Debug + std::fmt::Display>(
 }
 
 /// The object zebrad's `getrawtransaction` builds for `txid`: the oracle
-/// for v1–v6. zebra 7.3.0 parses no v7 transaction.
+/// for every version.
 pub(crate) fn zebrad_object<E: std::fmt::Debug + std::fmt::Display>(
     served: &Served<'_>,
     txid: zaino_primitives::types::TransactionId,

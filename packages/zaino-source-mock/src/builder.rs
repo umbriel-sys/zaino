@@ -4,8 +4,8 @@
 //! upgrade requires, and its domain [`Block`] is parsed from those bytes by
 //! the raw parser at [`BlockVerification::Light`]: txids, merkle root and
 //! hash are real. The mock's tests check every block shape at
-//! [`BlockVerification::Full`], where zebra's parse must agree (through v6:
-//! zebra 7.3.0 parses no v7); building at `Full` costs ~24x. Each coinbase
+//! [`BlockVerification::Full`], where zebra's parse must agree; building at
+//! `Full` costs ~24x. Each coinbase
 //! pays [`FAN`]
 //! outputs; a block's transparent spends spend its parent's coinbase
 //! outputs, so spends are valid on every branch; a [`BlockSpec::seed`] tells

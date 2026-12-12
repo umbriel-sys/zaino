@@ -51,10 +51,16 @@ parameters on mainnet and testnet, adopted wholesale on regtest, refused on
 a consensus branch this build does not know), launches the read-state
 syncer and waits until it holds zebra's tip, by hash.
 
-`connect` refuses two networks, each with an error naming the JSON-RPC
-backend: a schedule that includes NU8, active or pending, because the linked
-zebra crates read neither v7 transactions nor the state format zebrad stores
-them in; and the `ConfiguredTestnet` kind, which has no zebra network.
+`connect` refuses the `ConfiguredTestnet` kind, which has no zebra network,
+with an error naming the JSON-RPC backend.
+
+An NU8 chain is read from zebra's state as any other. Blocks carry their v7
+data and PQ lists (`zaino_primitives::zebra`). The address ports take PQ
+lookup strings beside legacy addresses and answer as zebrad's address
+methods do: both indexes read at one best chain tip, balances summed,
+transactions and unspent outputs merged in chain order, a lookup string of a
+scheme no upgrade defines naming no coin. `get_block_deltas` lists each
+transaction's PQ inputs and outputs under their lookup addresses.
 
 `verify_network` is the same verification without a runtime network, for a
 backend that reads no zebra state. It also checks a `ConfiguredTestnet`,

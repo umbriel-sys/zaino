@@ -135,6 +135,6 @@ there: without their index they are −32601.
   commitment), an empty `script`, and the canonical lookup address.
 - `CompactTx.fee` of a v7 transaction is the fee it states.
 
-**Backends.** Over JSON-RPC Zaino serves whatever NU8 chain the validator
-serves. The read-state backend refuses a schedule that includes NU8 until
-the zebra crates Zaino links can read v7.
+**Backends.** Both backends serve an NU8 chain: over JSON-RPC whatever the
+validator serves, and from zebrad's state (zebrad 8.0.0-rc.1 or later) with
+the zebra crates Zaino links.

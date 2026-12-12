@@ -12,9 +12,7 @@ crate = "zainod"
 kind = "feature"
 description = """
 The NU8 consensus branch (`42e13092`) is known. On the public testnet NU8 is \
-verified at ZIP 280's height, 4,726,000. The `zebra` \
-validator kind refuses a schedule that includes NU8, with an error naming \
-`zcash_rpc`: the linked zebra crates cannot read it from zebra's state."""
+verified at ZIP 280's height, 4,726,000."""
 
 [[changes]]
 crate = "zaino-primitives"
@@ -45,12 +43,12 @@ height is checked against the one zebra compiles (ZIP 280's, 4,726,000)."""
 crate = "zaino-source-zebra"
 kind = "breaking"
 description = """
-`ZebraValidator::connect` refuses a schedule that includes NU8 and the \
-`ConfiguredTestnet` kind, each with an error naming the JSON-RPC backend. \
-`adopt_network` refuses `ConfiguredTestnet`, which has no zebra network."""
+`ZebraValidator::connect` refuses the `ConfiguredTestnet` kind, with an \
+error naming the JSON-RPC backend. `adopt_network` refuses \
+`ConfiguredTestnet`, which has no zebra network."""
 migration = """
-Use the JSON-RPC backend for either network. Call `verify_network` where only \
-the check is needed."""
+Use the JSON-RPC backend for a configured testnet. Call `verify_network` \
+where only the check is needed."""
 
 [[changes]]
 crate = "zaino-encoding"

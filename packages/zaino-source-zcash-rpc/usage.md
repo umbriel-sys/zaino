@@ -58,9 +58,8 @@ diagnosing one:
 | `Light` | + the header's merkle root over the txids; anchors, note commitments and Orchard-shaped nullifiers as canonical field elements | ~1.13× |
 | `Full` | + zebra's own parse, curve points included, which must give the same block | ~24× |
 
-Neither level checks proofs, signatures or consensus rules. `Full` refuses a
-block holding a v7 transaction, which the linked zebra (7.3.0) cannot parse:
-use `Light` on an NU8 chain until zebra can.
+Neither level checks proofs, signatures or consensus rules. `Full` covers
+v7 transactions: the linked zebra (8.0.0-rc.1) parses them.
 
 `parse_block(bytes, verification)` is public, with the three levels;
 `zaino-source-mock` builds its blocks through it. A crate that only needs

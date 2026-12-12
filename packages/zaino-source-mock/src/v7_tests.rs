@@ -626,6 +626,54 @@ fn a_block_with_an_undefined_pq_pair_is_refused() {
     }
 }
 
+/// `getrawtransaction`'s object for every transaction across NU8 is the one
+/// zebrad's own builder writes: v7 coinbases, PQ funding and PQ spends.
+#[tokio::test]
+async fn v7_objects_are_zebrads() {
+    let chain = across_nu8().build();
+    let mut v7 = 0;
+    for at in [NU8_AT, NU8_AT + 1, NU8_AT + 2] {
+        for listed in objects(&chain, at).await {
+            let answer = chain
+                .get_transaction(listed.txid, TransactionVerbosity::Object)
+                .await
+                .expect("answered");
+            let TransactionAnswer::Object(object) = answer else {
+                panic!("an object was asked");
+            };
+            let zebrad = chain
+                .zebrad_transaction(listed.txid)
+                .expect("zebra reads it");
+            let zebrad = zaino_source_zcash_rpc::parse_transaction_object(&zebrad)
+                .unwrap_or_else(|error| panic!("height {at}: {error}"));
+            assert_eq!(*object, zebrad, "height {at}");
+            v7 += usize::from(object.version == 7);
+        }
+    }
+    assert!(v7 >= 5, "{v7} v7 objects compared");
+}
+
+/// Every block across NU8, re-parsed at `Full`, is the block built: zebra's
+/// parse agrees with ours on v7 coinbases, PQ funding and PQ spends.
+#[test]
+fn every_block_across_nu8_passes_full_verification() {
+    use zaino_source_zcash_rpc::{parse_block, BlockVerification};
+    let blocks = across_nu8().into_blocks();
+    let mut v7 = 0;
+    for built in &blocks {
+        let raw = built.raw.as_ref().expect("built with bytes");
+        let full = parse_block(&raw.block, BlockVerification::Full)
+            .unwrap_or_else(|error| panic!("height {}: {error}", built.height()));
+        assert_eq!(full, built.block, "height {}", built.height());
+        v7 += full
+            .transactions()
+            .iter()
+            .filter(|transaction| transaction.v7.is_some())
+            .count();
+    }
+    assert!(v7 >= 5, "{v7} v7 transactions compared");
+}
+
 #[test]
 #[should_panic(expected = "before NU8")]
 fn pq_transactions_before_nu8_are_refused() {

@@ -27,10 +27,8 @@ pub enum BlockVerification {
     /// commitment and Orchard-shaped nullifier as a canonical field element.
     Light,
     /// Light, then zebra's own parse (curve points included), which must
-    /// give the same block. Parse-level validity: no proofs or signatures.
-    /// The linked zebra (7.3.0) parses no v7 transaction, so a block holding
-    /// one is refused at this level ([`RawBlockError::Upstream`]): use
-    /// `Light` on an NU8 chain until zebra can.
+    /// give the same block, v7 transactions included. Parse-level validity:
+    /// no proofs or signatures.
     Full,
 }
 

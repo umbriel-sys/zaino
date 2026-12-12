@@ -1,9 +1,9 @@
 //! The verbose transaction object of `getblock` (verbosity 2 and 3) and
 //! `getrawtransaction`, from a transaction's bytes, for every version.
 //!
-//! Byte fields are held as the validators write them: zebrad 7.3.0 for v1–v6
-//! (its builder is this module's test oracle), and Zakura's v7 additions
-//! (`pqvin`, `pqvout`, `valuePoolDeltas`, `coinbase`; revision `d38a60ec1`).
+//! Byte fields are held as zebrad 8.0.0-rc.1 writes them (its builder is the
+//! test oracle), the v7 additions included (`pqvin`, `pqvout`,
+//! `valuePoolDeltas`, `coinbase`).
 
 use zaino_primitives::types::rpc::{
     CoinbaseVerbose, InputVerbose, JoinSplitVerbose, LockboxDepositVerbose, MinerPollVerbose,

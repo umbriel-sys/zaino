@@ -41,8 +41,9 @@ crate = "zaino-primitives"
 kind = "breaking"
 description = """
 Built on zebra-chain 19 and `orchard 0.17.0-pre.0` (feature `zebra`). \
-`zebra::transaction_from_zebra` and `zebra::block_from_zebra` refuse a v7 \
-transaction with `ConvertError::UnconvertedVersion`."""
+`zebra::transaction_from_zebra` and `zebra::block_from_zebra` convert a v7 \
+transaction with its value pool deltas, coinbase bundle and PQ lists, and \
+refuse a later version with `ConvertError::UnconvertedVersion`."""
 migration = "Handle `ConvertError::UnconvertedVersion`."
 
 [[changes]]
