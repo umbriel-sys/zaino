@@ -35,6 +35,7 @@ const V7_TRANSPARENT: &[u8; 16] = b"ZTxIdTranspaH_v7";
 const V7_PQ_EFFECTS: &[u8; 16] = b"ZTxIdPqTrnspHash";
 const V7_COINBASE: &[u8; 16] = b"ZTxIdCoinbasHash";
 const V7_AUTH_BUNDLES: &[u8; 16] = b"ZTxAuthBnd__Hash";
+const V7_AUTH_TRANSPARENT: &[u8; 16] = b"ZTxAuthTransH_v7";
 const V7_AUTH_PQ: &[u8; 16] = b"ZTxAuthPqTrnHash";
 
 /// The authorizing-data commitment of a transaction before v5 (ZIP 244).
@@ -593,7 +594,7 @@ fn v7_auth_digest(tx: &RawTransaction<'_>, branch: u32) -> Digest {
     if has_transparent_auth(tx) {
         let mut pq = hasher(V7_AUTH_PQ);
         update_input_auth(&mut pq, &tx.pq_inputs)?;
-        let mut h = hasher(AUTH_TRANSPARENT);
+        let mut h = hasher(V7_AUTH_TRANSPARENT);
         update_input_auth(&mut h, &tx.inputs)?;
         h.update(&digest(&pq)?);
         update_entry(&mut bundles, TRANSPARENT, digest(&h)?);

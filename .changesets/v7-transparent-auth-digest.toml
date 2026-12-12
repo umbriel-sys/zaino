@@ -1,0 +1,19 @@
+[[changes]]
+crate = "zaino-encoding"
+kind = "fix"
+description = """
+The authorizing-data digest of a v7 transaction with transparent or PQ \
+inputs hashes its transparent part under `ZTxAuthTransH_v7`, as ZIP 248 \
+specifies since 2026-12-11 and zebrad 8.0.0-rc.1 and Zakura 1.9.3 compute \
+it. It used ZIP 244's `ZTxAuthTransHash`, so `RawTransaction::auth_digest` \
+and the `authdigest` of a rendered transaction were wrong for those \
+transactions. The vendored ZIP 248 vectors are zcash-test-vectors master \
+`6fe718f`."""
+
+[[changes]]
+crate = "zainod"
+kind = "fix"
+description = """
+`getrawtransaction` and `getblock` answer the `authdigest` of a v7 \
+transaction with transparent or PQ inputs as zebrad 8.0.0-rc.1 and Zakura \
+1.9.3 do (ZIP 248's `ZTxAuthTransH_v7`)."""

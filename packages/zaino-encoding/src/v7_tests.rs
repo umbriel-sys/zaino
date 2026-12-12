@@ -2,13 +2,13 @@
 //! under their licences (`LICENSE-MIT`, `LICENSE-APACHE`,
 //! `zip_0248_pq.COPYRIGHT`).
 //!
-//! Used, from `zcash/zcash-test-vectors`:
-//! - `zip_0248_tx.json` at master `cf0f057`: 20 whole transactions, each
-//!   with its txid and authorizing-data digest.
-//! - `zip_0248_invalid.json` at `cf0f057`: 47 transactions, each breaking
-//!   one rule at a named stage (`parse`, `bundle_parse`, `consensus`).
-//! - `zip_0248_pq.json` at branch `zip248-zakura-pq-corpus` (`b05d5be`):
-//!   5 whole transactions with PQ inputs and outputs.
+//! Used, from `zcash/zcash-test-vectors` at master `6fe718f` (the
+//! transparent authorizing digest under `ZTxAuthTransH_v7`):
+//! - `zip_0248_tx.json`: 20 whole transactions, each with its txid and
+//!   authorizing-data digest.
+//! - `zip_0248_invalid.json`: 47 transactions, each breaking one rule at a
+//!   named stage (`parse`, `bundle_parse`, `consensus`).
+//! - `zip_0248_pq.json`: 5 whole transactions with PQ inputs and outputs.
 //!
 //! Held back:
 //! - `zip_0248_zakura.json` (master): provisional version group and branch
