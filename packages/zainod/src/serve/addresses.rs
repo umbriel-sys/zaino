@@ -3,8 +3,10 @@
 
 use std::collections::HashSet;
 
-use zaino_primitives::types::{CoinAddress, PqLookupAddress, TransparentAddress};
-use zcash_address::{ConversionError, TryFromAddress, ZcashAddress};
+use zaino_primitives::types::{
+    parse_zcash_address, CoinAddress, PqLookupAddress, TransparentAddress, MAX_LOOKUP_LEN,
+};
+use zcash_address::{ConversionError, TryFromAddress};
 use zcash_protocol::consensus::NetworkType;
 
 /// zebrad's bound on the addresses of one request.
@@ -25,7 +27,7 @@ pub enum AddressesError {
     /// A malformed or non-transparent address (zebrad's −5).
     #[error("invalid address {address}: {reason}")]
     Invalid {
-        /// The address as sent.
+        /// The address as sent, cut after [`MAX_LOOKUP_LEN`] characters.
         address: String,
         /// Why it is refused.
         reason: String,
@@ -47,7 +49,18 @@ impl TryFromAddress for Tex {
 }
 
 fn is_tex(address: &str) -> bool {
-    ZcashAddress::try_from_encoded(address).is_ok_and(|address| address.convert::<Tex>().is_ok())
+    parse_zcash_address(address).is_ok_and(|address| address.convert::<Tex>().is_ok())
+}
+
+/// `address` as a refusal quotes it. No address these methods take is longer
+/// than the cut, and a gRPC refusal is a header.
+fn quoted(address: &str) -> String {
+    let mut characters = address.chars();
+    let mut quoted: String = characters.by_ref().take(MAX_LOOKUP_LEN).collect();
+    if characters.next().is_some() {
+        quoted.push_str("...");
+    }
+    quoted
 }
 
 /// The addresses of a request: at most [`MAX_REQUEST_ADDRESSES`], each a
@@ -74,7 +87,7 @@ pub fn checked_addresses(addresses: &[String]) -> Result<Vec<CoinAddress>, Addre
 /// canonical spelling, so two spellings of one are one address.
 fn coin_address(address: &str) -> Result<CoinAddress, AddressesError> {
     let invalid = |reason: String| AddressesError::Invalid {
-        address: address.to_owned(),
+        address: quoted(address),
         reason,
     };
     let legacy = match TransparentAddress::try_new(address) {
@@ -137,5 +150,23 @@ mod tests {
             check(&vec!["x"; MAX_REQUEST_ADDRESSES + 1]),
             Err(AddressesError::TooMany)
         );
+    }
+
+    /// A refusal quotes an address of any length these methods take whole,
+    /// and the start of a longer one.
+    #[test]
+    fn a_refusal_quotes_the_start_of_a_long_address() {
+        for (sent, shown) in [
+            ("9".repeat(MAX_LOOKUP_LEN), "9".repeat(MAX_LOOKUP_LEN)),
+            (
+                "é".repeat(4 * 1024 * 1024),
+                format!("{}...", "é".repeat(MAX_LOOKUP_LEN)),
+            ),
+        ] {
+            let Err(AddressesError::Invalid { address, .. }) = check(&[&sent]) else {
+                panic!("refused as invalid");
+            };
+            assert_eq!(address, shown);
+        }
     }
 }

@@ -2,6 +2,7 @@
 
 mod address_balance;
 mod address_delta;
+mod address_string;
 mod aliases;
 mod block;
 mod block_commitments;
@@ -49,6 +50,7 @@ mod zatoshis;
 
 pub use address_balance::AddressBalance;
 pub use address_delta::AddressDelta;
+pub use address_string::{parse_zcash_address, MAX_NON_UNIFIED_ADDRESS_LEN};
 pub use aliases::{BlockTime, Difficulty, EquihashNonce, OutputIndex, SubtreeIndex, TxIndex};
 pub use block::{Block, BlockError, BlockHeader, ChainMetadata};
 pub use block_commitments::BlockCommitments;

@@ -727,17 +727,19 @@ async fn jsonrpc_address_reads_are_the_chains() {
 
     let tex = "textest1qyqszqgpqyqszqgpqyqszqgpqyqszqgpfcjgfy";
     let too_many = vec!["x"; MAX_REQUEST_ADDRESSES + 1];
+    // megabytes are refused at once, not Base58-decoded
+    let long = "9".repeat(4 * 1024 * 1024);
     for method in [
         "getaddressbalance",
         "getaddressutxos",
         "getaddresstxids",
         "getaddressdeltas",
     ] {
-        for invalid in ["not an address", tex] {
+        for invalid in ["not an address", tex, &long] {
             assert_eq!(
                 call(&rpc, method, json!([{ "addresses": [invalid] }])).await,
                 Err(INVALID_ADDRESS_OR_KEY),
-                "{method} {invalid}"
+                "{method}"
             );
         }
         assert_eq!(
@@ -892,6 +894,15 @@ async fn jsonrpc_validator_answers_pass_through() {
         ok(&rpc, "z_validateaddress", json!(["nope"])).await,
         json!({ "isvalid": false })
     );
+    // megabytes are refused at once, not Base58-decoded
+    let long = "9".repeat(4 * 1024 * 1024);
+    for method in ["validateaddress", "z_validateaddress"] {
+        assert_eq!(
+            ok(&rpc, method, json!([long])).await,
+            json!({ "isvalid": false }),
+            "{method}"
+        );
+    }
 
     // no store: the txout set is not built
     assert_eq!(

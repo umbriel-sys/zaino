@@ -19,7 +19,7 @@ use crate::{
 /// Shared by both entry points so the two RPCs cannot disagree about which
 /// addresses exist.
 fn parse_for_network<P: Parameters>(raw_address: &str, params: &P) -> Option<Address> {
-    let parsed = raw_address.parse::<zcash_address::ZcashAddress>().ok()?;
+    let parsed = zaino_primitives::types::parse_zcash_address(raw_address).ok()?;
 
     match parsed.convert_if_network::<Address>(params.network_type()) {
         Ok(address) => Some(address),
@@ -160,6 +160,18 @@ mod tests {
             z_validate_address("not an address".into(), &TEST),
             ZValidatedAddress::Invalid
         );
+    }
+
+    /// A string of megabytes is refused at once by both entry points, not
+    /// Base58-decoded.
+    #[test]
+    fn a_very_long_string_is_invalid() {
+        let long = "9".repeat(4 * 1024 * 1024);
+        assert_eq!(
+            validate_address(long.clone(), &TEST),
+            ValidatedAddress::Invalid
+        );
+        assert_eq!(z_validate_address(long, &TEST), ZValidatedAddress::Invalid);
     }
 
     /// A well-formed address for the wrong network must not validate. This is

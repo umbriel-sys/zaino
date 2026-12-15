@@ -5765,6 +5765,7 @@ version = "0.2.0"
 dependencies = [
  "sapling-crypto 0.10.0",
  "tracing",
+ "zaino-primitives",
  "zcash_address 0.15.0",
  "zcash_keys 0.18.0",
  "zcash_protocol 0.12.0",

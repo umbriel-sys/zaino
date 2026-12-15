@@ -166,7 +166,7 @@ zaino-encoding = { path = "packages/zaino-encoding", version = "0.2.0" }
 # that hold zebra types turn it on.
 zaino-primitives = { path = "packages/zaino-primitives", version = "0.5.0" }
 # Zcash address parsing and classification, for the two address-validation RPCs.
-# A leaf: it isolates the librustzcash address stack from everything else.
+# It isolates the librustzcash key and Sapling crates from everything else.
 zaino-address = { path = "packages/zaino-address", version = "0.2.0" }
 # Driven port traits for validator access: one trait per question a consumer can
 # ask, so each consumer's bound names exactly the capabilities it uses and an

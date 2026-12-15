@@ -151,6 +151,12 @@ transparent address for any network and reports which one via `network()` (a
 primitive states what the address *is*; whether that network is the one a query
 should act on is the consumer's policy, not the address's invariant.
 
+`parse_zcash_address` reads an address string of any kind from a client. Use it
+instead of `ZcashAddress`'s own parser, which Base58-decodes a string of any
+length in quadratic time: megabytes hold a thread for minutes to hours. It
+refuses a string longer than `MAX_NON_UNIFIED_ADDRESS_LEN` (128) that is not a
+Unified Address, and otherwise answers as that parser does.
+
 `Height::checked_add` / `checked_sub` are checked, not wrapping. Prefer
 expressing an invariant in the type over asserting it at a call site — the
 no-`unwrap` rule in CLAUDE.md is much easier to follow when the type has

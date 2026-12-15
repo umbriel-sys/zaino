@@ -451,6 +451,48 @@ async fn taddress_requests_are_read_as_lightwalletd_reads_them() {
     assert_eq!(not_an_address.code(), tonic::Code::InvalidArgument);
 }
 
+/// An address string of megabytes is refused at once by every address
+/// method, not Base58-decoded, and the refusal is short enough for a header.
+#[tokio::test]
+async fn a_very_long_address_is_refused_at_once() {
+    let rpc = lightwallet(&chain()).await;
+    let long = "9".repeat(4 * 1024 * 1024);
+    let filter = || TransparentAddressBlockFilter {
+        address: long.clone(),
+        range: Some(range(1, 10)),
+    };
+    let utxos = || GetAddressUtxosArg {
+        addresses: vec![long.clone()],
+        start_height: 0,
+        max_entries: 0,
+    };
+    let refusals = [
+        rpc.get_taddress_txids(request(filter())).await.map(drop),
+        rpc.get_taddress_transactions(request(filter()))
+            .await
+            .map(drop),
+        rpc.get_taddress_balance(request(AddressList {
+            addresses: vec![long.clone()],
+        }))
+        .await
+        .map(drop),
+        rpc.taddress_balance_stream(futures::stream::iter([Ok(Address {
+            address: long.clone(),
+        })]))
+        .await
+        .map(drop),
+        rpc.get_address_utxos(request(utxos())).await.map(drop),
+        rpc.get_address_utxos_stream(request(utxos()))
+            .await
+            .map(drop),
+    ];
+    for refusal in refusals {
+        let refusal = refusal.expect_err("refused");
+        assert_eq!(refusal.code(), tonic::Code::InvalidArgument);
+        assert!(refusal.message().len() < 1024, "{}", refusal.message());
+    }
+}
+
 /// `SendTransaction` as lightwalletd answers it (#38): the quoted txid, a
 /// rejection as an OK reply with the validator's code and message, an
 /// unreachable validator `UNAVAILABLE`. `GetStandardFee` unreachable is
