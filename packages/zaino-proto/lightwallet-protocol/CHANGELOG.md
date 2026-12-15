@@ -5,28 +5,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this library adheres to Rust's notion of
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [v0.7.0-pq.1] - 2026-12-09
+## [v0.7.0] - 2026-12-14
 
-### Added
-- `service.LightdInfo` has added field `pqCompactSupport` (20). It is true
-  when `GetBlock`, `GetBlockRange`, and `GetMempoolTx` extract and serve
-  `CompactTx.pqVin` and `CompactTx.pqVout` for v7 transactions. Clients must
-  check `pqCompactSupport` before trusting a `PoolType.PQ_TRANSPARENT` scan
-  as covering a block range.
-
-### Changed
-- Aligned `compact_formats.proto` and `service.proto` PQ comments with
-  ZIP 273: 33-byte `scheme || commitment` typecode `0x04` receiver payload,
-  `BLAKE2b-256("ZcashIP273Script", body)` format-0 commitment, and
-  `UNIMPLEMENTED` error code for `PQ_TRANSPARENT` when `pqCompactSupport` is
-  false.
-
-## [v0.7.0-pq.0] - 2026-12-04
-
-This is a pre-release of the valargroup fork for the post-quantum transparent
-pilot on Regtest. The PQ transaction layout (PQ input and output lists in the
-v7 transparent bundle, Common #774) is a draft pending the ZIP 248 owners, so
-field numbers and names may change before an upstream release.
+The PQ transaction layout (PQ input and output lists in the v7 transparent
+bundle) is specified in [ZIP 248](https://zips.z.cash/zip-0248) and
+[ZIP 273](https://zips.z.cash/zip-0273).
 
 ### Added
 - `compact_formats.CompactPqTxOut`, which represents an output of the
@@ -41,14 +24,22 @@ field numbers and names may change before an upstream release.
   `GetBlockRange` or `GetMempoolTx` request that names it.
 - `service.LightdInfo` has added field `pqTransparentSupport` (19). It is true
   when the transparent address methods accept PQ addresses.
+- `service.LightdInfo` has added field `pqCompactSupport` (20). It is true
+  when compact RPCs serve `CompactTx.pqVin` and `CompactTx.pqVout` for v7
+  transactions. Clients must check it before trusting a PQ compact scan.
 - `service.PqOutputData`, which holds the `format`, `scheme` and `commitment`
   of a PQ transparent output.
 - `service.GetAddressUtxosReply` has added field `pq` (7), which is present
   only for a PQ coin.
 
 ### Changed
-- `GetBlock` returns `pqVin` and `pqVout`. `GetBlockRangeNullifiers` ignores
-  `PQ_TRANSPARENT`.
+- `GetBlock` returns `pqVin` and `pqVout` when `pqCompactSupport` is true.
+  `GetBlockRangeNullifiers` ignores `PQ_TRANSPARENT`.
+- PQ receivers have a 33-byte `scheme || commitment` payload under typecode
+  `0x04`. ZIP 273 format 0 commits to the body using
+  `BLAKE2b-256("ZcashIP273Script", body)`. When `pqCompactSupport` is false,
+  `GetBlockRange` and `GetMempoolTx` return `UNIMPLEMENTED` for requests
+  naming `PQ_TRANSPARENT`.
 - `CompactTxIn.prevoutIndex` is documented as an index in the outpoint space,
   which PQ outputs share with transparent outputs.
 - `CompactTx.fee` documents the explicit fee of a v7 transaction: the negated
@@ -57,16 +48,19 @@ field numbers and names may change before an upstream release.
 - The address arguments of `GetTaddressTxids`, `GetTaddressTransactions`,
   `GetTaddressBalance`, `GetTaddressBalanceStream`, `GetAddressUtxos` and
   `GetAddressUtxosStream` may be PQ addresses when
-  `LightdInfo.pqTransparentSupport` is true. A PQ address is a ZIP 316
-  Revision 2 Unified Address (`tu`, `tutest` or `turegtest`) whose only data
-  item is one PQ receiver, typecode 0x04 (provisional). Address Expiry items
-  are accepted and ignored; strings over 256 characters are rejected. A
+  `LightdInfo.pqTransparentSupport` is true. A PQ lookup address is a ZIP 316
+  Revision 2 Unified Address (`tu`, `tutest` or `turegtest`) whose only
+  receiver is one PQ receiver, typecode 0x04 (provisional); valid metadata
+  items may also be present. Address Expiry items are accepted and ignored;
+  strings over 256 characters are rejected. A
   `GetAddressUtxosReply` for a PQ coin names the key by its canonical address
   (lowercase, without metadata), has an empty `script`, sets `pq`, and its
-  `index` is the outpoint index `n + j`. A server
-  without PQ support returns `Unimplemented` for a valid PQ address, and an
-  older lightwalletd returns `InvalidArgument`. Clients must check
-  `pqTransparentSupport` before they send a PQ address.
+  `index` is the outpoint index `n + j`. A server without PQ address support
+  returns `UNIMPLEMENTED` for a valid PQ lookup address. Clients must check
+  `pqTransparentSupport` before they send one.
+- PQ address history includes both funding and spending transactions in the
+  requested range, even if a spent output was created before the range.
+  Servers fail rather than return partial PQ history.
 
 ## [v0.6.0] - 2026-10-19
 

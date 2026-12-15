@@ -1,5 +1,5 @@
-//! The mock's subsidies and coinbases against zebra-chain 19 (zebrad
-//! 8.0.0-rc.1): its schedule functions, and its consensus checks run on the
+//! The mock's subsidies and coinbases against zebra-chain 20 (zebrad
+//! 8.0.0): its schedule functions, and its consensus checks run on the
 //! builder's blocks through v6 (`v7_tests` covers v7 coinbases).
 
 use std::collections::HashMap;

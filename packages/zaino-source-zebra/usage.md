@@ -239,14 +239,21 @@ this path disagreed on the same upgrade.
 ### Zebra database version
 
 The adapter opens the state database format its `zebra-state` crate was
-built for — format **30** (`state/v30/<network>`) with zebra-state 21, the
-zebrad 8.0.0-rc.1 crates. It is a read-only secondary: it never creates or
+built for — format **30** (`state/v30/<network>`) with zebra-state 22, the
+zebrad 8.0.0 crates. It is a read-only secondary: it never creates or
 migrates a database, it only follows the primary zebrad owns. So zebrad must
 be at least the matching release **and must already have run once** to
 migrate its state (zebrad 8 upgrades a v29 state to `state/v30`, one way). Pointed at a directory holding only an older format, the
 adapter fails at open rather than serving stale data. Keep a copy of the
 previous format directory if a zebrad rollback may be needed; a newer format
 cannot be read by an older zebrad.
+
+### `preciousblock` is not followed
+
+zebrad's `preciousblock` makes it prefer one of several equal-work tips.
+zebra's syncer streams new blocks, not that choice, so the read state can stay
+on the other tip until the next block decides between them. The JSON-RPC
+backend asks zebrad for its tip and follows the choice.
 
 ### Address queries match zebrad 7's limits
 

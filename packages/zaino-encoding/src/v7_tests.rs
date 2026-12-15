@@ -2,13 +2,14 @@
 //! under their licences (`LICENSE-MIT`, `LICENSE-APACHE`,
 //! `zip_0248_pq.COPYRIGHT`).
 //!
-//! Used, from `zcash/zcash-test-vectors` at master `6fe718f` (the
-//! transparent authorizing digest under `ZTxAuthTransH_v7`):
+//! Used, from `zcash/zcash-test-vectors` at master `6a87933`:
 //! - `zip_0248_tx.json`: 20 whole transactions, each with its txid and
 //!   authorizing-data digest.
 //! - `zip_0248_invalid.json`: 47 transactions, each breaking one rule at a
 //!   named stage (`parse`, `bundle_parse`, `consensus`).
 //! - `zip_0248_pq.json`: 5 whole transactions with PQ inputs and outputs.
+//! - `zip_0248_parser.json`: 5 transactions holding a bundle NU8 does not
+//!   register.
 //!
 //! Held back:
 //! - `zip_0248_zakura.json` (master): provisional version group and branch
@@ -29,6 +30,7 @@ use super::*;
 const TX_VECTORS: &str = include_str!("test_vectors/zip_0248_tx.json");
 const INVALID_VECTORS: &str = include_str!("test_vectors/zip_0248_invalid.json");
 const PQ_VECTORS: &str = include_str!("test_vectors/zip_0248_pq.json");
+const PARSER_VECTORS: &str = include_str!("test_vectors/zip_0248_parser.json");
 
 /// A vector file's rows, after its source and column-name rows.
 fn rows(file: &str) -> Vec<Value> {
@@ -178,6 +180,27 @@ fn every_invalid_vector_is_refused_at_its_stage() {
         }
     }
     assert_eq!((refused, read), (33, 14));
+}
+
+/// A bundle type or variant NU8 does not register is refused, as ZIP 248's
+/// bundle availability rule has a validator refuse it.
+#[test]
+fn every_unregistered_bundle_is_refused() {
+    let rows = rows(PARSER_VECTORS);
+    assert_eq!(rows.len(), 5);
+    for row in &rows {
+        // name, tx, four header fields, three maps, parse_success, nu8_consensus_accepts
+        let name = text(row, 0);
+        assert_eq!(row[10], false, "{name}: refused by NU8 consensus");
+        let error = RawTransaction::parse(&bytes(row, 1)).expect_err(name);
+        assert!(
+            matches!(
+                error,
+                DecodeError::BundleType { .. } | DecodeError::BundleVariant { .. }
+            ),
+            "{name}: {error}"
+        );
+    }
 }
 
 /// Every truncation of every valid vector is refused.

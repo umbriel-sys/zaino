@@ -1,7 +1,7 @@
 //! The verbose transaction object of `getblock` (verbosity 2 and 3) and
 //! `getrawtransaction`, from a transaction's bytes, for every version.
 //!
-//! Byte fields are held as zebrad 8.0.0-rc.1 writes them (its builder is the
+//! Byte fields are held as zebrad 8.0.0 writes them (its builder is the
 //! test oracle), the v7 additions included (`pqvin`, `pqvout`,
 //! `valuePoolDeltas`, `coinbase`).
 

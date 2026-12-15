@@ -550,15 +550,15 @@ mod consensus_agreement {
         assert_eq!(NetworkUpgrade::Nu7.target_spacing().num_seconds(), 25);
     }
 
-    /// zebra compiles ZIP 280's NU8 heights: 4,726,000 on Testnet and none
-    /// on Mainnet.
+    /// zebra compiles ZIP 280's NU8 heights: 4,726,000 on Testnet and
+    /// 3,685,000 on Mainnet.
     #[test]
     fn zebra_compiles_zip_280s_nu8_heights() {
         use zebra_chain::parameters::{Network, NetworkUpgrade};
 
         assert_eq!(
             NetworkUpgrade::Nu8.activation_height(&Network::Mainnet),
-            None
+            Some(zebra_chain::block::Height(3_685_000))
         );
         assert_eq!(
             NetworkUpgrade::Nu8.activation_height(&Network::new_default_testnet()),

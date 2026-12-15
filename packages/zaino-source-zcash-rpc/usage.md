@@ -59,7 +59,7 @@ diagnosing one:
 | `Full` | + zebra's own parse, curve points included, which must give the same block | ~24× |
 
 Neither level checks proofs, signatures or consensus rules. `Full` covers
-v7 transactions: the linked zebra (8.0.0-rc.1) parses them.
+v7 transactions: the linked zebra (8.0.0) parses them.
 
 `parse_block(bytes, verification)` is public, with the three levels;
 `zaino-source-mock` builds its blocks through it. A crate that only needs

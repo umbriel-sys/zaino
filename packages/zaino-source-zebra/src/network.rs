@@ -488,15 +488,20 @@ mod verify_reported_upgrades {
         assert!(reason.contains("4726001"), "got: {reason}");
     }
 
-    /// Mainnet has no NU8 height anywhere: one reported is rejected.
+    /// A validator reporting ZIP 280's Mainnet NU8 height passes, and one
+    /// reporting any other is a schedule drift.
     #[test]
-    fn rejects_a_mainnet_nu8_height() {
-        let reason = super::verify_reported_upgrades(
-            &zebra_chain::parameters::Network::Mainnet,
-            &[upgrade(NU8, TESTNET_NU8)],
+    fn the_mainnet_nu8_height_is_zip_280s() {
+        let mainnet = zebra_chain::parameters::Network::Mainnet;
+
+        super::verify_reported_upgrades(
+            &mainnet,
+            &[upgrade(NU7, 3_543_405), upgrade(NU8, 3_685_000)],
         )
-        .expect_err("Mainnet schedules no NU8");
-        assert!(reason.contains("None"), "got: {reason}");
+        .expect("the specified Mainnet NU8 height is accepted");
+        let reason = super::verify_reported_upgrades(&mainnet, &[upgrade(NU8, 3_685_001)])
+            .expect_err("another Mainnet NU8 height must be rejected");
+        assert!(reason.contains("3685001"), "got: {reason}");
     }
 
     /// An upgrade the compiled schedule disables on this network must be

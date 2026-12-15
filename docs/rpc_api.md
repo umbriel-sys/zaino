@@ -16,8 +16,8 @@ Where an answer comes from:
 ## gRPC: `cash.z.wallet.sdk.rpc.CompactTxStreamer`
 
 The [lightwallet protocol](https://github.com/zcash/lightwallet-protocol),
-v0.7.0-pq.1 (`LightdInfo.lightwalletProtocolVersion`): the draft of its pull
-request 39, which adds PQ transparent data. See [NU8](#nu8-v7-transactions-and-pq-transparent-coins).
+v0.7.0 (`LightdInfo.lightwalletProtocolVersion`), which adds PQ transparent
+data. See [NU8](#nu8-v7-transactions-and-pq-transparent-coins).
 
 | Method | From |
 | --- | --- |
@@ -83,9 +83,8 @@ Where Zaino answers differently from the validator, by design:
 
 ## NU8: v7 transactions and PQ transparent coins
 
-Draft: ZIP 248 (v7 transactions), ZIP 273 (PQ transparent coins) and the
-lightwallet-protocol draft are not final, and these shapes move with them.
-A client that names no PQ address and no PQ pool sees what it saw before.
+NU8 activates at 3,685,000 on Mainnet and 4,726,000 on Testnet (ZIP 280). It
+adds v7 transactions (ZIP 248) and PQ transparent coins (ZIP 273). A client that names no PQ address and no PQ pool sees what it saw before.
 
 **PQ lookup addresses.** A PQ coin has no script and no legacy address. Its
 address is a unified `tu` / `tutest` / `turegtest` string holding one PQ
@@ -94,14 +93,15 @@ wherever it takes a `t` address, in either case, mixed freely with legacy
 addresses; answers carry its canonical (lower-case) spelling. One for another
 network is refused as a legacy address for another network is.
 `z_validateaddress` answers it as a valid `unified` address, echoed as sent,
-as zebrad 8.0.0-rc.1 and Zakura do; `validateaddress` answers
+as zebrad 8.0.0 and Zakura do; `validateaddress` answers
 `isvalid: false`, since it is not a transparent address.
 
 **Address reading.** Zaino reads addresses with `zcash_address
-0.15.0-pre.1`, as zebrad 8.0.0-rc.1 does, so `validateaddress` and
+0.15.0`, as zebrad 8.0.0 does, so `validateaddress` and
 `z_validateaddress` accept an all-uppercase Sapling or Unified Address
 and a Revision 0 Unified Address holding a PQ receiver beside an Orchard
-one. Zakura (1.9.3) answers `isvalid: false` for an uppercase Unified
+one, and refuse a Sapling, TEX or Unified Address whose Bech32 padding is
+invalid. Zakura (1.9.3) answers `isvalid: false` for an uppercase Unified
 Address and for that Revision 0 address; Zaino answers as zebrad whichever
 validator it runs on.
 
@@ -122,7 +122,7 @@ spends only a legacy output, a PQ input only a PQ output.
 | `getspentinfo` (Zaino's own) | `index` is the spending input's place in its own list, and `inputList: "pqvin"` says it is a PQ input; absent for a legacy spender |
 | `gettxoutsetinfo` (Zaino's own) | PQ coins count in `transactions`, `txouts` and `total_amount`; each adds 78 bytes to `bytes_serialized` and is hashed under its own tag |
 | `gettxout` | The validator's answer, which is `null` for every PQ output: `null` does not mean spent. Use `getspentinfo` |
-| `getblockchaininfo` | The value pools the validator reports, in its order (Zakura adds `fdldf`), `nsmValueBalance`, and Zakura's signed `nsmValueBalanceZat` where the validator reports it (zebrad has no such field) |
+| `getblockchaininfo` | The value pools the validator reports, in its order (`fdldf` last), `nsmValueBalance`, and Zakura's signed `nsmValueBalanceZat` where the validator reports it (zebrad has no such field) |
 | `getblock` (verbosity 3) | The validator's `prevout` on each `pqvin` entry (`generated`, `height`, `value`, `parameterSet`, `format`, `scheme`, `commitment`), as zebra's draft serves it. Zakura serves no verbosity 3: −8 `invalid verbosity value`, from Zaino as from the node |
 | `z_gettreestate` (Zaino's own) | zebrad's shape: a pool with no tree at the block is left out. Zakura lists Ironwood with empty `commitments` before its activation; Zaino does not |
 
@@ -144,5 +144,7 @@ there: without their index they are −32601.
 - `CompactTx.fee` of a v7 transaction is the fee it states.
 
 **Backends.** Both backends serve an NU8 chain: over JSON-RPC whatever the
-validator serves, and from zebrad's state (zebrad 8.0.0-rc.1 or later) with
-the zebra crates Zaino links.
+validator serves, and from zebrad's state (zebrad 8.0.0 or later) with
+the zebra crates Zaino links. With `validator.kind = "zebra"`, an operator's
+`preciousblock` on zebrad is not followed until the next block; see
+[the crate's guide](../packages/zaino-source-zebra/usage.md#preciousblock-is-not-followed).

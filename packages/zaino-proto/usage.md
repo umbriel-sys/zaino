@@ -21,13 +21,11 @@ package; the generated code names `proto::service::{BlockRange, BlockId}`.
 
 `lightwallet-protocol/` is a `git subtree` of
 <https://github.com/zcash/lightwallet-protocol>, last pulled at upstream tag
-v0.6.0. Its three files now hold the draft of upstream pull request 39
-(v0.7.0-pq.1, head `eaa9b6df`), copied over the subtree for the NU8 branch:
-PQ transparent data (`CompactTx.pqVin` = 10, `pqVout` = 11,
+v0.6.0. Its files are those of tag v0.7.0, copied over the subtree unchanged,
+which adds PQ transparent data (`CompactTx.pqVin` = 10, `pqVout` = 11,
 `CompactPqTxOut`, `PoolType.PQ_TRANSPARENT` = 5, `PqOutputData`,
 `GetAddressUtxosReply.pq` = 7, `LightdInfo.pqTransparentSupport` = 19 and
-`pqCompactSupport` = 20). The field numbers are the draft's and may change
-before an upstream release; pull the subtree again when it is tagged.
+`pqCompactSupport` = 20).
 `proto/compact_formats.proto` and `proto/service.proto` are symlinks into it.
 It is vendored because Zaino is a server and upstream publishes the `.proto`
 files, not Rust server bindings. The generated Rust is checked in under

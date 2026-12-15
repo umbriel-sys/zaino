@@ -1017,8 +1017,7 @@ impl<S: ServiceSource> Lightwallet<S> {
             upgrade_height: schedule
                 .next_upgrade
                 .map_or(0, |upgrade| height(upgrade.activation_height)),
-            // the draft adopted for NU8 (lightwallet-protocol pull request 39)
-            lightwallet_protocol_version: "v0.7.0-pq.1".to_owned(),
+            lightwallet_protocol_version: "v0.7.0".to_owned(),
             // the address methods take PQ lookup addresses, and the compact
             // methods serve `pqVin` and `pqVout`
             pq_transparent_support: true,

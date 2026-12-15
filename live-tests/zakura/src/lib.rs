@@ -6,7 +6,7 @@
 //! the published `zpq-blake2-160` crate. Transactions are encoded with
 //! `zaino-encoding`'s v7 encoder.
 //!
-//! As ZIP 273, Zakura 1.9.3 and zebrad 8.0.0-rc.1 have it: the commitment hash is BLAKE2b-256 personalized `ZcashIP273Script`,
+//! As ZIP 273, Zakura 1.10.0 and zebrad 8.0.0 have it: the commitment hash is BLAKE2b-256 personalized `ZcashIP273Script`,
 //! the signature is over the input's digest under the fixed context
 //! `ZcashT`, and no hash-type byte follows it.
 
@@ -113,7 +113,11 @@ impl PqSigner {
     /// The regular (wallet) key whose seeds are `seed` repeated.
     pub fn from_seed(seed: u8) -> Self {
         Self {
-            key: SigningKey::from_seed(KeyMode::Regular, [seed; 40], [seed.wrapping_add(1); 20]),
+            key: SigningKey::from_seed(
+                KeyMode::Regular,
+                &mut [seed; 40],
+                [seed.wrapping_add(1); 20],
+            ),
         }
     }
 

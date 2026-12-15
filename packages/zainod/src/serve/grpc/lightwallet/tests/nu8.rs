@@ -115,7 +115,7 @@ async fn compact_blocks_carry_pq_lists_when_named() {
         .expect("answered")
         .into_inner();
     assert!(info.pq_transparent_support && info.pq_compact_support);
-    assert_eq!(info.lightwallet_protocol_version, "v0.7.0-pq.1");
+    assert_eq!(info.lightwallet_protocol_version, "v0.7.0");
 
     let height = NU8_AT + 1;
     let block = transactions(&chain, height);

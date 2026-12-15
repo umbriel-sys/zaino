@@ -16,10 +16,10 @@ use crate::validator::{
     activation_heights_from_info, Launch, Network, Pool, ReadState, Validator, LOCKBOX_ADDRESS,
 };
 
-/// Oldest zebrad the harness drives, 8.0.0-rc.1: the release whose crates
+/// Oldest zebrad the harness drives, 8.0.0: the release whose crates
 /// zaino links. Major, minor, patch, then the release candidate number
 /// ([`FINAL`] for a final release).
-pub const ZEBRAD_MIN_VERSION: (u16, u16, u16, u16) = (8, 0, 0, 1);
+pub const ZEBRAD_MIN_VERSION: (u16, u16, u16, u16) = (8, 0, 0, FINAL);
 
 /// The release candidate number a final release compares as.
 const FINAL: u16 = u16::MAX;
@@ -427,11 +427,10 @@ pub async fn version(bin: &Path) -> Result<String> {
     let version = output.trim().to_string();
     ensure!(
         release(&version) >= ZEBRAD_MIN_VERSION,
-        "zebrad {version} is older than the required {}.{}.{}-rc.{}",
+        "zebrad {version} is older than the required {}.{}.{}",
         ZEBRAD_MIN_VERSION.0,
         ZEBRAD_MIN_VERSION.1,
-        ZEBRAD_MIN_VERSION.2,
-        ZEBRAD_MIN_VERSION.3
+        ZEBRAD_MIN_VERSION.2
     );
     Ok(version)
 }
@@ -571,9 +570,8 @@ mod tests {
         assert_eq!(release("zebrad 8.0.0-rc.1+git.9c29ee3"), (8, 0, 0, 1));
         assert_eq!(release("zebrad 8.0.0"), (8, 0, 0, FINAL));
         assert_eq!(release("zebrad v8.1.2"), (8, 1, 2, FINAL));
-        assert!(release("zebrad 8.0.0-rc.0") < ZEBRAD_MIN_VERSION);
         assert!(release("zebrad 7.3.0") < ZEBRAD_MIN_VERSION);
-        assert!(release("zebrad 8.0.0-rc.1") >= ZEBRAD_MIN_VERSION);
+        assert!(release("zebrad 8.0.0-rc.1") < ZEBRAD_MIN_VERSION);
         assert!(release("zebrad 8.0.0") >= ZEBRAD_MIN_VERSION);
     }
 }

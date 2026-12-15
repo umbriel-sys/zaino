@@ -37,7 +37,7 @@ cargo nextest run -E 'test(/seam/)'      # a filter
 
 | Need     | Found via                 | Requirement                                                                                                     |
 | -------- | ------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `zebrad` | `ZEBRAD_BIN`, else `PATH` | At least `zaino_testutils::ZEBRAD_MIN_VERSION` (8.0.0-rc.1; 8.0.0-rc.0 is refused): the release whose crates zaino links. A release build; a debug zebrad proves shielded coinbase ten times slower. |
+| `zebrad` | `ZEBRAD_BIN`, else `PATH` | At least `zaino_testutils::ZEBRAD_MIN_VERSION` (8.0.0; its release candidates are refused): the release whose crates zaino links. A release build; a debug zebrad proves shielded coinbase ten times slower. |
 
 The harness launches `zebrad` on OS-assigned loopback ports, reads the ports
 from its log, and kills it when the test ends. Logs live in the per-test
@@ -80,9 +80,8 @@ funded and spent, and every answer is compared with zebrad's on both
 backends.
 
 The same flow, with a reorg and an indexer restart, runs against a second
-validator: a `zakurad` binary (1.9.3 or later), found at `ZAKURAD_BIN` or on
-`PATH`. One test, a coinbase paying a PQ receiver, needs Zakura main from
-`2993e029d`: 1.9.3 pays no PQ receiver, and the test fails on it. Zaino links no Zakura crate; the binary is only run.
+validator: a `zakurad` binary (1.10.0 or later), found at `ZAKURAD_BIN` or on
+`PATH`. Zaino links no Zakura crate; the binary is only run.
 
 ```sh
 ZAKURAD_BIN=/path/to/zakurad makers live-zakura
@@ -110,7 +109,7 @@ cargo run -p zakura --bin pq-sign -- fund 1 <txid> <index> <coin zatoshis> <pq z
 cargo run -p zakura --bin pq-sign -- spend 1 <txid> <index> <coin zatoshis>
 ```
 
-A spend signed here is valid on Zakura 1.9.3 and zebrad 8.0.0-rc.1: both
+A spend signed here is valid on Zakura 1.10.0 and zebrad 8.0.0: both
 sign under ZIP 273's fixed context.
 
 ## Parallelism

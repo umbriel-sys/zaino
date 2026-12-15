@@ -48,6 +48,6 @@ zcash_protocol = "0.11"
 
 # `legacy_parser` (the independent second parser the transaction vectors compare
 # against) and the vectors it parses.
-zebra-chain = "19.0"
-orchard = "=0.17.0-pre.0"
+zebra-chain = "20.0"
+orchard = "0.17"
 wire_serialized_transaction_test_data = "1.0.0"

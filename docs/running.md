@@ -1,6 +1,6 @@
 # Running Zaino
 
-`zainod` is the daemon. It connects to one validator (zebrad 8.0.0-rc.1 or later),
+`zainod` is the daemon. It connects to one validator (zebrad 8.0.0 or later),
 builds its indexes from it, and serves the lightwalletd gRPC protocol and a
 zcash JSON-RPC subset. This page gets it running; the full configuration and
 serving reference is [`zainod`'s guide](../packages/zainod/usage.md).
@@ -247,7 +247,7 @@ nix develop                              # a shell with the pinned toolchain and
 
 ## Upgrading from 0.10
 
-- **The validator** must be zebrad 8.0.0-rc.1 or later. With
+- **The validator** must be zebrad 8.0.0 or later. With
   `validator.kind = "zebra"` Zaino reads zebrad's state database, format 30:
   upgrade zebrad and let it run once first.
 - **The store is new.** 0.11 does not read the 0.10 database; it builds its

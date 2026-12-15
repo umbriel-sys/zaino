@@ -7,7 +7,7 @@ and gRPC, takes PQ lookup addresses (ZIP 273) beside legacy ones. Verbose \
 transactions carry `pqvin`, `pqvout`, `valuePoolDeltas` and the v7 coinbase \
 bundle; `getblockdeltas` has `pqinputs` and `pqoutputs`; \
 `z_validateaddress` answers a PQ lookup address as a valid unified address. \
-gRPC follows the lightwallet-protocol draft v0.7.0-pq.1: \
+gRPC follows lightwallet-protocol v0.7.0: \
 `pqTransparentSupport` and `pqCompactSupport` are true, `GetBlock` carries \
 `pqVin` and `pqVout`, `GetBlockRange` and `GetMempoolTx` carry them when \
 `PQ_TRANSPARENT` is named, and `GetAddressUtxos` answers a PQ coin with \
@@ -56,8 +56,7 @@ upgrades' own order where several share a height."""
 crate = "zaino-proto"
 kind = "breaking"
 description = """
-The vendored protocol is the lightwallet-protocol draft v0.7.0-pq.1 (pull \
-request 39): `CompactTx.pq_vin` / `pq_vout`, `CompactPqTxOut`, \
+The vendored protocol is lightwallet-protocol v0.7.0: `CompactTx.pq_vin` / `pq_vout`, `CompactPqTxOut`, \
 `PoolType::PqTransparent`, `PqOutputData`, `GetAddressUtxosReply.pq` and \
 `LightdInfo.pq_transparent_support` / `pq_compact_support`. \
 `PoolTypeFilter` knows the fifth pool (`includes_pq_transparent`), which \

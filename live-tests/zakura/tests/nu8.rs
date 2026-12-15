@@ -550,7 +550,7 @@ async fn a_restarted_indexer_answers_the_same() -> Result<()> {
     Ok(())
 }
 
-/// A v7 coinbase paying a PQ receiver (Zakura from `2993e029d`): the coin
+/// A v7 coinbase paying a PQ receiver (Zakura 1.10.0 or later): the coin
 /// is indexed and served as the node serves it, and spent once mature.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_coinbase_paying_a_pq_receiver_is_served() -> Result<()> {
