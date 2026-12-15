@@ -16,8 +16,38 @@ use crate::validator::{
     activation_heights_from_info, Launch, Network, Pool, ReadState, Validator, LOCKBOX_ADDRESS,
 };
 
-/// Oldest zebrad the harness drives: the release whose crates zaino links.
-pub const ZEBRAD_MIN_VERSION: (u16, u16, u16) = (8, 0, 0);
+/// Oldest zebrad the harness drives, 8.0.0-rc.1: the release whose crates
+/// zaino links. Major, minor, patch, then the release candidate number
+/// ([`FINAL`] for a final release).
+pub const ZEBRAD_MIN_VERSION: (u16, u16, u16, u16) = (8, 0, 0, 1);
+
+/// The release candidate number a final release compares as.
+const FINAL: u16 = u16::MAX;
+
+/// A `zebrad --version` line as [`ZEBRAD_MIN_VERSION`] orders releases:
+/// `zebrad 8.0.0-rc.1+git.9c29ee3` is `(8, 0, 0, 1)`.
+fn release(version: &str) -> (u16, u16, u16, u16) {
+    let number = version
+        .split_whitespace()
+        .last()
+        .unwrap_or_default()
+        .trim_start_matches('v');
+    let number = number.split('+').next().unwrap_or(number);
+    let (core, pre) = match number.split_once('-') {
+        Some((core, pre)) => (core, Some(pre)),
+        None => (number, None),
+    };
+    let mut parts = core.split('.').map(|part| part.parse().unwrap_or(0));
+    let mut next = || parts.next().unwrap_or(0);
+    let candidate = match pre {
+        None => FINAL,
+        Some(pre) => pre
+            .strip_prefix("rc.")
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(0),
+    };
+    (next(), next(), next(), candidate)
+}
 
 /// `zebrad --version` output of the binary in use.
 pub static ZEBRAD_VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -395,24 +425,13 @@ pub async fn version(bin: &Path) -> Result<String> {
             )
         })?;
     let version = output.trim().to_string();
-    let number = version
-        .split_whitespace()
-        .last()
-        .unwrap_or_default()
-        .trim_start_matches('v');
-    let core = number.split(['-', '+']).next().unwrap_or(number);
-    let mut parts = core.split('.').map(|p| p.parse::<u16>().unwrap_or(0));
-    let parsed = (
-        parts.next().unwrap_or(0),
-        parts.next().unwrap_or(0),
-        parts.next().unwrap_or(0),
-    );
     ensure!(
-        parsed >= ZEBRAD_MIN_VERSION,
-        "zebrad {version} is older than the required {}.{}.{}",
+        release(&version) >= ZEBRAD_MIN_VERSION,
+        "zebrad {version} is older than the required {}.{}.{}-rc.{}",
         ZEBRAD_MIN_VERSION.0,
         ZEBRAD_MIN_VERSION.1,
-        ZEBRAD_MIN_VERSION.2
+        ZEBRAD_MIN_VERSION.2,
+        ZEBRAD_MIN_VERSION.3
     );
     Ok(version)
 }
@@ -541,4 +560,20 @@ numerator = 1
         bail!("the regtest fixture funds the deferred pool from height 2, so NU6 must be at 2");
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{release, FINAL, ZEBRAD_MIN_VERSION};
+
+    #[test]
+    fn a_release_candidate_orders_below_its_final_release() {
+        assert_eq!(release("zebrad 8.0.0-rc.1+git.9c29ee3"), (8, 0, 0, 1));
+        assert_eq!(release("zebrad 8.0.0"), (8, 0, 0, FINAL));
+        assert_eq!(release("zebrad v8.1.2"), (8, 1, 2, FINAL));
+        assert!(release("zebrad 8.0.0-rc.0") < ZEBRAD_MIN_VERSION);
+        assert!(release("zebrad 7.3.0") < ZEBRAD_MIN_VERSION);
+        assert!(release("zebrad 8.0.0-rc.1") >= ZEBRAD_MIN_VERSION);
+        assert!(release("zebrad 8.0.0") >= ZEBRAD_MIN_VERSION);
+    }
 }

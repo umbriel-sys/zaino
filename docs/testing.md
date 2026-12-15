@@ -37,7 +37,7 @@ cargo nextest run -E 'test(/seam/)'      # a filter
 
 | Need     | Found via                 | Requirement                                                                                                     |
 | -------- | ------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `zebrad` | `ZEBRAD_BIN`, else `PATH` | At least `zaino_testutils::ZEBRAD_MIN_VERSION` (8.0.0; 8.0.0-rc.1 is the first that serves NU8 as specified): the release whose crates zaino links. A release build; a debug zebrad proves shielded coinbase ten times slower. |
+| `zebrad` | `ZEBRAD_BIN`, else `PATH` | At least `zaino_testutils::ZEBRAD_MIN_VERSION` (8.0.0-rc.1; 8.0.0-rc.0 is refused): the release whose crates zaino links. A release build; a debug zebrad proves shielded coinbase ten times slower. |
 
 The harness launches `zebrad` on OS-assigned loopback ports, reads the ports
 from its log, and kills it when the test ends. Logs live in the per-test
@@ -81,7 +81,8 @@ backends.
 
 The same flow, with a reorg and an indexer restart, runs against a second
 validator: a `zakurad` binary (1.9.3 or later), found at `ZAKURAD_BIN` or on
-`PATH`. Zaino links no Zakura crate; the binary is only run.
+`PATH`. One test, a coinbase paying a PQ receiver, needs Zakura main from
+`2993e029d`: 1.9.3 pays no PQ receiver, and the test fails on it. Zaino links no Zakura crate; the binary is only run.
 
 ```sh
 ZAKURAD_BIN=/path/to/zakurad makers live-zakura

@@ -81,6 +81,8 @@ pub struct ZakuradConfig {
     /// The height a restored state holds; launch waits until the node
     /// reports it.
     pub expect_height: Option<u32>,
+    /// A miner address in place of the `OP_TRUE` address.
+    pub miner: Option<String>,
 }
 
 impl ZakuradConfig {
@@ -91,7 +93,14 @@ impl ZakuradConfig {
             state_from: None,
             port: None,
             expect_height: None,
+            miner: None,
         }
+    }
+
+    /// Pays coinbase to `address` instead of the `OP_TRUE` address.
+    pub fn mine_to_address(mut self, address: impl Into<String>) -> Self {
+        self.miner = Some(address.into());
+        self
     }
 
     /// Starts from the state directory at `dir`.
@@ -116,6 +125,7 @@ pub struct Zakurad {
     rpc: JsonRpcClient,
     network: Network,
     heights: ActivationHeights,
+    miner: Option<String>,
     _run_dir: TempDir,
 }
 
@@ -172,6 +182,7 @@ impl Zakurad {
             rpc,
             network: Network::Regtest(config.heights),
             heights: config.heights,
+            miner: config.miner.clone(),
             _run_dir: run_dir,
         };
         if let Some(expected) = config.expect_height {
@@ -201,6 +212,7 @@ impl Zakurad {
             state_from: Some(state_from.to_path_buf()),
             port: Some(self.rpc_addr.port()),
             expect_height: Some(height),
+            miner: self.miner.clone(),
         };
         drop(self);
         Self::launch(config).await
@@ -367,7 +379,10 @@ pub fn render_config(config: &ZakuradConfig, state_dir: &Path) -> Result<String>
     );
     let state_dir = state_dir.display();
     let port = config.port.unwrap_or(0);
-    let miner = op_true_address()?;
+    let miner = match &config.miner {
+        Some(address) => address.clone(),
+        None => op_true_address()?,
+    };
     let mut out = format!(
         "\
 [network]

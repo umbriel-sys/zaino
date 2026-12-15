@@ -1,12 +1,12 @@
-//! A v7 transaction signer for the Zakura live tests (ZIP 248, ZIP 273).
+//! A v7 transaction signer for the NU8 live tests on Zakura and zebrad
+//! (ZIP 248, ZIP 273).
 //!
 //! It funds a PQ coin from an `OP_TRUE` P2SH output, which needs no
 //! signature, and spends a PQ coin with a single-key Bonsai script signed by
 //! the published `zpq-blake2-160` crate. Transactions are encoded with
 //! `zaino-encoding`'s v7 encoder.
 //!
-//! As ZIP 273, Zakura main (`606c3aff4`) and zebra's draft (`3743261d`) have
-//! it: the commitment hash is BLAKE2b-256 personalized `ZcashIP273Script`,
+//! As ZIP 273, Zakura 1.9.3 and zebrad 8.0.0-rc.1 have it: the commitment hash is BLAKE2b-256 personalized `ZcashIP273Script`,
 //! the signature is over the input's digest under the fixed context
 //! `ZcashT`, and no hash-type byte follows it.
 
@@ -129,6 +129,52 @@ impl PqSigner {
     /// The commitment a PQ output locked to this key carries.
     pub fn commitment(&self) -> [u8; 32] {
         blake2b(COMMITMENT_PERSONAL, &[&self.body()])
+    }
+
+    /// A Revision 0 regtest Unified Address holding the Orchard receiver of
+    /// `unified` and this key's PQ receiver, as ZIP 316 encodes one: the
+    /// items in typecode order, the padded prefix, F4Jumble, Bech32m.
+    pub fn unified_address_beside_orchard(&self, unified: &str) -> Result<String> {
+        const PREFIX: &str = "uregtest";
+        const ORCHARD: u8 = 0x03;
+        const PQ: u8 = 0x04;
+        let checked = bech32::primitives::decode::CheckedHrpstring::new::<bech32::Bech32m>(unified)
+            .map_err(|error| anyhow::anyhow!("{unified}: {error}"))?;
+        ensure!(
+            checked.hrp().as_str() == PREFIX,
+            "a regtest unified address"
+        );
+        let jumbled: Vec<u8> = checked.byte_iter().collect();
+        let raw = f4jumble::f4jumble_inv(&jumbled).context("F4Jumble")?;
+        let mut items = raw
+            .len()
+            .checked_sub(16)
+            .and_then(|end| raw.get(..end))
+            .context("no padding")?;
+        let orchard = loop {
+            let [typecode, len, rest @ ..] = items else {
+                anyhow::bail!("{unified} has no Orchard receiver");
+            };
+            let len = usize::from(*len);
+            ensure!(rest.len() >= len, "a receiver past the end");
+            let (data, rest) = rest.split_at(len);
+            if *typecode == ORCHARD {
+                break data;
+            }
+            items = rest;
+        };
+        let mut raw = vec![ORCHARD, u8::try_from(orchard.len())?];
+        raw.extend(orchard);
+        raw.extend([PQ, 33, PQ_SCHEME]);
+        raw.extend(self.commitment());
+        let mut padding = [0u8; 16];
+        padding[..PREFIX.len()].copy_from_slice(PREFIX.as_bytes());
+        raw.extend(padding);
+        let jumbled = f4jumble::f4jumble(&raw).context("F4Jumble")?;
+        Ok(bech32::encode::<bech32::Bech32m>(
+            bech32::Hrp::parse(PREFIX)?,
+            &jumbled,
+        )?)
     }
 
     /// The regtest lookup address of this key's coins.

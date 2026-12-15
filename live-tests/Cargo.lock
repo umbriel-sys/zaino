@@ -6209,9 +6209,12 @@ name = "zakura"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "bech32",
  "blake2b_simd",
+ "f4jumble",
  "hex",
  "serde_json",
+ "tempfile",
  "tokio",
  "zaino-consensus",
  "zaino-encoding",

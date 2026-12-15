@@ -24,6 +24,8 @@ zaino-consensus = { path = "../../packages/zaino-consensus" }
 # and zebra's draft both pin.
 zpq-blake2-160 = "=0.4.0-rc.2"
 blake2b_simd = "1"
+bech32 = "0.11"
+f4jumble = "0.1"
 
 [dev-dependencies]
 tokio = { workspace = true }
@@ -31,3 +33,4 @@ zaino-proto = { workspace = true }
 # The JSON-RPC adapter, to read the node's verbose transactions as domain objects.
 zaino-source-zcash-rpc = { path = "../../packages/zaino-source-zcash-rpc" }
 zaino-source = { path = "../../packages/zaino-source" }
+tempfile.workspace = true

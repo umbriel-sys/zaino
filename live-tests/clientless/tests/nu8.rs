@@ -14,7 +14,7 @@ use zaino_source_zcash_rpc::parse_transaction_object;
 use zaino_testutils::zakurad::{op_true_address, regtest_heights};
 use zaino_testutils::{
     assert_rpc_parity, process, Backend, IndexerConfig, JsonRpcClient, Validator as _, Zainod,
-    Zebrad, ZebradConfig,
+    Zebrad, ZebradConfig, ORCHARD_MINER_ADDRESS, SAPLING_MINER_ADDRESS,
 };
 use zakura::{Built, Coin, PqSigner};
 
@@ -327,11 +327,29 @@ async fn a_pq_coin_is_funded_spent_and_served(#[case] backend: Backend) -> Resul
         }
     }
     let upper = pq.as_str().to_uppercase();
-    for address in [miner.as_str(), pq.as_str(), upper.as_str()] {
+    let with_pq = signer.unified_address_beside_orchard(ORCHARD_MINER_ADDRESS)?;
+    let with_pq_upper = with_pq.to_uppercase();
+    let orchard_upper = ORCHARD_MINER_ADDRESS.to_uppercase();
+    let sapling_upper = SAPLING_MINER_ADDRESS.to_uppercase();
+    for address in [
+        sapling_upper.as_str(),
+        miner.as_str(),
+        pq.as_str(),
+        upper.as_str(),
+        with_pq.as_str(),
+        with_pq_upper.as_str(),
+        ORCHARD_MINER_ADDRESS,
+        orchard_upper.as_str(),
+        SAPLING_MINER_ADDRESS,
+    ] {
         let one = format!("[\"{address}\"]");
         assert_rpc_parity("validateaddress", &one, node, &zaino, &[]).await?;
         assert_rpc_parity("z_validateaddress", &one, node, &zaino, &[]).await?;
     }
+    let valid = zaino
+        .call_value("z_validateaddress", json!([with_pq]))
+        .await?;
+    assert_eq!(valid["isvalid"], json!(true), "{valid}");
     refused_alike(
         "getrawtransaction",
         json!(["11".repeat(32), 1]),

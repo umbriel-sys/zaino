@@ -12,7 +12,7 @@ use zaino_source_zcash_rpc::parse_transaction_object;
 use zaino_testutils::zakurad::{op_true_address, regtest_heights, DEFERRED_SHARE, FDLDF_SHARE};
 use zaino_testutils::{
     assert_rpc_parity, chain_state, process, IndexerConfig, JsonRpcClient, Validator as _, Zainod,
-    Zakurad, ZakuradConfig,
+    Zakurad, ZakuradConfig, ORCHARD_MINER_ADDRESS, SAPLING_MINER_ADDRESS,
 };
 use zakura::{Built, Coin, PqSigner};
 
@@ -405,10 +405,24 @@ async fn a_pq_coin_is_funded_spent_and_served() -> Result<()> {
         }
     }
     let upper = pq.as_str().to_uppercase();
-    for address in [miner.as_str(), pq.as_str(), upper.as_str()] {
+    for address in [
+        miner.as_str(),
+        pq.as_str(),
+        upper.as_str(),
+        ORCHARD_MINER_ADDRESS,
+        SAPLING_MINER_ADDRESS,
+    ] {
         let one = format!("[\"{address}\"]");
         assert_rpc_parity("validateaddress", &one, node, &zaino, &[]).await?;
         assert_rpc_parity("z_validateaddress", &one, node, &zaino, &[]).await?;
+    }
+    // Zaino reads these as zebrad and `zcash_address` do; Zakura refuses both
+    let with_pq = signer.unified_address_beside_orchard(ORCHARD_MINER_ADDRESS)?;
+    for address in [with_pq, ORCHARD_MINER_ADDRESS.to_uppercase()] {
+        let ours = zaino
+            .call_value("z_validateaddress", json!([address]))
+            .await?;
+        assert_eq!(ours["isvalid"], json!(true), "{ours}");
     }
     // Zakura serves no verbosity 3; Zaino refuses it in the node's words
     let refused = json!([spent_at.to_string(), 3]);
@@ -533,5 +547,99 @@ async fn a_restarted_indexer_answers_the_same() -> Result<()> {
         assert_eq!(after, before, "{method}");
     }
     address_parity(node, &restarted.json_rpc(), pq.as_str()).await?;
+    Ok(())
+}
+
+/// A v7 coinbase paying a PQ receiver (Zakura from `2993e029d`): the coin
+/// is indexed and served as the node serves it, and spent once mature.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_coinbase_paying_a_pq_receiver_is_served() -> Result<()> {
+    let heights = regtest_heights(Some(NU8));
+    let state = chain_state::<Zakurad>("zakura", heights, BASE).await?;
+    let first = Zakurad::launch(
+        ZakuradConfig::regtest(heights)
+            .state_from(&state)
+            .expect_height(BASE),
+    )
+    .await?;
+    first.generate_blocks(NU8 - 1 - BASE).await?;
+    let below = tempfile::tempdir()?;
+    let below = below.path().join("state");
+    first.snapshot(&below).await?;
+    let signer = PqSigner::from_seed(4);
+    let pq = signer.lookup_address()?;
+    // a PQ receiver is payable only by a v7 coinbase, so from NU8
+    let zakurad = Zakurad::launch(
+        ZakuradConfig::regtest(heights)
+            .state_from(&below)
+            .expect_height(NU8 - 1)
+            .mine_to_address(pq.as_str()),
+    )
+    .await?;
+    let zainod = Zainod::launch(IndexerConfig::json_rpc(&zakurad)).await?;
+    let (node, zaino) = (zakurad.rpc(), zainod.json_rpc());
+
+    zakurad.generate_blocks(1).await?;
+    zainod.wait_for_block(NU8, READY).await?;
+    let at = format!("[\"{NU8}\", 2]");
+    let block = assert_rpc_parity("getblock", &at, node, &zaino, &[]).await?;
+    let coinbase = &block["tx"][0];
+    let paid = &coinbase["pqvout"][0];
+    let reward = paid["valueZat"].as_u64().context("valueZat")?;
+    let index = u32::try_from(paid["n"].as_u64().context("n")?)?;
+    assert_eq!(paid["commitment"], json!(hex::encode(signer.commitment())));
+    let txid = coinbase["txid"].as_str().context("txid")?.to_owned();
+    renders_as_the_node(node, &txid, NU8).await?;
+    address_parity(node, &zaino, pq.as_str()).await?;
+    let held = zaino
+        .call_value("getaddressbalance", json!([{ "addresses": [pq.as_str()] }]))
+        .await?;
+    assert_eq!(held["balance"], json!(reward));
+    let utxos = zainod
+        .get_address_utxos(vec![pq.as_str().to_owned()], 0, 0)
+        .await?;
+    let [utxo] = utxos.as_slice() else {
+        anyhow::bail!("one PQ coin, served {}", utxos.len());
+    };
+    assert_eq!(
+        (utxo.value_zat, utxo.index),
+        (i64::try_from(reward)?, i32::try_from(index)?)
+    );
+    let compact = zainod.get_block(NU8).await?;
+    assert_eq!(
+        compact.vtx[0].pq_vout[0].commitment,
+        signer.commitment().to_vec()
+    );
+
+    let mature = zakurad.generate_blocks(100).await?;
+    zainod.wait_for_block(mature, READY).await?;
+    let mut wire = [0u8; 32];
+    wire.copy_from_slice(&hex::decode(&txid)?);
+    wire.reverse();
+    let spent: Built = signer.spend(Coin {
+        txid: wire,
+        index,
+        value: reward,
+    })?;
+    assert_eq!(
+        zakurad.send_raw_transaction(&spent.bytes).await?,
+        spent.txid_hex()
+    );
+    in_mempool(&zaino, &spent.txid_hex()).await?;
+    let spent_at = zakurad.generate_blocks(1).await?;
+    zainod.wait_for_block(spent_at, READY).await?;
+    address_parity(node, &zaino, pq.as_str()).await?;
+    let raw = format!("[\"{}\", 1]", spent.txid_hex());
+    assert_rpc_parity("getrawtransaction", &raw, node, &zaino, &[]).await?;
+    assert_eq!(
+        zaino
+            .call_value("getspentinfo", json!([{ "txid": txid, "index": index }]))
+            .await?,
+        json!({ "txid": spent.txid_hex(), "index": 0, "inputList": "pqvin", "height": spent_at })
+    );
+    for height in [NU8, mature, spent_at] {
+        let at = format!("[\"{height}\", 2]");
+        assert_rpc_parity("getblock", &at, node, &zaino, &[]).await?;
+    }
     Ok(())
 }

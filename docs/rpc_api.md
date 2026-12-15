@@ -94,8 +94,16 @@ wherever it takes a `t` address, in either case, mixed freely with legacy
 addresses; answers carry its canonical (lower-case) spelling. One for another
 network is refused as a legacy address for another network is.
 `z_validateaddress` answers it as a valid `unified` address, echoed as sent,
-as Zakura does (zebra's draft answers `isvalid: false`); `validateaddress`
-answers `isvalid: false`, since it is not a transparent address.
+as zebrad 8.0.0-rc.1 and Zakura do; `validateaddress` answers
+`isvalid: false`, since it is not a transparent address.
+
+**Address reading.** Zaino reads addresses with `zcash_address
+0.15.0-pre.1`, as zebrad 8.0.0-rc.1 does, so `validateaddress` and
+`z_validateaddress` accept an all-uppercase Sapling or Unified Address
+and a Revision 0 Unified Address holding a PQ receiver beside an Orchard
+one. Zakura (1.9.3) answers `isvalid: false` for an uppercase Unified
+Address and for that Revision 0 address; Zaino answers as zebrad whichever
+validator it runs on.
 
 **One outpoint space.** A transaction's PQ outputs are numbered after its
 legacy outputs: PQ output `j` is index `vout.len() + j`. A legacy input
