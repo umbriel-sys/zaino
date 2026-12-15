@@ -113,6 +113,13 @@ pub struct UpgradeWire {
     status: &'static str,
 }
 
+/// A frozen pool under `shieldedPoolFreezes`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ShieldedPoolFreezeWire {
+    height: u32,
+    source: String,
+}
+
 /// The branches in force at the tip and for the next block.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ConsensusWire {
@@ -139,6 +146,11 @@ pub struct BlockchainInfoWire {
     nsm_value_balance: Option<ValuePoolWire>,
     #[serde(rename = "nsmValueBalanceZat", skip_serializing_if = "Option::is_none")]
     nsm_value_balance_zat: Option<i64>,
+    #[serde(
+        rename = "shieldedPoolFreezes",
+        skip_serializing_if = "Option::is_none"
+    )]
+    shielded_pool_freezes: Option<indexmap::IndexMap<String, ShieldedPoolFreezeWire>>,
     upgrades: indexmap::IndexMap<String, UpgradeWire>,
     consensus: ConsensusWire,
     headers: u32,
@@ -190,6 +202,18 @@ impl BlockchainInfoWire {
             value_pools,
             nsm_value_balance: info.nsm_value_balance.as_ref().map(ValuePoolWire::reported),
             nsm_value_balance_zat: info.nsm_value_balance_zat.map(i64::from),
+            shielded_pool_freezes: info.shielded_pool_freezes.map(|freezes| {
+                freezes
+                    .into_iter()
+                    .map(|freeze| {
+                        let wire = ShieldedPoolFreezeWire {
+                            height: freeze.height.into(),
+                            source: freeze.source,
+                        };
+                        (freeze.pool, wire)
+                    })
+                    .collect()
+            }),
             upgrades,
             consensus: ConsensusWire {
                 chain_tip: format!("{:08x}", u32::from(info.consensus.chain_tip)),
@@ -637,8 +661,8 @@ pub fn block_hashes_from_domain(blocks: Vec<BlockHashAt>) -> Vec<String> {
 mod tests {
     use serde_json::json;
     use zaino_primitives::types::{
-        ConsensusBranchId, ConsensusBranchIds, Height, NetworkUpgradeInfo, Script, SignedZatoshis,
-        SubtreeRoot, Zatoshis, ZatoshisFlowSum,
+        ConsensusBranchId, ConsensusBranchIds, Height, NetworkUpgradeInfo, Script,
+        ShieldedPoolFreeze, SignedZatoshis, SubtreeRoot, Zatoshis, ZatoshisFlowSum,
     };
 
     use super::*;
@@ -743,6 +767,7 @@ mod tests {
             ],
             nsm_value_balance: Some(pool("nsm", 13, None)),
             nsm_value_balance_zat: None,
+            shielded_pool_freezes: None,
             upgrades: vec![
                 NetworkUpgradeInfo {
                     branch_id: ConsensusBranchId::new(0x76b8_09bb),
@@ -870,6 +895,29 @@ mod tests {
         };
         assert_eq!(rendered(Some(-7))["nsmValueBalanceZat"], json!(-7));
         assert!(rendered(None).get("nsmValueBalanceZat").is_none());
+    }
+
+    /// Frozen pools are served as zebrad 8.0.0 reports them, and the key is
+    /// absent where it reports none.
+    #[test]
+    fn shielded_pool_freezes_are_the_validators() {
+        let rendered = |freezes| {
+            let info = BlockchainInfo {
+                shielded_pool_freezes: freezes,
+                ..blockchain_info()
+            };
+            json_of(&BlockchainInfoWire::from_domain(info, None))
+        };
+        let frozen = ShieldedPoolFreeze {
+            pool: "sapling".to_owned(),
+            height: height(4_000_000),
+            source: "configured".to_owned(),
+        };
+        assert_eq!(
+            rendered(Some(vec![frozen]))["shieldedPoolFreezes"],
+            json!({ "sapling": { "height": 4_000_000, "source": "configured" } })
+        );
+        assert!(rendered(None).get("shieldedPoolFreezes").is_none());
     }
 
     /// `valuePools` is the validator's list: every pool it reports, in its

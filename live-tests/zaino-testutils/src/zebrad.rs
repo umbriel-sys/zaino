@@ -67,6 +67,8 @@ pub struct ZebradConfig {
     pub coinbase: Pool,
     /// A miner address in place of the pool's faucet address.
     pub miner: Option<String>,
+    /// A shielded pool frozen from a height, by zebrad's name for it.
+    pub frozen_pool: Option<(&'static str, u32)>,
     /// A state directory to start from: copied into the run directory on
     /// regtest, opened in place on the public networks (default:
     /// `ZEBRA_STATE_DIR`, else `~/.cache/zebra`).
@@ -87,6 +89,7 @@ impl ZebradConfig {
             network: Network::Regtest(heights),
             coinbase: Pool::Transparent,
             miner: None,
+            frozen_pool: None,
             state_from: None,
             ports: None,
             expect_height: None,
@@ -99,6 +102,7 @@ impl ZebradConfig {
             network,
             coinbase: Pool::Transparent,
             miner: None,
+            frozen_pool: None,
             state_from: None,
             ports: None,
             expect_height: None,
@@ -109,6 +113,12 @@ impl ZebradConfig {
     pub fn mine_to_address(mut self, address: impl Into<String>) -> Self {
         self.coinbase = Pool::Transparent;
         self.miner = Some(address.into());
+        self
+    }
+
+    /// Freezes the shielded pool zebrad calls `pool` from `height`.
+    pub fn freeze_pool(mut self, pool: &'static str, height: u32) -> Self {
+        self.frozen_pool = Some((pool, height));
         self
     }
 
@@ -148,6 +158,7 @@ pub struct Zebrad {
     network: Network,
     coinbase: Pool,
     miner: Option<String>,
+    frozen_pool: Option<(&'static str, u32)>,
     _run_dir: TempDir,
 }
 
@@ -219,6 +230,7 @@ impl Zebrad {
             network: config.network.clone(),
             coinbase: config.coinbase,
             miner: config.miner.clone(),
+            frozen_pool: config.frozen_pool,
             _run_dir: run_dir,
         };
         if matches!(config.network, Network::Regtest(_)) && config.state_from.is_none() {
@@ -250,6 +262,7 @@ impl Zebrad {
             network: self.network.clone(),
             coinbase: self.coinbase,
             miner: self.miner.clone(),
+            frozen_pool: self.frozen_pool,
             state_from: Some(state_from.to_path_buf()),
             ports: Some((self.rpc_addr.port(), self.indexer_grpc_addr.port())),
             expect_height: Some(height),
@@ -506,6 +519,11 @@ filter = \"info\"
 use_journald = false
 "
     );
+    if let Some((pool, height)) = config.frozen_pool {
+        out.push_str(&format!(
+            "\n[consensus.shielded_pool_freeze_heights]\n{pool} = {height}\n"
+        ));
+    }
     if !regtest {
         return Ok(out);
     }

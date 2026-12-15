@@ -20,6 +20,8 @@ use zaino_primitives::types::{Network, PqKey, PqLookupAddress};
 use zaino_testutils::zakurad::{OP_TRUE_REDEEM, OP_TRUE_SCRIPT};
 use zpq_blake2_160::{KeyMode, SigningKey, SIGNATURE_BYTES};
 
+pub use bech32::{Bech32, Bech32m};
+
 /// The `sighashInfo` of sighash variant 0, the only one defined.
 const SIGHASH_INFO: [u8; 1] = [0];
 /// `OP_CHECKPQSIG`.
@@ -58,6 +60,48 @@ fn push(bytes: &[u8]) -> Result<Vec<u8>> {
     };
     out.extend(bytes);
     Ok(out)
+}
+
+/// `address` with its data characters changed and the checksum `Ck` made
+/// right again.
+fn with_groups<Ck: bech32::Checksum>(
+    address: &str,
+    change: impl FnOnce(&mut Vec<bech32::Fe32>) -> Result<()>,
+) -> Result<String> {
+    use bech32::Fe32IterExt as _;
+    let checked = bech32::primitives::decode::CheckedHrpstring::new::<Ck>(address)
+        .map_err(|error| anyhow::anyhow!("{address}: {error}"))?;
+    let mut groups = checked
+        .data_part_ascii_no_checksum()
+        .iter()
+        .map(|&group| Ok(bech32::Fe32::from_char(group.into())?))
+        .collect::<Result<Vec<_>>>()?;
+    change(&mut groups)?;
+    let hrp = checked.hrp();
+    Ok(groups
+        .into_iter()
+        .with_checksum::<Ck>(&hrp)
+        .chars()
+        .collect())
+}
+
+/// `address` with a padding bit set, which ZIP 173 and ZIP 316 forbid.
+pub fn with_nonzero_padding<Ck: bech32::Checksum>(address: &str) -> Result<String> {
+    with_groups::<Ck>(address, |groups| {
+        ensure!(groups.len() * 5 % 8 != 0, "{address} has no padding");
+        let last = groups.last_mut().context("data")?;
+        *last = bech32::Fe32::try_from(last.to_u8() | 1)?;
+        Ok(())
+    })
+}
+
+/// `address` with a whole character of padding more than its bytes need.
+pub fn with_excess_padding<Ck: bech32::Checksum>(address: &str) -> Result<String> {
+    with_groups::<Ck>(address, |groups| {
+        groups.push(bech32::Fe32::Q);
+        ensure!(groups.len() * 5 % 8 > 4, "{address}: not excess");
+        Ok(())
+    })
 }
 
 /// A fee at or above ZIP 317's for a transaction of `size` bytes: one

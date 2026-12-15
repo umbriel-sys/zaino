@@ -106,7 +106,9 @@ tower = { version = "0.4", features = ["buffer", "util"] }
 tonic = { version = "0.14" }
 prost = "0.14"
 serde = "1.0"
-serde_json = "1.0"
+# `float_roundtrip`: without it a float is read up to one step off the
+# validator's text.
+serde_json = { version = "1.0", features = ["float_roundtrip"] }
 jsonrpsee = { version = "0.24", features = ["server", "macros"] }
 
 # Hashmaps, channels, DBs

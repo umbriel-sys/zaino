@@ -266,7 +266,10 @@ exactly the validator's list: every pool it reports, under its names and in
 its order, and none it does not. `nsmValueBalance` (zebrad 7.2.0 and later),
 in `getblockchaininfo` and verbose `getblock`, is the validator's entry and
 is absent when the validator reports none; so is Zakura's signed
-`nsmValueBalanceZat` in `getblockchaininfo`. A `getblock` verbosity the
+`nsmValueBalanceZat` in `getblockchaininfo`. So is `shieldedPoolFreezes`, the
+shielded pools an operator has had zebrad 8.0.0 freeze and from what height.
+`getblocksubsidy.fundingstreams` is always present, an empty list when no
+direct stream is active: from NU8 on Mainnet. A `getblock` verbosity the
 validator refuses is −8 `invalid verbosity value`, as the validator words it.
 
 `getrawmempool` lists Zaino's own mempool; `getrawmempool true` is the

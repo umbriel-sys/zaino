@@ -35,10 +35,10 @@ use zaino_primitives::types::{
     AbsoluteChainWork, AddressBalance, AddressDelta, BlockCommitments, BlockConfirmations,
     BlockHash, BlockchainInfo, CoinAddress, CompactDifficulty, ConsensusBranchId,
     ConsensusBranchIds, Height, InputList, MerkleRoot, Network, NetworkUpgradeInfo,
-    NetworkUpgradeStatus, PqLookupAddress, Script, SignedZatoshis, SubtreeRoot, TransactionId,
-    TransparentAddress, TransparentAddressError, TransparentLock, TreeRoot, TreeRootInfo,
-    TreeRoots, TreeSize, TreeSizeOutOfRange, Treestate, TxConfirmations, Utxo, ValuePoolBalance,
-    Zatoshis, ZatoshisFlowSum,
+    NetworkUpgradeStatus, PqLookupAddress, Script, ShieldedPoolFreeze, SignedZatoshis, SubtreeRoot,
+    TransactionId, TransparentAddress, TransparentAddressError, TransparentLock, TreeRoot,
+    TreeRootInfo, TreeRoots, TreeSize, TreeSizeOutOfRange, Treestate, TxConfirmations, Utxo,
+    ValuePoolBalance, Zatoshis, ZatoshisFlowSum,
 };
 use zaino_source::MempoolTxMeta;
 
@@ -1150,6 +1150,9 @@ pub(crate) fn parse_blockchain_info(
                     .map_err(|e| ParseError::Amount(e.to_string()))
             })
             .transpose()?,
+        shielded_pool_freezes: opt_field(value, "shieldedPoolFreezes")
+            .map(parse_shielded_pool_freezes)
+            .transpose()?,
         upgrades: parse_upgrades(opt_field(value, "upgrades"))?,
         consensus: ConsensusBranchIds {
             chain_tip: parse_branch_id(field(consensus, "chaintip")?)?,
@@ -1181,6 +1184,24 @@ fn parse_value_pool(value: &serde_json::Value) -> Result<ValuePoolBalance, Parse
             .transpose()
             .map_err(|e| ParseError::Amount(e.to_string()))?,
     })
+}
+
+/// Parse `shieldedPoolFreezes`, an object keyed by pool name.
+fn parse_shielded_pool_freezes(
+    value: &serde_json::Value,
+) -> Result<Vec<ShieldedPoolFreeze>, ParseError> {
+    value
+        .as_object()
+        .ok_or_else(|| ParseError::unexpected("object", value))?
+        .iter()
+        .map(|(pool, freeze)| {
+            Ok(ShieldedPoolFreeze {
+                pool: pool.clone(),
+                height: as_height(field(freeze, "height")?)?,
+                source: as_str(field(freeze, "source")?)?.to_owned(),
+            })
+        })
+        .collect()
 }
 
 /// Parse the network upgrade schedule, keyed on disk by consensus branch id.
@@ -1314,6 +1335,27 @@ pub(crate) fn parse_block_deltas(value: &serde_json::Value) -> Result<BlockDelta
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// A float is the one nearest the validator's text, to the last bit:
+    /// Testnet difficulties at 4,727,361 and 4,734,000, and the largest
+    /// amount below the supply, which is read to the zatoshi.
+    #[test]
+    fn floats_are_read_exactly() {
+        let read = |text: &str| {
+            let value = serde_json::from_str(text).expect("a JSON number");
+            as_f64(&value).expect("a float")
+        };
+        for text in [
+            "29455.532808169446",
+            "3793.5972866026004",
+            "20999999.99999999",
+        ] {
+            let exact: f64 = text.parse().expect("a float");
+            assert_eq!(read(text).to_bits(), exact.to_bits(), "{text}");
+        }
+        let largest = zec_to_zatoshis(read("20999999.99999999")).expect("in range");
+        assert_eq!(u64::from(largest), 2_099_999_999_999_999);
+    }
 
     /// A PQ coin is reported under its lookup address with an empty script,
     /// and is read as the lock the address names; a legacy coin keeps its
@@ -1772,10 +1814,21 @@ mod tests {
             ],
             "nsmValueBalance": { "id": "nsm", "chainValueZat": 6u64, "monitored": true },
             "nsmValueBalanceZat": -7,
+            "shieldedPoolFreezes": {
+                "sapling": { "height": 4_000_000, "source": "configured" },
+            },
             "consensus": { "chaintip": "00000000", "nextblock": "00000000" },
         }))
         .expect("a well-formed getblockchaininfo parses");
 
+        assert_eq!(
+            info.shielded_pool_freezes,
+            Some(vec![ShieldedPoolFreeze {
+                pool: "sapling".to_owned(),
+                height: Height::try_from(4_000_000).expect("in range"),
+                source: "configured".to_owned(),
+            }])
+        );
         let nsm = info.nsm_value_balance.as_ref().expect("the NSM entry");
         assert_eq!((nsm.id.as_str(), u64::from(nsm.chain_value)), ("nsm", 6));
         assert_eq!(info.nsm_value_balance_zat.map(i64::from), Some(-7));

@@ -1918,6 +1918,8 @@ impl zaino_source::OneShotGetBlockchainInfo for ZebraReadStateAdapter {
             value_pools,
             nsm_value_balance: Some(nsm_value_balance),
             nsm_value_balance_zat: None,
+            // zebrad's configuration, which its state does not hold
+            shielded_pool_freezes: None,
             upgrades,
             consensus: ConsensusBranchIds {
                 chain_tip: branch_at(height),

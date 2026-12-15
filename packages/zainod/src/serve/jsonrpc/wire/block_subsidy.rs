@@ -73,12 +73,9 @@ pub struct BlockSubsidy {
     #[serde(rename = "totalblocksubsidy")]
     pub total_block_subsidy: ZecAmount,
 
-    /// An array of funding stream descriptions (present only when funding streams are active).
-    #[serde(
-        rename = "fundingstreams",
-        default,
-        skip_serializing_if = "Vec::is_empty"
-    )]
+    /// The direct funding streams: always present, empty when none is active,
+    /// as zebrad and Zakura serve it. Mining pools read it unconditionally.
+    #[serde(rename = "fundingstreams", default)]
     pub funding_streams: Vec<FundingStream>,
 
     /// An array of development fund lockbox stream descriptions (present only when lockbox streams are active).
@@ -232,17 +229,17 @@ mod from_domain_tests {
         );
     }
 
-    /// Heights with no active streams omit both arrays rather than emitting
-    /// empty ones, matching the wire type's `skip_serializing_if`.
+    /// With no active streams `fundingstreams` is an empty array and
+    /// `lockboxstreams` is omitted, as zebrad 8.0.0 answers.
     #[test]
-    fn omits_empty_stream_arrays() {
+    fn no_streams_is_an_empty_list_and_no_lockboxes() {
         let mut subsidy = sample();
         subsidy.funding_streams.clear();
         subsidy.lockbox_streams.clear();
 
         let json = serde_json::to_value(GetBlockSubsidy::from_domain(subsidy)).unwrap();
 
-        assert!(json.get("fundingstreams").is_none());
+        assert_eq!(json["fundingstreams"], serde_json::json!([]));
         assert!(json.get("lockboxstreams").is_none());
     }
 }

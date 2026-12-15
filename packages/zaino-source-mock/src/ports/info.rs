@@ -468,6 +468,8 @@ impl zaino_source::OneShotGetBlockchainInfo for MockChain {
             nsm_value_balance: nsm,
             // zebrad has no such field
             nsm_value_balance_zat: None,
+            // a zebrad with no freeze height set
+            shielded_pool_freezes: None,
             upgrades,
             consensus: ConsensusBranchIds {
                 chain_tip: branch(&facts.upgrades, Some(height)),

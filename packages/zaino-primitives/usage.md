@@ -103,7 +103,9 @@ use zaino_primitives::types::rpc::{BlockDeltas, MiningInfo, NodeInfo, PeerInfo};
   field, its transactions as ids or `TransactionVerbose` objects per the
   asked `BlockVerbosity` (1, 2, or 3 with prevouts and fees; a PQ input's
   prevout is a `PqPrevoutVerbose`). `BlockchainInfo::nsm_value_balance_zat`
-  is Zakura's signed NSM counter, `None` from a validator without the field.
+  is Zakura's signed NSM counter, `None` from a validator without the field;
+  `shielded_pool_freezes` lists the pools a validator freezes
+  (`ShieldedPoolFreeze`), `None` when it reports none.
 
 ### Bytes are allowed; JSON is not
 

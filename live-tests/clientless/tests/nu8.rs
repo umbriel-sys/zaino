@@ -9,14 +9,14 @@ use rstest::rstest;
 use serde_json::{json, Value};
 use zaino_encoding::{render_transaction, Placement};
 use zaino_primitives::types::{BlockConfirmations, BlockHash, Height, Network};
-use zaino_proto::proto::service::PoolType;
+use zaino_proto::proto::service::{GetMempoolTxRequest, PoolType};
 use zaino_source_zcash_rpc::parse_transaction_object;
 use zaino_testutils::zakurad::{op_true_address, regtest_heights};
 use zaino_testutils::{
     assert_rpc_parity, process, Backend, IndexerConfig, JsonRpcClient, Validator as _, Zainod,
     Zebrad, ZebradConfig, ORCHARD_MINER_ADDRESS, SAPLING_MINER_ADDRESS,
 };
-use zakura::{Built, Coin, PqSigner};
+use zakura::{with_excess_padding, with_nonzero_padding, Bech32, Bech32m, Built, Coin, PqSigner};
 
 /// NU8's first block.
 const NU8: u32 = 106;
@@ -25,6 +25,8 @@ const BASE: u32 = 104;
 const READY: Duration = Duration::from_secs(180);
 /// What a funding locks to the PQ key.
 const PQ_VALUE: u64 = 50_000_000;
+/// ZIP 320's test vector under the regtest prefix.
+const TEX: &str = "texregtest1s2rt77ggv6q989lr49rkgzmh5slsksa990zqpk";
 
 /// The coinbase output of the block at `height`: an `OP_TRUE` coin.
 async fn coinbase_coin(node: &JsonRpcClient, height: u32) -> Result<Coin> {
@@ -346,6 +348,23 @@ async fn a_pq_coin_is_funded_spent_and_served(#[case] backend: Backend) -> Resul
         assert_rpc_parity("validateaddress", &one, node, &zaino, &[]).await?;
         assert_rpc_parity("z_validateaddress", &one, node, &zaino, &[]).await?;
     }
+    let tex = format!("[\"{TEX}\"]");
+    assert_rpc_parity("validateaddress", &tex, node, &zaino, &[]).await?;
+    // on regtest zebrad's z_validateaddress refuses its own TEX prefix
+    let valid = zaino.call_value("z_validateaddress", json!([TEX])).await?;
+    assert_eq!(valid["isvalid"], json!(true), "{valid}");
+    for malformed in [
+        with_nonzero_padding::<Bech32>(SAPLING_MINER_ADDRESS)?,
+        with_nonzero_padding::<Bech32m>(ORCHARD_MINER_ADDRESS)?,
+        with_excess_padding::<Bech32m>(TEX)?,
+        "9".repeat(100_000),
+    ] {
+        let one = format!("[\"{malformed}\"]");
+        for method in ["validateaddress", "z_validateaddress"] {
+            let answer = assert_rpc_parity(method, &one, node, &zaino, &[]).await?;
+            assert_eq!(answer, json!({ "isvalid": false }), "{method}");
+        }
+    }
     let valid = zaino
         .call_value("z_validateaddress", json!([with_pq]))
         .await?;
@@ -357,5 +376,111 @@ async fn a_pq_coin_is_funded_spent_and_served(#[case] backend: Backend) -> Resul
         &zaino,
     )
     .await?;
+    Ok(())
+}
+
+/// A PQ coin spent before it is mined (ZIP 273): both transactions pend
+/// together, then land in one block.
+#[rstest]
+#[case::fetch(Backend::Fetch)]
+#[case::state(Backend::State)]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unmined_pq_coin_is_spent(#[case] backend: Backend) -> Result<()> {
+    let miner = op_true_address()?;
+    let zebrad = Zebrad::launch(
+        ZebradConfig::regtest(regtest_heights(Some(NU8))).mine_to_address(miner.as_str()),
+    )
+    .await?;
+    let tip = zebrad.generate_blocks(NU8 - 1).await?;
+    let zainod = Zainod::launch(IndexerConfig::new(&zebrad, backend)).await?;
+    zainod.wait_for_block(tip, READY).await?;
+    let (node, zaino) = (zebrad.rpc(), zainod.json_rpc());
+    let signer = PqSigner::from_seed(1);
+    let pq = signer.lookup_address()?;
+
+    let funded = signer.fund(coinbase_coin(node, 3).await?, PQ_VALUE)?;
+    let spent = signer.spend(Coin {
+        txid: funded.txid,
+        index: 1,
+        value: PQ_VALUE,
+    })?;
+    for built in [&funded, &spent] {
+        assert_eq!(
+            zaino
+                .call_value("sendrawtransaction", json!([hex::encode(&built.bytes)]))
+                .await?,
+            json!(built.txid_hex())
+        );
+        in_mempool(&zaino, &built.txid_hex()).await?;
+    }
+    let listed = assert_rpc_parity("getrawmempool", "[true]", node, &zaino, &[]).await?;
+    assert_eq!(
+        listed[spent.txid_hex()]["depends"],
+        json!([funded.txid_hex()])
+    );
+    for txid in [funded.txid_hex(), spent.txid_hex()] {
+        let raw = format!("[\"{txid}\", 1]");
+        assert_rpc_parity("getrawtransaction", &raw, node, &zaino, &[]).await?;
+    }
+    let spender = json!([{ "txid": funded.txid_hex(), "index": 1 }]);
+    assert_eq!(
+        zaino.call_value("getspentinfo", spender.clone()).await?,
+        json!({ "txid": spent.txid_hex(), "index": 0, "inputList": "pqvin", "height": -1 })
+    );
+    let mut pending = zainod
+        .grpc()
+        .get_mempool_tx(GetMempoolTxRequest {
+            exclude_txid_suffixes: Vec::new(),
+            pool_types: vec![PoolType::PqTransparent as i32],
+        })
+        .await?
+        .into_inner();
+    let mut lists = Vec::new();
+    while let Some(tx) = pending.message().await? {
+        lists.push((tx.pq_vin.len(), tx.pq_vout.len()));
+    }
+    lists.sort_unstable();
+    assert_eq!(lists, [(0, 1), (1, 0)]);
+
+    let mined = zebrad.generate_blocks(1).await?;
+    zainod.wait_for_block(mined, READY).await?;
+    for verbosity in [1, 2, 3] {
+        let at = format!("[\"{mined}\", {verbosity}]");
+        let block = assert_rpc_parity("getblock", &at, node, &zaino, &[]).await?;
+        assert_eq!(block["tx"].as_array().context("tx")?.len(), 3);
+    }
+    address_parity(node, &zaino, pq.as_str()).await?;
+    address_parity(node, &zaino, &miner).await?;
+    assert_eq!(
+        zaino.call_value("getspentinfo", spender).await?,
+        json!({ "txid": spent.txid_hex(), "index": 0, "inputList": "pqvin", "height": mined })
+    );
+    Ok(())
+}
+
+#[rstest]
+#[case::fetch(Backend::Fetch)]
+#[case::state(Backend::State)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_frozen_shielded_pool_is_reported(#[case] backend: Backend) -> Result<()> {
+    let zebrad = Zebrad::launch(
+        ZebradConfig::regtest(regtest_heights(Some(NU8))).freeze_pool("sapling", BASE),
+    )
+    .await?;
+    zebrad.generate_blocks(2).await?;
+    let zainod = Zainod::launch(IndexerConfig::new(&zebrad, backend)).await?;
+    zainod.wait_for_block(2, READY).await?;
+    let chain = assert_rpc_parity(
+        "getblockchaininfo",
+        "",
+        zebrad.rpc(),
+        &zainod.json_rpc(),
+        &["chainwork"],
+    )
+    .await?;
+    assert_eq!(
+        chain["shieldedPoolFreezes"],
+        json!({ "sapling": { "height": BASE, "source": "configured" } })
+    );
     Ok(())
 }
