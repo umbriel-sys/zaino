@@ -52,12 +52,10 @@ entry."""
 
 [[changes]]
 crate = "zaino-source-mock"
-kind = "breaking"
+kind = "internal"
 description = """
 The subsidy is answered at every height: NSM reissuance (ZIP 237) never \
-starts on the mock's schedules, by zebra's rule, so the refusal from the \
-third halving is gone, and `SubsidyError::Reissuance` with it."""
-migration = "Drop the `Reissuance` arm."
+starts on the mock's schedules, by zebra's rule."""
 
 [[changes]]
 crate = "zaino-encoding"

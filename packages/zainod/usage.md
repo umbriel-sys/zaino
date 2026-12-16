@@ -192,6 +192,11 @@ no upgrade is pending, as the protocol defines. `pqTransparentSupport` and
 and the compact methods serve `pqVin` and `pqVout`
 ([NU8](../../docs/rpc_api.md#nu8-v7-transactions-and-pq-transparent-coins)).
 
+`zcashdBuild` and `zcashdSubversion` are the validator's, read with its
+`getinfo` on every call, so a validator upgraded while zainod runs is
+reported as it now is. The call fails when the validator does not answer;
+an earlier build is never reported in its place.
+
 `version`, `gitCommit`, `branch`, `buildDate` and `buildUser` describe this
 build. `buildDate` is in seconds since the Unix epoch: `SOURCE_DATE_EPOCH`
 when the build sets it, else `ZAINO_GIT_COMMIT_DATE`, else the time of the
@@ -330,10 +335,11 @@ flushes the store and resolves `Ok(())`.
 
 ## Memory
 
-Give `zainod` 24 GiB. While blocks are small it uses a few; the chain head
-holds the last 1,011 blocks and their index rows in memory, which is up to
-15 GiB where every block is as full as consensus allows, hours of them in a
-row. `zainod` warns at start-up where the machine, or the container's limit,
+Give `zainod` 16 GiB. It uses about 2 GiB at the Testnet tip, and used at most
+4.5 GiB following 8,000 busy Testnet blocks at 20 a second. The chain head
+holds the last 1,011 blocks and their index rows in memory, 13 to 15 MiB for a
+block as full as consensus allows, so hours of nothing but full blocks could
+need more. `zainod` warns at start-up where the machine, or the container's limit,
 is less. `process_resident_memory_bytes` on `/metrics` is what it holds.
 
 The binary allocates through mimalloc alone, its C++ (RocksDB, which the

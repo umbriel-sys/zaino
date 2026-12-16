@@ -80,5 +80,4 @@ crate = "zaino-source-mock"
 kind = "feature"
 description = """
 `Upgrade::Nu8` can be scheduled, and behaviour that starts at NU7 holds under \
-later upgrades. The ports rendered through zebra-rpc fault on an NU8-branch \
-transaction."""
+later upgrades."""

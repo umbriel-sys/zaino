@@ -104,10 +104,13 @@ The four address reads are answered the same way where both build address
 history: the store's effects to its tip and the head's above it, shaped as the
 validator shapes them (genesis outputs excluded, its ordering, its refusals:
 an address for the store's other network, an inverted range, txids past the
-tip, more than `MAX_ADDRESS_QUERY_RESULTS`). The scan itself is bounded: the
-store and the head share one budget of `max_address_scan_rows` rows of history
-(default 400,000), and a query past it is refused (`Rejected`) before more is
-held, never truncated (K-01). `address_utxos` takes a `UtxoPage`: the start
+tip, more than `MAX_ADDRESS_QUERY_RESULTS`). An address's history may be any
+length: it is read a page at a time, off the async threads, and reading stops
+when the caller drops the read. What an answer holds is bounded by
+`max_address_scan_rows` (default 400,000), and a query past it is refused
+(`Rejected`), never truncated (K-01): `address_utxos` counts unspent outputs,
+`address_txids` transactions and `address_deltas` its rows; `address_balance`
+holds only totals and has no limit. `address_utxos` takes a `UtxoPage`: the start
 height filter runs before the cap, so a client pages through a large address
 as zebrad allows.
 

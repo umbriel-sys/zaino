@@ -131,6 +131,27 @@ impl StoreAddressEffects {
     }
 }
 
+/// Part of one address's effects: whole blocks from the start asked about.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AddressPage {
+    /// What happened in the page's blocks.
+    pub effects: StoreAddressEffects,
+    /// The height the next page starts at; `None` where this is the last.
+    pub next: Option<Height>,
+}
+
+/// What one address received and spent over whole blocks from the start asked
+/// about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AddressFlow {
+    /// Every output paying it.
+    pub received: ZatoshisFlowSum,
+    /// Every output of it spent.
+    pub spent: ZatoshisFlowSum,
+    /// The height the next page starts at; `None` where this is the last.
+    pub next: Option<Height>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

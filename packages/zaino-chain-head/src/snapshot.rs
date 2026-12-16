@@ -402,4 +402,19 @@ pub trait ChainHeadTransparentHistoryService: ChainHeadSnapshot {
         let _ = query;
         not_built("transparent history")
     }
+
+    /// What happened to `address` at `start..=end` inside the window, in
+    /// chain order, a page at a time: whole blocks, ending with the one that
+    /// takes it to `rows`; with the height the next page starts at, `None`
+    /// where this is the last.
+    fn address_page(
+        &self,
+        address: zaino_primitives::types::CoinKey,
+        start: Height,
+        end: Height,
+        rows: usize,
+    ) -> Result<(crate::transparent::ChainHeadAddressEffects, Option<Height>), ChainHeadError> {
+        let _ = (address, start, end, rows);
+        not_built("transparent history")
+    }
 }

@@ -32,13 +32,6 @@ Read a UTXO's script with `utxo.lock.script()`, which is `None` for a PQ coin, \
 and wrap a legacy address with `CoinAddress::Legacy` or `.into()`."""
 
 [[changes]]
-crate = "zaino-indexes"
-kind = "feature"
-description = """
-`FoldTx::try_new` refuses a transaction with PQ inputs or outputs \
-(`FoldBlockError::PqTransparent`): no index holds them yet."""
-
-[[changes]]
 crate = "zaino-source-zcash-rpc"
 kind = "feature"
 description = """
@@ -51,9 +44,7 @@ refused."""
 crate = "zainod"
 kind = "feature"
 description = """
-`getaddressutxos` writes an empty `script` for a PQ coin. The gRPC \
-`GetAddressUtxos` answers `UNIMPLEMENTED` for one: its reply has no PQ field \
-in this protocol version."""
+`getaddressutxos` writes an empty `script` for a PQ coin."""
 
 [[changes]]
 crate = "zaino-chain"

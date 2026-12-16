@@ -1,15 +1,5 @@
 [[changes]]
 crate = "zainod"
-kind = "breaking"
-description = """
-Built against zebra-chain 17, zebra-state 19 and zebra-rpc 22 (zebrad 7.3.0); \
-wire types expose their types. The direct reader still opens state format 29."""
-migration = """
-Upgrade `zebra-chain` to 17, `zebra-state` to 19 and `zebra-rpc` to 22. Use \
-zebrad 7.3.0 or later."""
-
-[[changes]]
-crate = "zainod"
 kind = "fix"
 description = """
 `getblockchaininfo.valuePools` is exactly the validator's list: every pool it \
@@ -30,37 +20,15 @@ Drop the error handling at the call site."""
 crate = "zaino-primitives"
 kind = "breaking"
 description = """
-`ActivationHeights` gains `nu8` (serialized as `NU8`), mirroring zebra-chain \
-17's configured heights. The `zebra` feature is built against zebra-chain 17."""
-migration = """
-Add `nu8` to exhaustive `ActivationHeights` literals. Upgrade `zebra-chain` \
-to 17."""
-
-[[changes]]
-crate = "zaino-state"
-kind = "breaking"
-description = """
-Built against zebra-chain 17, zebra-state 19 and zebra-rpc 22 (zebrad 7.3.0); \
-public traits use their types."""
-migration = """
-Upgrade `zebra-chain` to 17, `zebra-state` to 19 and `zebra-rpc` to 22."""
-
-[[changes]]
-crate = "zaino-source-zebra"
-kind = "breaking"
-description = """
-Built against zebra-chain 17 and zebra-state 19 (zebrad 7.3.0). The state \
-format is still 29."""
-migration = """
-Upgrade `zebra-chain` to 17 and `zebra-state` to 19."""
+`ActivationHeights` gains `nu8` (serialized as `NU8`), mirroring \
+zebra-chain's configured heights."""
+migration = "Add `nu8` to exhaustive `ActivationHeights` literals."
 
 [[changes]]
 crate = "zaino-source-zcash-rpc"
 kind = "breaking"
-description = """
-Built against zebra-chain 17 (zebrad 7.3.0)."""
-migration = """
-Upgrade `zebra-chain` to 17."""
+description = "Built against zebra-chain 20 (zebrad 8.0.0)."
+migration = "Upgrade `zebra-chain` to 20."
 
 [[changes]]
 crate = "zainod"
@@ -92,10 +60,3 @@ description = """
 The read-state `getblockchaininfo` reports the NSM value balance as zebrad \
 does: the stored balance plus the ZIP 237 seed credited at NU7 - 1, monitored \
 from NU7 - 1."""
-
-[[changes]]
-crate = "zaino-source-mock"
-kind = "internal"
-description = """
-Built against zebra-chain 17 and zebra-rpc 22; the schedule it reports has no \
-NU8, and it reports no NSM value balance."""

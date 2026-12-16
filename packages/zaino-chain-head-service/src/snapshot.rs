@@ -724,6 +724,24 @@ impl ChainHeadTransparentHistoryService for PersistentSnapshot {
         crate::extension::built(&self.extensions.address_history, "transparent history")?
             .address_effects(self, query)
     }
+
+    #[cfg(feature = "address_history")]
+    fn address_page(
+        &self,
+        address: zaino_primitives::types::CoinKey,
+        start: Height,
+        end: Height,
+        rows: usize,
+    ) -> Result<
+        (
+            zaino_chain_head::transparent::ChainHeadAddressEffects,
+            Option<Height>,
+        ),
+        ChainHeadError,
+    > {
+        crate::extension::built(&self.extensions.address_history, "transparent history")?
+            .address_page(self, address, (start, end), rows)
+    }
 }
 
 impl zaino_chain_head::ChainHeadCompactBlockService for PersistentSnapshot {

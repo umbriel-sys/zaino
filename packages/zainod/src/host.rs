@@ -2,11 +2,12 @@
 
 use std::path::Path;
 
-/// What zainod can need: the chain head holds the last 1,011 blocks, up to
-/// 15 GiB where every one is as full as consensus allows (measured:
-/// `a_window_of_full_blocks_*` in `zaino-chain-head-service`), beside the
-/// store, the validator's state and the caches.
-const RECOMMENDED: u64 = 24 << 30;
+/// What zainod is recommended. It grows with the size of the last 1,011
+/// blocks, which the chain head holds: 4.5 GiB at most over 8,000 busy Testnet
+/// blocks. Full blocks take 13 to 15 MiB each (measured over 40:
+/// `a_window_of_full_blocks_*` in `zaino-chain-head-service`), so a window of
+/// nothing else could pass this.
+const RECOMMENDED: u64 = 16 << 30;
 
 /// Warns where the machine, or the container zainod is in, has less than
 /// [`RECOMMENDED`].

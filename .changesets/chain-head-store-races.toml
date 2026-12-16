@@ -6,7 +6,7 @@ After a run of large blocks zainod could hold tens of GiB it had freed, until \
 the host ran out: 33 GiB with 3 in use, on Testnet. Its allocator is now \
 mimalloc, for its C and C++ as well, which returns freed memory to the \
 system. zainod warns at start-up where the host or container has less than \
-the 24 GiB it can need. Building it compiles mimalloc's C."""
+the recommended 16 GiB. Building it compiles mimalloc's C."""
 
 [[changes]]
 crate = "zaino-chain-head-service"
@@ -14,8 +14,7 @@ kind = "fix"
 description = """
 The chain head holds each index row once, in one allocation per block, and a \
 searchable index at each chain tip, where it held a version of every index \
-for every block of the window. A window of full blocks takes up to 15 GiB, \
-and a reorg or a rebase costs the blocks it moves by."""
+for every block of the window. A full block takes 13 to 15 MiB of it, and a reorg or a rebase costs the blocks it moves by."""
 
 [[changes]]
 crate = "zaino-chain-head-service"

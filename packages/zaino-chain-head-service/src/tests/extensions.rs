@@ -963,6 +963,24 @@ async fn answers_match_independent_computations() {
         Err(ChainHeadError::TooManyRows { limit: rows - 1 })
     );
 
+    // pages of any size hold whole blocks and add up to the whole read
+    for rows in [0, 1, 3, usize::MAX] {
+        let mut joined = zaino_chain_head::ChainHeadAddressEffects::default();
+        for key in addresses.iter().copied().map(CoinKey::Legacy) {
+            let mut next = Some(height(0));
+            while let Some(from) = next {
+                let (page, more) = snapshot
+                    .address_page(key, from, height(tip), rows)
+                    .expect("built");
+                assert!(more.is_none_or(|more| more > from));
+                joined.outputs.extend(page.outputs);
+                joined.spends.extend(page.spends);
+                next = more;
+            }
+        }
+        assert_eq!(joined, all, "in pages of {rows}");
+    }
+
     // trees and the history tree at every window height
     let blocks = fold_blocks(&chain, tip);
     for block in &window {
@@ -1788,7 +1806,8 @@ async fn a_window_of_full_blocks_of_outputs_is_folded_in_time() {
 /// a reorg. A measurement to read before a release (`docs/testing.md`), with
 /// the block interval as its bound.
 async fn full_blocks(spec: BlockSpec) {
-    const BLOCKS: u32 = 40;
+    // `FULL_BLOCKS=1011` is a whole window
+    let count: u32 = std::env::var("FULL_BLOCKS").map_or(40, |n| n.parse().expect("a count"));
     const INTERVAL: std::time::Duration = std::time::Duration::from_secs(25);
     let resident = || {
         let status = std::fs::read_to_string("/proc/self/status").expect("Linux");
@@ -1807,8 +1826,9 @@ async fn full_blocks(spec: BlockSpec) {
     };
     let chain = chain();
     let tip = tip_height(&chain);
-    let blocks = full(&chain.tip().expect("a chain"), BLOCKS, 1);
-    let branch = full(&blocks[usize::try_from(BLOCKS / 2).expect("small")], 25, 2);
+    let blocks = full(&chain.tip().expect("a chain"), count, 1);
+    let fork = count - 20;
+    let branch = full(&blocks[usize::try_from(fork).expect("small")], 25, 2);
     let (size, transactions, outputs) = {
         let block = &blocks[10].block;
         let outputs = block
@@ -1822,7 +1842,7 @@ async fn full_blocks(spec: BlockSpec) {
         )
     };
     assert!(size > 1_900_000, "a full block: {size}");
-    let harness = Harness::new(chain.clone(), BLOCKS + 20, tip - 10).await;
+    let harness = Harness::new(chain.clone(), count + 20, tip - 10).await;
 
     let before = resident();
     let mut slowest = std::time::Duration::ZERO;
@@ -1832,10 +1852,10 @@ async fn full_blocks(spec: BlockSpec) {
         harness.service.advance_once().await.expect("advances");
         slowest = slowest.max(started.elapsed());
     }
-    let per_block = resident().saturating_sub(before) / u64::from(BLOCKS);
+    let per_block = resident().saturating_sub(before) / u64::from(count);
 
     let started = std::time::Instant::now();
-    chain.reorg(tip + BLOCKS / 2 + 2, branch);
+    chain.reorg(tip + fork + 2, branch);
     harness.service.advance_once().await.expect("advances");
     let reorg = started.elapsed();
     let snapshot = harness.snapshot();

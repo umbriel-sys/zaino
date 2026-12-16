@@ -28,11 +28,3 @@ kind = "feature"
 description = """
 `accounting`: the coin an outpoint index names, the transparent delta, and \
 the fee, stated (v7) or implied."""
-
-[[changes]]
-crate = "zaino-indexes"
-kind = "feature"
-description = """
-`FoldTx::from_transaction` refuses a v7 transaction \
-(`FoldBlockError::V7`): its stated fee and value pool deltas are not folded \
-yet."""

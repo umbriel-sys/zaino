@@ -12,11 +12,11 @@ use std::time::Instant;
 
 use futures::Stream;
 use zaino_chain_store::{
-    ChainStoreError, ChainStoreReader, CompactBlockRead, HistoryEpoch, HistoryPeaks,
-    HistoryTreeIndex, LocatedOutput, LocatedSpend, PoolFilter, RemainingCounts, SpenderRef,
-    SpentOutputIndex, StoreAddressEffects, StoreCapabilities, StoreCapability, StoreWatermark,
-    StoredHeader, TransactionIndex, TransparentHistoryIndex, TransparentHistoryQuery,
-    TreeRootsIndex, TreeStateIndex, TxOutSetAccumulator, TxOutSetIndex,
+    AddressFlow, AddressPage, ChainStoreError, ChainStoreReader, CompactBlockRead, HistoryEpoch,
+    HistoryPeaks, HistoryTreeIndex, LocatedOutput, LocatedSpend, PoolFilter, RemainingCounts,
+    SpenderRef, SpentOutputIndex, StoreAddressEffects, StoreCapabilities, StoreCapability,
+    StoreWatermark, StoredHeader, TransactionIndex, TransparentHistoryIndex,
+    TransparentHistoryQuery, TreeRootsIndex, TreeStateIndex, TxOutSetAccumulator, TxOutSetIndex,
 };
 use zaino_component::{ComponentStatus, StatusSource};
 
@@ -29,7 +29,8 @@ use zaino_persistence::BackendReader;
 use zaino_primitives::types::{
     AbsoluteChainWork, BlockHash, BlockRef, BlockTxPosition, ChainMetadata, CoinKey, CompactBlock,
     ConsensusBranchId, Height, Network, Outpoint, PoolFrontier, ShieldedPool, SubtreeRoot,
-    TransactionId, TransparentCoin, TransparentData, TreeRoot, TreeRoots, TreeSize,
+    TransactionId, TransparentCoin, TransparentData, TreeRoot, TreeRoots, TreeSize, Zatoshis,
+    ZatoshisFlowSum,
 };
 
 /// Blocks per compact chunk read on the blocking pool.
@@ -503,105 +504,208 @@ impl<R: BackendReader> Snapshot<R> {
         &self,
         query: &TransparentHistoryQuery,
     ) -> Result<StoreAddressEffects, ChainStoreError> {
-        let capability = StoreCapability::TransparentHistory;
         let mut effects = StoreAddressEffects::default();
-        if query.start > query.end {
-            return Err(ChainStoreError::InvalidRange {
-                start: query.start,
-                end: query.end,
-            });
-        }
-        let end = query.end.min(self.tip()?.height);
-        if query.start > end {
+        let Some(end) = self.history_end(query.start, query.end)? else {
             return Ok(effects);
+        };
+        // an index not built refuses the read whatever is asked of it
+        for id in [IndexId::AddressHistory, IndexId::Transparent] {
+            self.index(id, StoreCapability::TransparentHistory)?;
         }
-        let id = IndexId::AddressHistory;
-        let history = address_history::Reader::new(self.index(id, capability)?);
-        let inputs = transparent::Reader::new(self.index(IndexId::Transparent, capability)?);
-        let mut held: Option<(Height, Vec<TransparentData>)> = None;
+        let mut held = None;
         for address in &query.addresses {
-            for chunk in history.events(*address, query.start..=end, EVENT_CHUNK_BYTES) {
-                for event in chunk.map_err(|error| index_error(id, error))? {
-                    if effects.outputs.len().saturating_add(effects.spends.len()) >= query.limit {
-                        return Err(ChainStoreError::TooManyRows { limit: query.limit });
-                    }
-                    let txid = self
-                        .txid_at(event.position, capability)?
-                        .ok_or_else(|| missing(IndexId::Txids, format!("{:?}", event.position)))?;
-                    // events come in position order: one block held
-                    let height = event.position.height;
-                    let txs = match held.take() {
-                        Some((at, txs)) if at == height => txs,
-                        _ => inputs
-                            .transactions(height)
-                            .map_err(|error| index_error(IndexId::Transparent, error))?
-                            .ok_or_else(|| missing(IndexId::Transparent, height))?,
-                    };
-                    let tx = usize::try_from(event.position.tx_index)
-                        .ok()
-                        .and_then(|slot| held.insert((height, txs)).1.get(slot))
-                        .ok_or_else(|| {
-                            missing(IndexId::Transparent, format!("{:?}", event.position))
-                        })?;
-                    let io = usize::try_from(event.index).ok();
-                    let absent = |what: &str| {
-                        missing(
-                            IndexId::Transparent,
-                            format!("{what} {} at {:?}", event.index, event.position),
-                        )
-                    };
-                    match event.kind {
-                        address_history::EventKind::Received => {
-                            // the shared outpoint index: legacy outputs,
-                            // then PQ outputs
-                            let output = match address {
-                                CoinKey::Legacy(_) => io
-                                    .and_then(|io| tx.outputs.get(io))
-                                    .cloned()
-                                    .map(TransparentCoin::Legacy),
-                                CoinKey::Pq(_) => io
-                                    .and_then(|io| io.checked_sub(tx.outputs.len()))
-                                    .and_then(|io| tx.pq_outputs.get(io))
-                                    .copied()
-                                    .map(TransparentCoin::Pq),
-                            };
-                            effects.outputs.push(LocatedOutput {
-                                address: *address,
-                                outpoint: Outpoint {
-                                    txid,
-                                    index: event.index,
-                                },
-                                output: output.ok_or_else(|| absent("output"))?,
-                                position: event.position,
-                                txid,
-                            })
-                        }
-                        address_history::EventKind::Spent => {
-                            // a spend's index is in its own input list
-                            let inputs = match address {
-                                CoinKey::Legacy(_) => &tx.inputs,
-                                CoinKey::Pq(_) => &tx.pq_inputs,
-                            };
-                            let input = io
-                                .and_then(|io| inputs.get(io))
-                                .ok_or_else(|| absent("input"))?;
-                            effects.spends.push(LocatedSpend {
-                                address: *address,
-                                outpoint: Outpoint {
-                                    txid: input.prev_txid,
-                                    index: input.prev_index,
-                                },
-                                value: event.value,
-                                position: event.position,
-                                txid,
-                                input_index: event.index,
-                            })
-                        }
-                    }
+            for event in self.events(*address, query.start, end)? {
+                if effects.outputs.len().saturating_add(effects.spends.len()) >= query.limit {
+                    return Err(ChainStoreError::TooManyRows { limit: query.limit });
                 }
+                self.join(*address, event?, &mut held, &mut effects)?;
             }
         }
         Ok(effects)
+    }
+
+    /// `address`'s effects at `start..=end`, whole blocks through the one
+    /// that takes them to `rows`.
+    fn address_page(
+        &self,
+        address: CoinKey,
+        (start, end): (Height, Height),
+        rows: usize,
+    ) -> Result<AddressPage, ChainStoreError> {
+        let mut effects = StoreAddressEffects::default();
+        let mut held = None;
+        let next = self.page(address, (start, end), rows, |event| {
+            self.join(address, event, &mut held, &mut effects)
+        })?;
+        Ok(AddressPage { effects, next })
+    }
+
+    /// What `address` received and spent, paged as
+    /// [`address_page`](Self::address_page).
+    fn address_flow(
+        &self,
+        address: CoinKey,
+        (start, end): (Height, Height),
+        rows: usize,
+    ) -> Result<AddressFlow, ChainStoreError> {
+        let (mut received, mut spent) = (Vec::new(), Vec::new());
+        let next = self.page(address, (start, end), rows, |event| {
+            match event.kind {
+                address_history::EventKind::Received => received.push(event.value),
+                address_history::EventKind::Spent => spent.push(event.value),
+            }
+            Ok(())
+        })?;
+        let sum = |values: Vec<Zatoshis>| {
+            ZatoshisFlowSum::try_accumulate(values.into_iter())
+                .ok_or_else(|| ChainStoreError::corrupt_row("address history past u128".to_owned()))
+        };
+        Ok(AddressFlow {
+            received: sum(received)?,
+            spent: sum(spent)?,
+            next,
+        })
+    }
+
+    /// Gives `each` event of `address` at `start..=end` through the end of
+    /// the block that takes them to `rows`; the height after which more wait.
+    fn page(
+        &self,
+        address: CoinKey,
+        (start, end): (Height, Height),
+        rows: usize,
+        mut each: impl FnMut(address_history::AddressEvent) -> Result<(), ChainStoreError>,
+    ) -> Result<Option<Height>, ChainStoreError> {
+        let Some(end) = self.history_end(start, end)? else {
+            return Ok(None);
+        };
+        let mut read = 0usize;
+        let mut last = start;
+        for event in self.events(address, start, end)? {
+            let event = event?;
+            let height = event.position.height;
+            if read >= rows && height > last {
+                return Ok(Some(height));
+            }
+            read = read.saturating_add(1);
+            last = height;
+            each(event)?;
+        }
+        Ok(None)
+    }
+
+    /// The last height of `start..=end` held; `None` where none is.
+    fn history_end(&self, start: Height, end: Height) -> Result<Option<Height>, ChainStoreError> {
+        if start > end {
+            return Err(ChainStoreError::InvalidRange { start, end });
+        }
+        let end = end.min(self.tip()?.height);
+        Ok((start <= end).then_some(end))
+    }
+
+    /// `address`'s events at `start..=end`, in chain order, read in chunks.
+    fn events(
+        &self,
+        address: CoinKey,
+        start: Height,
+        end: Height,
+    ) -> Result<
+        impl Iterator<Item = Result<address_history::AddressEvent, ChainStoreError>> + use<'_, R>,
+        ChainStoreError,
+    > {
+        let id = IndexId::AddressHistory;
+        let index = self.index(id, StoreCapability::TransparentHistory)?;
+        let chunks =
+            address_history::Reader::new(index).events(address, start..=end, EVENT_CHUNK_BYTES);
+        Ok(chunks.flat_map(move |chunk| {
+            let (events, error) = match chunk {
+                Ok(events) => (events, None),
+                Err(error) => (Vec::new(), Some(Err(index_error(id, error)))),
+            };
+            events.into_iter().map(Ok).chain(error)
+        }))
+    }
+
+    /// Adds `event` to `effects` with the transaction it names. Events come in
+    /// position order, so `held` is the one block they are read from.
+    fn join(
+        &self,
+        address: CoinKey,
+        event: address_history::AddressEvent,
+        held: &mut Option<(Height, Vec<TransparentData>)>,
+        effects: &mut StoreAddressEffects,
+    ) -> Result<(), ChainStoreError> {
+        let capability = StoreCapability::TransparentHistory;
+        let txid = self
+            .txid_at(event.position, capability)?
+            .ok_or_else(|| missing(IndexId::Txids, format!("{:?}", event.position)))?;
+        let height = event.position.height;
+        let txs = match held.take() {
+            Some((at, txs)) if at == height => txs,
+            _ => transparent::Reader::new(self.index(IndexId::Transparent, capability)?)
+                .transactions(height)
+                .map_err(|error| index_error(IndexId::Transparent, error))?
+                .ok_or_else(|| missing(IndexId::Transparent, height))?,
+        };
+        let tx = usize::try_from(event.position.tx_index)
+            .ok()
+            .and_then(|slot| held.insert((height, txs)).1.get(slot))
+            .ok_or_else(|| missing(IndexId::Transparent, format!("{:?}", event.position)))?;
+        let io = usize::try_from(event.index).ok();
+        let absent = |what: &str| {
+            missing(
+                IndexId::Transparent,
+                format!("{what} {} at {:?}", event.index, event.position),
+            )
+        };
+        match event.kind {
+            address_history::EventKind::Received => {
+                // the shared outpoint index: legacy outputs, then PQ outputs
+                let output = match address {
+                    CoinKey::Legacy(_) => io
+                        .and_then(|io| tx.outputs.get(io))
+                        .cloned()
+                        .map(TransparentCoin::Legacy),
+                    CoinKey::Pq(_) => io
+                        .and_then(|io| io.checked_sub(tx.outputs.len()))
+                        .and_then(|io| tx.pq_outputs.get(io))
+                        .copied()
+                        .map(TransparentCoin::Pq),
+                };
+                effects.outputs.push(LocatedOutput {
+                    address,
+                    outpoint: Outpoint {
+                        txid,
+                        index: event.index,
+                    },
+                    output: output.ok_or_else(|| absent("output"))?,
+                    position: event.position,
+                    txid,
+                });
+            }
+            address_history::EventKind::Spent => {
+                // a spend's index is in its own input list
+                let inputs = match address {
+                    CoinKey::Legacy(_) => &tx.inputs,
+                    CoinKey::Pq(_) => &tx.pq_inputs,
+                };
+                let input = io
+                    .and_then(|io| inputs.get(io))
+                    .ok_or_else(|| absent("input"))?;
+                effects.spends.push(LocatedSpend {
+                    address,
+                    outpoint: Outpoint {
+                        txid: input.prev_txid,
+                        index: input.prev_index,
+                    },
+                    value: event.value,
+                    position: event.position,
+                    txid,
+                    input_index: event.index,
+                });
+            }
+        }
+        Ok(())
     }
 
     fn pool_frontier(
@@ -910,6 +1014,36 @@ impl<R: BackendReader + Sync + 'static> TransparentHistoryIndex for StoreReader<
         query: &TransparentHistoryQuery,
     ) -> Result<StoreAddressEffects, ChainStoreError> {
         timed("address_effects", || self.snapshot.address_effects(query))
+    }
+
+    async fn address_page(
+        &self,
+        address: CoinKey,
+        start: Height,
+        end: Height,
+        rows: usize,
+    ) -> Result<AddressPage, ChainStoreError> {
+        blocking(Arc::clone(&self.snapshot), move |snapshot| {
+            timed("address_page", || {
+                snapshot.address_page(address, (start, end), rows)
+            })
+        })
+        .await
+    }
+
+    async fn address_flow(
+        &self,
+        address: CoinKey,
+        start: Height,
+        end: Height,
+        rows: usize,
+    ) -> Result<AddressFlow, ChainStoreError> {
+        blocking(Arc::clone(&self.snapshot), move |snapshot| {
+            timed("address_flow", || {
+                snapshot.address_flow(address, (start, end), rows)
+            })
+        })
+        .await
     }
 }
 

@@ -187,7 +187,9 @@ and a consumer tells "not built" (fall back) from "nothing in the window"
 (an empty or `None` answer). An extension that failed and is not yet rebuilt
 answers `ChainHeadError::Failed` with the reason. `ChainHeadSnapshot::capabilities` lists what a
 snapshot builds. `address_effects` reads at most the query's `limit` rows
-(receives and spends) and past it refuses with `ChainHeadError::TooManyRows`.
+(receives and spends) and past it refuses with `ChainHeadError::TooManyRows`;
+`address_page` reads one address's in pages of whole blocks, with the height
+the next page starts at.
 
 The transparent ports cover both kinds of coin (ZIP 273). A query names
 `CoinKey`s: an address's key, or a PQ coin's scheme and commitment. A located

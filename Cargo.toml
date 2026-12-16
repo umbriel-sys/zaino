@@ -211,7 +211,7 @@ zaino-chain-store = { path = "packages/zaino-chain-store", version = "0.4.0-rc.1
 zaino-chain-store-service = { path = "packages/zaino-chain-store-service", version = "0.1.1-rc.1" }
 # The persistence ports, the on-disk backend behind them, and the indexes
 # built over them.
-zaino-persistence = { path = "packages/zaino-persistence", version = "0.1.1-rc.1" }
+zaino-persistence = { path = "packages/zaino-persistence", version = "0.2.0-rc.1" }
 zaino-persistence-lsm-tree = { path = "packages/zaino-persistence-lsm-tree", version = "0.1.1-rc.1" }
 zaino-indexes = { path = "packages/zaino-indexes", version = "0.2.0-rc.1" }
 # The indexer service: store, chain head, ChainView and mempool as one.

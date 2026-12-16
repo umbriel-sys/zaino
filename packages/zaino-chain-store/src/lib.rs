@@ -93,5 +93,8 @@ pub use ports::{
     HistoryTreeIndex, HistoryTreeIndexCapability, TransparentHistoryIndex,
     TransparentHistoryIndexCapability, TreeStateIndex, TreeStateIndexCapability,
 };
-pub use transparent::{LocatedOutput, LocatedSpend, StoreAddressEffects, TransparentHistoryQuery};
+pub use transparent::{
+    AddressFlow, AddressPage, LocatedOutput, LocatedSpend, StoreAddressEffects,
+    TransparentHistoryQuery,
+};
 pub use tree::{HistoryEpoch, HistoryPeaks};

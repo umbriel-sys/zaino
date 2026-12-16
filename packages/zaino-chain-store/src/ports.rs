@@ -33,14 +33,15 @@ use futures::Stream;
 use tokio::sync::watch;
 use zaino_component::StatusSource;
 use zaino_primitives::types::{
-    AbsoluteChainWork, BlockHash, BlockTxPosition, CompactBlock, Height, Network, Outpoint,
-    PoolFrontier, ShieldedPool, SubtreeRoot, TransactionId, TransparentCoin, TreeRoots,
+    AbsoluteChainWork, BlockHash, BlockTxPosition, CoinKey, CompactBlock, Height, Network,
+    Outpoint, PoolFrontier, ShieldedPool, SubtreeRoot, TransactionId, TransparentCoin, TreeRoots,
 };
 
 use crate::block::{PoolFilter, StoredHeader};
 use crate::capability::{StoreCapabilities, StoreCapability, StoreWatermark};
 use crate::error::{ChainStoreError, ChainStoreSourceError};
 use crate::output::SpenderRef;
+use crate::transparent::{AddressFlow, AddressPage};
 use crate::tree::{HistoryEpoch, HistoryPeaks};
 use crate::txout_set::{RemainingCounts, TxOutSetAccumulator};
 
@@ -400,6 +401,28 @@ pub trait TransparentHistoryIndex: ChainStoreReader {
         &self,
         query: &crate::transparent::TransparentHistoryQuery,
     ) -> impl Future<Output = Result<crate::transparent::StoreAddressEffects, ChainStoreError>> + Send;
+
+    /// What happened to `address` at `start..=end`, in chain order, a page at
+    /// a time: whole blocks, ending with the one that takes it to `rows`.
+    /// Read the rest from [`AddressPage::next`], on the same reader.
+    fn address_page(
+        &self,
+        address: CoinKey,
+        start: Height,
+        end: Height,
+        rows: usize,
+    ) -> impl Future<Output = Result<AddressPage, ChainStoreError>> + Send;
+
+    /// What `address` received and spent at `start..=end`, paged as
+    /// [`address_page`](Self::address_page) is. It reads the history alone,
+    /// not the transactions it names.
+    fn address_flow(
+        &self,
+        address: CoinKey,
+        start: Height,
+        end: Height,
+        rows: usize,
+    ) -> impl Future<Output = Result<AddressFlow, ChainStoreError>> + Send;
 }
 
 /// The capability a read port answers for, as a sealed fact no backend can set.

@@ -43,8 +43,15 @@ cargo nextest run --release -p zaino-chain-head-service --all-features \
 Run by hand before a release, alone, on Linux: a window of blocks as full as
 consensus allows, of the smallest transactions and of address outputs. It
 prints the memory a block holds and the slowest block and reorg, and fails
-past half the block interval. A window over 15 GiB changes what `zainod`
-recommends (`packages/zainod/src/host.rs`, `usage.md`).
+past half the block interval. It measures 40 blocks; `FULL_BLOCKS=1011` sets a
+whole window. A block over 15 MiB changes what `zainod` says of its memory (`packages/zainod/src/host.rs`, `usage.md`).
+
+### What a stretch of real blocks costs
+
+`tools/replay` puts a moving tip in front of a synced node, so `zainod`
+follows blocks already mined, at any rate. Run it by hand before a release
+that changes the chain head: its [README](../tools/replay/README.md) has the
+steps and the figures measured on 8,000 busy Testnet blocks.
 
 ## What the live suite needs
 

@@ -192,7 +192,10 @@ consumer rebasing the recent window's work onto the finalised chain needs.
 
 `TransparentHistoryIndex::address_effects` reads at most the query's `limit`
 rows (receives and spends together) and past it refuses with
-`ChainStoreError::TooManyRows` before more is held. A query names `CoinKey`s:
+`ChainStoreError::TooManyRows` before more is held. For a history of any
+length, `address_page` reads one address's effects in pages of whole blocks
+and `address_flow` what it received and spent; read on from `next`, on the
+same reader, until it is `None`. A query names `CoinKey`s:
 an address's key, or a PQ coin's scheme and commitment (ZIP 273). A
 `LocatedOutput` is a `TransparentCoin` of its key's kind; a PQ spend's
 `input_index` is its place among the transaction's PQ inputs.
