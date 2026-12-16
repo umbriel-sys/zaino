@@ -18,8 +18,8 @@ use zaino_chain_store_service::{
 use zaino_consensus::FAST_TEST_MAX_NONFINALISED_DEPTH;
 use zaino_mempool::MempoolConfig;
 use zaino_persistence_lsm_tree::{fs::SimFs, LsmConfig, LsmTreeStorage};
-use zaino_primitives::types::rpc::{BlockSubsidy, SpentOutpoint};
-use zaino_primitives::types::{Network, Zatoshis};
+use zaino_primitives::types::rpc::SpentOutpoint;
+use zaino_primitives::types::Network;
 use zaino_service::{DiskStore, Mode, Service, ServiceConfig, Store};
 use zaino_source::{
     FailureMode, OneShotGetBlockchainInfo as _, OneShotGetDifficulty as _,
@@ -46,24 +46,8 @@ const TIP: u32 = 130;
 /// The validator serves through here; its mempool is the next block's spends.
 const SERVED: u32 = 120;
 
-fn subsidy() -> BlockSubsidy {
-    let zats = |zatoshis| Zatoshis::new(zatoshis).expect("in range");
-    BlockSubsidy {
-        miner: zats(250_000_000),
-        founders: zats(0),
-        funding_streams_total: zats(0),
-        lockbox_total: zats(62_500_000),
-        total_block_subsidy: zats(312_500_000),
-        funding_streams: Vec::new(),
-        lockbox_streams: Vec::new(),
-    }
-}
-
 fn facts() -> NodeFacts {
-    NodeFacts {
-        subsidy: Some(subsidy()),
-        ..NodeFacts::regtest()
-    }
+    NodeFacts::regtest()
 }
 
 /// The fake validator: spends once coinbases mature, shielded notes every
@@ -520,6 +504,37 @@ async fn jsonrpc_transactions_and_the_mempool_are_the_chains() {
         listed,
         pending.iter().map(|(txid, _)| txid.clone()).collect()
     );
+    assert_eq!(
+        ok(&rpc, "getrawmempool", json!([false])).await,
+        ok(&rpc, "getrawmempool", json!([])).await
+    );
+    // the verbose listing is the validator's, entry for entry
+    use zaino_source::OneShotGetMempoolVerbose as _;
+    let verbose = ok(&rpc, "getrawmempool", json!([true])).await;
+    let entries = chain.get_mempool_verbose().await.expect("answered");
+    assert_eq!(entries.len(), pending.len());
+    assert_eq!(verbose.as_object().expect("a map").len(), entries.len());
+    for entry in entries {
+        let fee = u64::from(entry.fee) as f64 / 1e8;
+        assert_eq!(
+            verbose[display_hex(entry.txid.into())],
+            json!({
+                "size": entry.size,
+                "fee": fee,
+                "modifiedfee": fee,
+                "time": entry.time,
+                "height": u32::from(entry.height),
+                "descendantcount": entry.descendant_count,
+                "descendantsize": entry.descendant_size,
+                "descendantfees": u64::from(entry.descendant_fees),
+                "depends": entry
+                    .depends
+                    .iter()
+                    .map(|txid| display_hex((*txid).into()))
+                    .collect::<Vec<_>>(),
+            })
+        );
+    }
     let info = ok(&rpc, "getmempoolinfo", json!([])).await;
     assert_eq!(info["size"], json!(pending.len()));
     assert_eq!(
@@ -710,17 +725,19 @@ async fn jsonrpc_address_reads_are_the_chains() {
 
     let tex = "textest1qyqszqgpqyqszqgpqyqszqgpqyqszqgpfcjgfy";
     let too_many = vec!["x"; MAX_REQUEST_ADDRESSES + 1];
+    // megabytes are refused at once, not Base58-decoded
+    let long = "9".repeat(4 * 1024 * 1024);
     for method in [
         "getaddressbalance",
         "getaddressutxos",
         "getaddresstxids",
         "getaddressdeltas",
     ] {
-        for invalid in ["not an address", tex] {
+        for invalid in ["not an address", tex, &long] {
             assert_eq!(
                 call(&rpc, method, json!([{ "addresses": [invalid] }])).await,
                 Err(INVALID_ADDRESS_OR_KEY),
-                "{method} {invalid}"
+                "{method}"
             );
         }
         assert_eq!(
@@ -846,10 +863,12 @@ async fn jsonrpc_validator_answers_pass_through() {
     );
 
     for params in [json!([]), json!([100])] {
+        // regtest's post-Blossom subsidy before its first halving, twelve
+        // hundredths of it to the deferred lockbox
         let served = ok(&rpc, "getblocksubsidy", params).await;
-        assert_eq!(served["miner"], json!(2.5));
-        assert_eq!(served["lockboxtotal"], json!(0.625));
-        assert_eq!(served["totalblocksubsidy"], json!(3.125));
+        assert_eq!(served["miner"], json!(5.5));
+        assert_eq!(served["lockboxtotal"], json!(0.75));
+        assert_eq!(served["totalblocksubsidy"], json!(6.25));
     }
     assert_eq!(
         call(&rpc, "getblocksubsidy", json!([u32::MAX])).await,
@@ -873,6 +892,15 @@ async fn jsonrpc_validator_answers_pass_through() {
         ok(&rpc, "z_validateaddress", json!(["nope"])).await,
         json!({ "isvalid": false })
     );
+    // megabytes are refused at once, not Base58-decoded
+    let long = "9".repeat(4 * 1024 * 1024);
+    for method in ["validateaddress", "z_validateaddress"] {
+        assert_eq!(
+            ok(&rpc, method, json!([long])).await,
+            json!({ "isvalid": false }),
+            "{method}"
+        );
+    }
 
     // no store: the txout set is not built
     assert_eq!(
@@ -921,7 +949,7 @@ async fn jsonrpc_getblockchaininfo_serves_the_real_chainwork() {
     assert_eq!(served["bestblockhash"], json!(hash(&chain, SERVED)));
     assert_eq!(
         served,
-        json_of(&BlockchainInfoWire::from_domain(info, None).expect("renders"))
+        json_of(&BlockchainInfoWire::from_domain(info, None))
     );
 }
 
@@ -1040,3 +1068,5 @@ async fn jsonrpc_getblock_omits_empty_trees() {
     );
     assert!(trees.values().all(|tree| tree["size"].as_u64() > Some(0)));
 }
+
+mod nu8;

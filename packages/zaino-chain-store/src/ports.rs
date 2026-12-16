@@ -33,16 +33,17 @@ use futures::Stream;
 use tokio::sync::watch;
 use zaino_component::StatusSource;
 use zaino_primitives::types::{
-    AbsoluteChainWork, BlockHash, BlockTxPosition, CompactBlock, Height, Network, Outpoint,
-    PoolFrontier, ShieldedPool, SubtreeRoot, TransactionId, TransparentOutput, TreeRoots,
+    AbsoluteChainWork, BlockHash, BlockTxPosition, CoinKey, CompactBlock, Height, Network,
+    Outpoint, PoolFrontier, ShieldedPool, SubtreeRoot, TransactionId, TransparentCoin, TreeRoots,
 };
 
 use crate::block::{PoolFilter, StoredHeader};
 use crate::capability::{StoreCapabilities, StoreCapability, StoreWatermark};
 use crate::error::{ChainStoreError, ChainStoreSourceError};
 use crate::output::SpenderRef;
+use crate::transparent::{AddressFlow, AddressPage};
 use crate::tree::{HistoryEpoch, HistoryPeaks};
-use crate::txout_set::TxOutSetAccumulator;
+use crate::txout_set::{RemainingCounts, TxOutSetAccumulator};
 
 /// Everything a chain store asks of a validator.
 ///
@@ -264,15 +265,16 @@ pub trait SpentOutputIndex: ChainStoreReader {
         outpoints: &[Outpoint],
     ) -> impl Future<Output = Result<Vec<Option<SpenderRef>>, ChainStoreError>> + Send;
 
-    /// The outputs `outpoints` name, in the order asked, as the chain holds
-    /// them: value and script. `None` when the store does not hold the
+    /// The coins `outpoints` name, in the order asked, as the chain holds
+    /// them: a legacy output's value and script, or a PQ output's value and
+    /// lock. `None` when the store does not hold the
     /// creating transaction. Batched for the same reason as
     /// [`Self::outpoint_spenders`]; what a fold running above this store reads
     /// for the inputs that spend below it.
     fn outputs_by_outpoint(
         &self,
         outpoints: &[Outpoint],
-    ) -> impl Future<Output = Result<Vec<Option<TransparentOutput>>, ChainStoreError>> + Send;
+    ) -> impl Future<Output = Result<Vec<Option<TransparentCoin>>, ChainStoreError>> + Send;
 }
 
 /// The store's running totals over the unspent transparent output set.
@@ -288,14 +290,24 @@ pub trait TxOutSetIndex: ChainStoreReader {
         &self,
     ) -> impl Future<Output = Result<TxOutSetAccumulator, ChainStoreError>> + Send;
 
-    /// How many counted outputs each of `txids` still has unspent as of the
-    /// watermark, in the order asked; `None` for a transaction holding none.
-    /// The count the set's `transactions` total is made of (D-69), so a fold
-    /// extending this set knows when a transaction leaves it.
+    /// [`txout_set`](Self::txout_set) after the block at `height`, at or below
+    /// the watermark: the totals are kept for every block.
+    fn txout_set_at(
+        &self,
+        height: Height,
+    ) -> impl Future<Output = Result<TxOutSetAccumulator, ChainStoreError>> + Send;
+
+    /// How many counted outputs each of `txids` still has unspent: the count
+    /// the set's `transactions` total is made of (D-69), so a fold extending
+    /// this set knows when a transaction leaves it.
+    ///
+    /// A count has no history, so it is as of the last block the index holds,
+    /// which [`RemainingCounts::as_of`] names: at the watermark, or above it
+    /// while other indexes are still being built to that block.
     fn remaining_outputs(
         &self,
         txids: &[TransactionId],
-    ) -> impl Future<Output = Result<Vec<Option<u32>>, ChainStoreError>> + Send;
+    ) -> impl Future<Output = Result<RemainingCounts, ChainStoreError>> + Send;
 }
 
 /// Commitment tree roots and sizes after each block (I-08).
@@ -389,6 +401,28 @@ pub trait TransparentHistoryIndex: ChainStoreReader {
         &self,
         query: &crate::transparent::TransparentHistoryQuery,
     ) -> impl Future<Output = Result<crate::transparent::StoreAddressEffects, ChainStoreError>> + Send;
+
+    /// What happened to `address` at `start..=end`, in chain order, a page at
+    /// a time: whole blocks, ending with the one that takes it to `rows`.
+    /// Read the rest from [`AddressPage::next`], on the same reader.
+    fn address_page(
+        &self,
+        address: CoinKey,
+        start: Height,
+        end: Height,
+        rows: usize,
+    ) -> impl Future<Output = Result<AddressPage, ChainStoreError>> + Send;
+
+    /// What `address` received and spent at `start..=end`, paged as
+    /// [`address_page`](Self::address_page) is. It reads the history alone,
+    /// not the transactions it names.
+    fn address_flow(
+        &self,
+        address: CoinKey,
+        start: Height,
+        end: Height,
+        rows: usize,
+    ) -> impl Future<Output = Result<AddressFlow, ChainStoreError>> + Send;
 }
 
 /// The capability a read port answers for, as a sealed fact no backend can set.

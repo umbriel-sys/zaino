@@ -40,6 +40,10 @@ RpcError::Busy { attempts, status } // 429 or 503 through every retry
 RpcError::Saturated { .. }        // no request slot came free in this client
 ```
 
+A `null` result is an answer and comes back as `Value::Null` (`ping`,
+`gettxout` for an output that is not unspent). `RpcError::NullResult` is a
+response with neither a `result` nor an `error` member.
+
 The `code` on `RpcError::Rpc` is the thing a legacy-compatible client keys on,
 so it must survive to the served response. It does, via
 `FailureMode::RpcError(i64)` and the error mapping in `zainod::serve`. An

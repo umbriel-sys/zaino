@@ -401,6 +401,9 @@ async fn local_network(validator: &impl Validator) -> Result<LocalNetwork> {
         }
     }
     let heights = validator.activation_heights().await?;
+    if let Some(nu8) = heights.nu8 {
+        bail!("the in-process wallet has no NU8: the validator schedules it at {nu8}")
+    }
     let at = |height: Option<u32>| height.map(BlockHeight::from_u32);
     Ok(LocalNetwork {
         overwinter: at(heights.overwinter),

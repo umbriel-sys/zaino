@@ -34,6 +34,9 @@ pub struct PoolFilter {
     /// One bit per [`ShieldedPool`], indexed by its discriminant.
     shielded: u8,
     transparent: bool,
+    /// PQ transparent inputs and outputs: selected apart from `transparent`,
+    /// which does not include them.
+    pq_transparent: bool,
     /// Whether shielded outputs are read, or only nullifiers.
     outputs: bool,
 }
@@ -58,17 +61,19 @@ impl Default for PoolFilter {
         Self {
             shielded: all_shielded(),
             transparent: false,
+            pq_transparent: false,
             outputs: true,
         }
     }
 }
 
 impl PoolFilter {
-    /// Every pool, transparent included.
+    /// Every pool, transparent and PQ transparent included.
     pub fn all() -> Self {
         Self {
             shielded: all_shielded(),
             transparent: true,
+            pq_transparent: true,
             outputs: true,
         }
     }
@@ -78,6 +83,7 @@ impl PoolFilter {
         Self {
             shielded: 0,
             transparent: false,
+            pq_transparent: false,
             outputs: true,
         }
     }
@@ -85,6 +91,12 @@ impl PoolFilter {
     /// The same filter, with transparent data included.
     pub fn with_transparent(mut self) -> Self {
         self.transparent = true;
+        self
+    }
+
+    /// The same filter, with PQ transparent data included.
+    pub fn with_pq_transparent(mut self) -> Self {
+        self.pq_transparent = true;
         self
     }
 
@@ -104,6 +116,11 @@ impl PoolFilter {
     /// Whether transparent data is included.
     pub fn includes_transparent(&self) -> bool {
         self.transparent
+    }
+
+    /// Whether PQ transparent data is included.
+    pub fn includes_pq_transparent(&self) -> bool {
+        self.pq_transparent
     }
 
     /// Whether `pool` is included.

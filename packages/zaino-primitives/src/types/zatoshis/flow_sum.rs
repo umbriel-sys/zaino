@@ -44,6 +44,11 @@ impl ZatoshisFlowSum {
         values.try_fold(Self::ZERO, Self::checked_add)
     }
 
+    /// The two flows as one, or `None` if the total would exceed `u128::MAX`.
+    pub fn try_join(self, other: Self) -> Option<Self> {
+        self.0.checked_add(other.0).map(Self)
+    }
+
     fn checked_add(self, amount: Zatoshis) -> Option<Self> {
         self.0.checked_add(u128::from(amount.as_u64())).map(Self)
     }

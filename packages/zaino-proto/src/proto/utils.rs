@@ -6,11 +6,12 @@ use crate::proto::{
 };
 
 /// Every pool a request may name — the `PoolType` variants minus `Invalid`.
-const KNOWN_POOLS: [PoolType; 4] = [
+const KNOWN_POOLS: [PoolType; 5] = [
     PoolType::Transparent,
     PoolType::Sapling,
     PoolType::Orchard,
     PoolType::Ironwood,
+    PoolType::PqTransparent,
 ];
 
 #[derive(Debug, PartialEq, Eq)]
@@ -20,8 +21,6 @@ pub enum PoolTypeError {
     InvalidPoolType,
     /// Pool Type value was mapped to value that can't be mapped to a known pool type.
     UnknownPoolType(i32),
-    /// The same pool type was named more than once in one request.
-    DuplicatePoolType,
 }
 
 /// Converts a vector of pool_types (i32) into its rich-type representation
@@ -154,9 +153,10 @@ pub struct PoolTypeFilter {
 }
 
 impl std::default::Default for PoolTypeFilter {
-    /// The unfiltered pool set: every shielded pool, transparent excluded.
+    /// The unfiltered pool set: every shielded pool, with neither
+    /// transparent nor PQ transparent data.
     fn default() -> Self {
-        Self::containing(|pool| pool != PoolType::Transparent)
+        Self::containing(|pool| !matches!(pool, PoolType::Transparent | PoolType::PqTransparent))
     }
 }
 
@@ -176,8 +176,7 @@ impl PoolTypeFilter {
     /// create a `PoolTypeFilter` from a vector of raw i32 `PoolType`s
     /// If the vector is empty it will return `Self::default()`.
     /// If the vector contains `PoolType::Invalid` returns
-    /// `PoolTypeError::InvalidPoolType`; if it names any pool more than
-    /// once, returns `PoolTypeError::DuplicatePoolType`.
+    /// `PoolTypeError::InvalidPoolType`. A repeated pool is read once.
     pub fn new_from_slice(pool_types: &[i32]) -> Result<Self, PoolTypeError> {
         let pool_types = pool_types_from_vector(pool_types)?;
 
@@ -187,9 +186,8 @@ impl PoolTypeFilter {
     /// create a `PoolTypeFilter` from a slice of `PoolType`
     /// If the slice is empty it will return `Self::default()`.
     /// If the slice contains `PoolType::Invalid`, returns
-    /// `PoolTypeError::InvalidPoolType`; if it names any pool more than
-    /// once, returns `PoolTypeError::DuplicatePoolType`. A valid request
-    /// therefore names at most the four known pools, each exactly once.
+    /// `PoolTypeError::InvalidPoolType`. A repeated pool is read once, as
+    /// lightwalletd reads it.
     pub fn new_from_pool_types(pool_types: &[PoolType]) -> Result<PoolTypeFilter, PoolTypeError> {
         if pool_types.is_empty() {
             return Ok(Self::default());
@@ -202,9 +200,6 @@ impl PoolTypeFilter {
                 pool_type => Ok(pool_type),
             })
             .collect::<Result<BTreeSet<_>, _>>()?;
-        if included.len() != pool_types.len() {
-            return Err(PoolTypeError::DuplicatePoolType);
-        }
         Ok(PoolTypeFilter { included })
     }
 
@@ -228,6 +223,12 @@ impl PoolTypeFilter {
         self.included.contains(&PoolType::Ironwood)
     }
 
+    /// returns whether the filter includes PQ transparent data (`pqVin`,
+    /// `pqVout`), which `TRANSPARENT` does not select
+    pub fn includes_pq_transparent(&self) -> bool {
+        self.included.contains(&PoolType::PqTransparent)
+    }
+
     /// Convert this filter into the corresponding `Vec<PoolType>`.
     ///
     /// The resulting vector contains each included pool type at most once,
@@ -244,11 +245,13 @@ impl PoolTypeFilter {
         include_orchard: bool,
         include_ironwood: bool,
     ) -> Self {
+        // never PQ transparent: no caller asks for it
         let flags = [
             include_transparent,
             include_sapling,
             include_orchard,
             include_ironwood,
+            false,
         ];
         PoolTypeFilter {
             included: KNOWN_POOLS
@@ -269,6 +272,8 @@ impl CompactTx {
             || !self.outputs.is_empty()
             || !self.actions.is_empty()
             || !self.ironwood_actions.is_empty()
+            || !self.pq_vin.is_empty()
+            || !self.pq_vout.is_empty()
     }
 }
 
@@ -301,6 +306,8 @@ fn prune_compact_tx(compact_tx: CompactTx, filter: &PoolTypeFilter) -> CompactTx
         ironwood_actions,
         vin,
         vout,
+        pq_vin,
+        pq_vout,
     } = compact_tx;
     CompactTx {
         index,
@@ -312,6 +319,8 @@ fn prune_compact_tx(compact_tx: CompactTx, filter: &PoolTypeFilter) -> CompactTx
         ironwood_actions: included_or_empty(filter.includes_ironwood(), ironwood_actions),
         vin: included_or_empty(filter.includes_transparent(), vin),
         vout: included_or_empty(filter.includes_transparent(), vout),
+        pq_vin: included_or_empty(filter.includes_pq_transparent(), pq_vin),
+        pq_vout: included_or_empty(filter.includes_pq_transparent(), pq_vout),
     }
 }
 
@@ -327,8 +336,9 @@ fn included_or_empty<T>(included: bool, items: Vec<T>) -> Vec<T> {
 #[cfg(test)]
 mod test {
     use crate::proto::{
+        compact_formats::{CompactBlock, CompactTx},
         service::PoolType,
-        utils::{PoolTypeError, PoolTypeFilter},
+        utils::{prune_compact_block, PoolTypeError, PoolTypeFilter, KNOWN_POOLS},
     };
 
     #[test]
@@ -348,28 +358,15 @@ mod test {
     }
 
     #[test]
-    fn test_pool_type_filter_fails_when_duplicated() {
-        let pools = [
-            PoolType::Transparent,
-            PoolType::Sapling,
-            PoolType::Orchard,
-            PoolType::Ironwood,
-            PoolType::Orchard,
-        ]
-        .to_vec();
-
-        assert_eq!(
-            PoolTypeFilter::new_from_pool_types(&pools),
-            Err(PoolTypeError::DuplicatePoolType)
-        );
-    }
-
-    #[test]
-    fn test_pool_type_filter_fails_on_minimal_duplicate() {
-        assert_eq!(
-            PoolTypeFilter::new_from_pool_types(&[PoolType::Orchard, PoolType::Orchard]),
-            Err(PoolTypeError::DuplicatePoolType)
-        );
+    fn a_repeated_pool_is_read_once() {
+        for repeated in [
+            &[PoolType::Orchard, PoolType::Orchard][..],
+            &[PoolType::Sapling, PoolType::Orchard, PoolType::Sapling],
+        ] {
+            let once: std::collections::BTreeSet<_> = repeated.iter().copied().collect();
+            let filter = PoolTypeFilter::new_from_pool_types(repeated).expect("valid");
+            assert_eq!(filter.to_pool_types_vector(), Vec::from_iter(once));
+        }
     }
 
     #[test]
@@ -408,12 +405,43 @@ mod test {
         );
     }
 
+    /// Every pool is the four classic ones and PQ transparent, which only
+    /// naming it selects.
     #[test]
     fn test_pool_type_filter_includes_all() {
+        let all = PoolTypeFilter::includes_all();
+        assert!(all.includes_pq_transparent());
+        assert_eq!(PoolTypeFilter::new_from_pool_types(&KNOWN_POOLS), Ok(all));
+        let classic = PoolTypeFilter::from_checked_parts(true, true, true, true);
+        assert!(!classic.includes_pq_transparent());
+        assert!(!PoolTypeFilter::default().includes_pq_transparent());
         assert_eq!(
-            PoolTypeFilter::from_checked_parts(true, true, true, true),
-            PoolTypeFilter::includes_all()
+            PoolTypeFilter::new_from_slice(&[5]).map(|filter| filter.to_pool_types_vector()),
+            Ok(vec![PoolType::PqTransparent])
         );
+    }
+
+    /// PQ lists are kept only when the filter names PQ transparent, and a
+    /// transaction with nothing else survives only then.
+    #[test]
+    fn pruning_keeps_pq_lists_only_when_named() {
+        use crate::proto::compact_formats::{CompactPqTxOut, CompactTxIn};
+        let tx = CompactTx {
+            pq_vin: vec![CompactTxIn::default()],
+            pq_vout: vec![CompactPqTxOut::default()],
+            ..CompactTx::default()
+        };
+        let block = |filter: &PoolTypeFilter| {
+            let block = CompactBlock {
+                vtx: vec![tx.clone()],
+                ..CompactBlock::default()
+            };
+            prune_compact_block(block, filter).vtx
+        };
+        assert!(block(&PoolTypeFilter::default()).is_empty());
+        assert!(block(&PoolTypeFilter::from_checked_parts(true, true, true, true)).is_empty());
+        let named = PoolTypeFilter::new_from_slice(&[5]).expect("a known pool");
+        assert_eq!(block(&named), std::slice::from_ref(&tx));
     }
 
     /// Regression: an unfiltered request (empty `poolTypes`, what every

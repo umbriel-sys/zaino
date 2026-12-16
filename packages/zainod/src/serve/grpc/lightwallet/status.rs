@@ -59,12 +59,10 @@ impl Refusal {
         }
     }
 
-    /// A request the validator's rules reject.
+    /// A request the validator's rules reject, whoever applied them: mostly
+    /// Zaino, so the backing node is not named.
     pub(super) fn rejected_query(reason: impl std::fmt::Display) -> Self {
-        Self::new(
-            Kind::InvalidArgument,
-            format!("{BACKING_NODE}validator rejected the query: {reason}"),
-        )
+        Self::new(Kind::InvalidArgument, format!("Error: {reason}"))
     }
 
     /// A read the validator answered with a refusal, as its port names it.
@@ -122,6 +120,8 @@ impl Refusal {
             | ServiceError::ComponentFailed(_)) => Self::new(Kind::Unavailable, error.to_string()),
             error @ (ServiceError::MissingBlock(_)
             | ServiceError::MissingPrevout { .. }
+            | ServiceError::PrevoutKind { .. }
+            | ServiceError::PqAddress(_)
             | ServiceError::AmountOutOfRange { .. }
             | ServiceError::HeightOverflow(_)
             | ServiceError::SpendCountMismatch { .. }

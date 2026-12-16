@@ -1,0 +1,31 @@
+[[changes]]
+crate = "zaino-encoding"
+kind = "feature"
+description = """
+`render_transaction`: the verbose transaction object of `getblock` and \
+`getrawtransaction` from a transaction's bytes, for every version (v1–v7), \
+at a `Placement` (best chain, side chain, mempool) and with optional \
+`Prevout`s for verbosity 3. `script_pub_key` renders a `scriptPubKey` \
+object. For v1–v6 the result is tested equal to zebrad 7.3.0's builder."""
+
+[[changes]]
+crate = "zaino-source-mock"
+kind = "feature"
+description = """
+NU8 blocks are v7: a coinbase with its coinbase bundle and spends with a \
+stated fee, built by `zaino-encoding`'s encoder; a transaction adding notes \
+stays v5 or v6. `BlockSpec` gains `pq_funds` and `pq_spends`. \
+From NU8 the value pools count PQ coins and lockbox deposits. \
+`undefined_pq_pair_transaction` builds a transaction a decoder must refuse."""
+
+[[changes]]
+crate = "zaino-source-mock"
+kind = "breaking"
+description = """
+Verbose transaction objects and `gettxout`'s `scriptPubKey` come from \
+`zaino-encoding`'s renderer, for every version, instead of zebra-rpc's \
+builder. `BlockSpec` has new public fields."""
+migration = """
+Construct `BlockSpec` with `..BlockSpec::default()`. \
+`MockChain::zebrad_transaction` stays zebra-rpc's JSON and answers `None` \
+for a v7 transaction."""

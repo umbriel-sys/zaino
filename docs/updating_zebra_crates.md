@@ -61,7 +61,7 @@ binary from the `zfnd/zebra` image.
 
 `zebra-state` opens the state format it was built for (`state/v<N>/<network>`),
 and `zaino-source-zebra`'s read-state adapter is a read-only secondary that never migrates.
-A zebra bump that raises the format (zebrad 7.0.0 moved v28 → v29) is a deployment requirement for direct-reader users: zebrad must be
+A zebra bump that raises the format (zebrad 7.0.0 moved v28 → v29, zebrad 8.0.0 v29 → v30) is a deployment requirement for direct-reader users: zebrad must be
 upgraded and run first. Say so in the changeset and in that crate's `usage.md`.
 
 ## Librustzcash pins follow zebra's

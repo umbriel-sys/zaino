@@ -261,6 +261,7 @@ async fn a_mempool_spend_is_answered_from_the_mempool() {
         old.spent_info(spent).await.expect("answers"),
         Some(Spend::Mempool {
             txid: spender,
+            input_list: zaino_primitives::types::InputList::Legacy,
             index: 0
         })
     );
@@ -289,6 +290,7 @@ async fn a_mempool_spend_is_answered_from_the_mempool() {
         fresh.spent_info(next_spent).await.expect("answers"),
         Some(Spend::Mempool {
             txid: next_spender,
+            input_list: zaino_primitives::types::InputList::Legacy,
             index: 0
         })
     );
@@ -333,6 +335,7 @@ async fn a_mempool_spend_is_found_past_the_spend_index() {
         snapshot.spent_info(spent).await.expect("answers"),
         Some(Spend::Mempool {
             txid: spender,
+            input_list: zaino_primitives::types::InputList::Legacy,
             index: 0
         })
     );

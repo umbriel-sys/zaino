@@ -4,7 +4,7 @@
 //! convert it for the queried network, so an address that is well-formed for a
 //! *different* network is reported invalid rather than accepted.
 
-use zcash_keys::{address::Address, encoding::AddressCodec as _};
+use zcash_keys::address::Address;
 use zcash_protocol::consensus::Parameters;
 use zcash_transparent::address::TransparentAddress;
 
@@ -19,7 +19,7 @@ use crate::{
 /// Shared by both entry points so the two RPCs cannot disagree about which
 /// addresses exist.
 fn parse_for_network<P: Parameters>(raw_address: &str, params: &P) -> Option<Address> {
-    let parsed = raw_address.parse::<zcash_address::ZcashAddress>().ok()?;
+    let parsed = zaino_primitives::types::parse_zcash_address(raw_address).ok()?;
 
     match parsed.convert_if_network::<Address>(params.network_type()) {
         Ok(address) => Some(address),
@@ -58,12 +58,7 @@ pub fn validate_address<P: Parameters>(raw_address: String, params: &P) -> Valid
 pub fn z_validate_address<P: Parameters>(raw_address: String, params: &P) -> ZValidatedAddress {
     tracing::warn!("{}", DEPRECATION_NOTICE);
 
-    // The transparent and unified arms echo the caller's string; the Sapling arm
-    // re-encodes, because `convert_if_network` has already proved the address
-    // belongs to this network and the canonical encoding is what the legacy full node
-    // reports. Unified addresses are not re-encoded: a UA has more than one valid ZIP 316
-    // revision encoding, and `UnifiedAddress::encode` may pick a different one (and HRP)
-    // than the caller sent.
+    // Every kind echoes the caller's string, as zebrad does.
     match parse_for_network(&raw_address, params) {
         // a TEX address (ZIP 320) is a transparent key hash, as zebrad reads it
         Some(Address::Transparent(TransparentAddress::PublicKeyHash(_)) | Address::Tex(_)) => {
@@ -77,7 +72,7 @@ pub fn z_validate_address<P: Parameters>(raw_address: String, params: &P) -> ZVa
         Some(Address::Sapling(sapling)) => {
             let (diversifier, diversified_transmission_key) = sapling_key_bytes(&sapling);
             ZValidatedAddress::Sapling {
-                address: sapling.encode(params),
+                address: raw_address,
                 diversifier,
                 diversified_transmission_key,
             }
@@ -162,6 +157,18 @@ mod tests {
         );
     }
 
+    /// A string of megabytes is refused at once by both entry points, not
+    /// Base58-decoded.
+    #[test]
+    fn a_very_long_string_is_invalid() {
+        let long = "9".repeat(4 * 1024 * 1024);
+        assert_eq!(
+            validate_address(long.clone(), &TEST),
+            ValidatedAddress::Invalid
+        );
+        assert_eq!(z_validate_address(long, &TEST), ZValidatedAddress::Invalid);
+    }
+
     /// A well-formed address for the wrong network must not validate. This is
     /// the whole reason classification takes a network rather than parsing in
     /// isolation.
@@ -234,6 +241,24 @@ mod tests {
             z_validate_address(REGTEST_UNIFIED.into(), &REGTEST),
             ZValidatedAddress::Unified { .. }
         ));
+    }
+
+    /// An all-uppercase shielded address is valid and echoed as sent, as
+    /// zebrad echoes it.
+    #[test]
+    fn an_uppercase_address_is_echoed_as_sent() {
+        let sapling = REGTEST_SAPLING.to_uppercase();
+        let ZValidatedAddress::Sapling { address, .. } =
+            z_validate_address(sapling.clone(), &REGTEST)
+        else {
+            panic!("a Sapling address");
+        };
+        assert_eq!(address, sapling);
+        let unified = REGTEST_UNIFIED.to_uppercase();
+        assert_eq!(
+            z_validate_address(unified.clone(), &REGTEST),
+            ZValidatedAddress::Unified { address: unified }
+        );
     }
 
     /// Sprout parses as a Zcash address but Zaino does not classify it, so both

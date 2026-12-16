@@ -39,7 +39,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY rust-toolchain.toml ./
 RUN rustup toolchain install \
       "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" \
-      --profile minimal --component clippy,rustfmt
+      --profile minimal --component clippy,rustfmt --no-self-update
 
 # The context has no .git: the build script takes these instead.
 ARG ZAINO_GIT_COMMIT_ID=unknown

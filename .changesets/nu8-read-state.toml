@@ -1,0 +1,40 @@
+[[changes]]
+crate = "zainod"
+kind = "feature"
+description = """
+`validator.kind = "zebra"` serves an NU8 chain from zebrad's state: v7 \
+transactions, PQ coins and PQ lookup addresses, as the `zcash_rpc` kind \
+does. It refused any schedule that includes NU8."""
+
+[[changes]]
+crate = "zaino-source-zebra"
+kind = "feature"
+description = """
+The read-state adapter reads NU8 chains. `ZebraValidator::connect` no \
+longer refuses a schedule that includes NU8. The address ports take PQ \
+lookup strings beside legacy addresses and answer as zebrad's address \
+methods do (both indexes at one best chain tip, merged in chain order); \
+`get_block_deltas` lists PQ inputs and outputs; the pool list carries \
+`fdldf`."""
+
+[[changes]]
+crate = "zaino-source-zcash-rpc"
+kind = "feature"
+description = """
+`BlockVerification::Full` checks blocks holding v7 transactions: zebra's \
+parse must give the same block, v7 data and PQ lists included. It refused \
+such a block."""
+
+[[changes]]
+crate = "zaino-source-mock"
+kind = "internal"
+description = """
+Tests hold the mock's NU8 blocks to zebra's own parse at `Full`, and its v7 \
+transaction objects to zebra-rpc's builder."""
+
+[[changes]]
+crate = "zaino-encoding"
+kind = "internal"
+description = """
+A test holds every valid ZIP 248 vector to zebra's parse: the same domain \
+transaction and authorizing digest."""

@@ -19,8 +19,10 @@
 #
 # Documentation: https://github.com/umbriel-sys/zaino
 
-# The chain served: "Mainnet" | "PubTestnet" | "Regtest".
+# The chain served: "Mainnet" | "PubTestnet" | "ConfiguredTestnet" | "Regtest".
 # It must match the validator's network, or zainod refuses to start.
+# "ConfiguredTestnet" is a testnet with its own activation schedule, taken
+# from the validator; it needs validator.kind = "zcash_rpc".
 network = "Mainnet"
 
 # A donation address reported to wallets by GetLightdInfo. Optional.

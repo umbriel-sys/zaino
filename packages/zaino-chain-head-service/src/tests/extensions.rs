@@ -27,11 +27,13 @@ use zaino_indexes::{
 };
 use zaino_persistence::in_memory::InMemoryBackend;
 use zaino_persistence::{Backend as _, BackendWriter as _, Namespace};
-use zaino_primitives::txout_commitment::{commitment_address, is_unspendable, TxOutSetAccumulator};
+use zaino_primitives::txout_commitment::{
+    commitment_address, is_unspendable, RemainingCounts, TxOutSetAccumulator,
+};
 use zaino_primitives::types::{
-    branch_at, BlockRef, ConsensusBranchId, Height, NetworkUpgradeInfo, Outpoint, PoolFilter,
-    PoolFrontier, PreIndexCompactTx, ShieldedPool, TransactionId, TransparentAddressKey,
-    TransparentOutput,
+    branch_at, BlockRef, CoinKey, ConsensusBranchId, Height, NetworkUpgradeInfo, Outpoint,
+    PoolFilter, PoolFrontier, PreIndexCompactTx, ShieldedPool, TransactionId,
+    TransparentAddressKey, TransparentCoin, TransparentLock, TransparentOutput,
 };
 use zaino_source_mock::{next_block, Activations, BlockSpec, ChainBuilder, MockBlock, MockChain};
 
@@ -94,11 +96,13 @@ fn fold_block_of(
             .inputs
             .iter()
             .map(|input| {
-                outputs[&Outpoint {
-                    txid: input.prev_txid,
-                    index: input.prev_index,
-                }]
-                    .clone()
+                TransparentCoin::Legacy(
+                    outputs[&Outpoint {
+                        txid: input.prev_txid,
+                        index: input.prev_index,
+                    }]
+                        .clone(),
+                )
             })
             .collect();
         transactions.push(FoldTx::from_transaction(tx, Some(prevouts)).expect("pairs"));
@@ -185,6 +189,8 @@ struct Below {
     chain: MockChain,
     failing: AtomicBool,
     tip: Mutex<Option<BlockRef>>,
+    /// The block the txout set's index holds where it is not the store's tip.
+    counted: Mutex<Option<BlockRef>>,
     /// While true, the txout set's seed does not answer.
     held: tokio::sync::watch::Sender<bool>,
 }
@@ -207,8 +213,12 @@ impl Below {
                 cause: None,
             });
         }
+        // as the store: it holds no block above its tip
+        let held = self
+            .store_tip()
+            .is_some_and(|tip| root.height <= tip.height);
         match self.chain.block_at(u32::from(root.height)) {
-            Some(block) if block.hash() == root.hash => Ok(()),
+            Some(block) if held && block.hash() == root.hash => Ok(()),
             _ => Err(SeedError::RootNotHeld { root }),
         }
     }
@@ -219,18 +229,18 @@ impl PrevoutSource for Below {
         &self,
         root: BlockRef,
         outpoints: &[Outpoint],
-    ) -> Result<Vec<Option<TransparentOutput>>, SeedError> {
+    ) -> Result<Vec<Option<TransparentCoin>>, SeedError> {
         self.guard(root)?;
         let mut outputs = HashMap::new();
         for mock in blocks_through(&self.chain, u32::from(root.height)) {
             for tx in mock.block.transactions() {
-                for (index, output) in (0u32..).zip(&tx.transparent.outputs) {
+                for (index, coin) in tx.transparent.coins() {
                     outputs.insert(
                         Outpoint {
                             txid: tx.txid,
                             index,
                         },
-                        output.clone(),
+                        coin,
                     );
                 }
             }
@@ -247,13 +257,19 @@ impl RemainingOutputs for Below {
         &self,
         root: BlockRef,
         txids: &[TransactionId],
-    ) -> Result<Vec<Option<u32>>, SeedError> {
+    ) -> Result<RemainingCounts, SeedError> {
         self.guard(root)?;
-        let state = folded::<tx_out_set::TxOutSet>(&self.chain, u32::from(root.height));
-        Ok(txids
-            .iter()
-            .map(|txid| state.remaining.get(txid).copied())
-            .collect())
+        // as the store: the counts are its index's tip's, whatever the root
+        let counted = *self.counted.lock().expect("counted lock");
+        let as_of = counted.or(self.store_tip()).expect("guarded");
+        let state = folded::<tx_out_set::TxOutSet>(&self.chain, u32::from(as_of.height));
+        Ok(RemainingCounts {
+            as_of,
+            counts: txids
+                .iter()
+                .map(|txid| state.remaining.get(txid).copied())
+                .collect(),
+        })
     }
 }
 
@@ -325,6 +341,7 @@ impl Harness {
             chain: chain.clone(),
             failing: AtomicBool::new(false),
             tip: Mutex::new(Some(reference(&root_block))),
+            counted: Mutex::new(None),
             held: tokio::sync::watch::Sender::new(false),
         });
         let service = ChainHeadService::builder(
@@ -596,10 +613,22 @@ fn assert_views_are_folds(
             })
             .expect("the block is on one of the chains");
         let through = &blocks[..=at(h)];
-        let from_root = &blocks[at(u32::from(root.height)) + 1..=at(h)];
+        // a branch that left the trunk below the views' root is not folded
+        let folds = transactions.locations.has(&block.hash());
+        if !folds && !snapshot.is_trunk_block(block.reference) {
+            continue;
+        }
+        // an index's rows start above its own root, which the store's tip
+        // leads between rebases
+        let above = |root: BlockRef| &blocks[at(u32::from(root.height)) + 1..=at(h)];
 
         // map-keyed indexes: the overlay's rows are exactly the window's
-        let locations = transactions.locations.view(&block.hash()).expect("a view");
+        let root = transactions.locations.root();
+        let from_root = above(root);
+        let locations = transactions
+            .locations
+            .overlay_at(&block.hash())
+            .expect("an overlay");
         let (expected, _) = fold_from::<txid_location::TxidLocation>(
             Some(txid_location::State { tip: root }),
             from_root,
@@ -609,33 +638,40 @@ fn assert_views_are_folds(
             .expect("declared")
         {
             assert_eq!(
-                rows(&locations.overlay, spec.namespace),
+                rows(&locations, spec.namespace),
                 rows(&expected.reader().expect("reader"), spec.namespace),
                 "txid_location {} at {h}",
                 spec.namespace
             );
         }
-        let spenders = transactions.spent.view(&block.hash()).expect("a view");
+        let spenders = transactions
+            .spent
+            .overlay_at(&block.hash())
+            .expect("an overlay");
         let (expected, _) = fold_from::<spent::Spent>(Some(spent::State { tip: root }), from_root);
         for spec in spent::Spent::SCHEMA.specs().expect("declared") {
             assert_eq!(
-                rows(&spenders.overlay, spec.namespace),
+                rows(&spenders, spec.namespace),
                 rows(&expected.reader().expect("reader"), spec.namespace),
                 "spent {} at {h}",
                 spec.namespace
             );
         }
-        let events = addresses.view(&block.hash()).expect("a view");
+        let root = addresses.folded().root();
+        let events = addresses
+            .folded()
+            .overlay_at(&block.hash())
+            .expect("an overlay");
         let (expected, _) = fold_from::<address_history::AddressHistory>(
             Some(address_history::State { tip: root }),
-            from_root,
+            above(root),
         );
         for spec in address_history::AddressHistory::SCHEMA
             .specs()
             .expect("declared")
         {
             assert_eq!(
-                rows(&events.overlay, spec.namespace),
+                rows(&events, spec.namespace),
                 rows(&expected.reader().expect("reader"), spec.namespace),
                 "address_history {} at {h}",
                 spec.namespace
@@ -877,7 +913,7 @@ async fn answers_match_independent_computations() {
     for address in addresses.clone() {
         let effects = snapshot
             .address_effects(&TransparentHistoryQuery {
-                addresses: vec![address],
+                addresses: vec![address.into()],
                 start: height(0),
                 end: height(tip),
                 limit: usize::MAX,
@@ -893,9 +929,12 @@ async fn answers_match_independent_computations() {
         expected.sort_unstable_by_key(|outpoint| (<[u8; 32]>::from(outpoint.txid), outpoint.index));
         assert_eq!(outputs, expected, "outputs of {address:?}");
         for output in &effects.outputs {
-            assert_eq!(output.address, address);
+            assert_eq!(output.address, CoinKey::Legacy(address));
             assert_eq!(created[&output.outpoint].value, output.value);
-            assert_eq!(created[&output.outpoint].script, output.script);
+            assert_eq!(
+                TransparentLock::Script(created[&output.outpoint].script.clone()),
+                output.lock
+            );
         }
         let mut spends: Vec<Outpoint> = effects.spends.iter().map(|spend| spend.outpoint).collect();
         let mut expected = expected_spends.remove(&address).unwrap_or_default();
@@ -903,14 +942,14 @@ async fn answers_match_independent_computations() {
         expected.sort_unstable_by_key(|outpoint| (<[u8; 32]>::from(outpoint.txid), outpoint.index));
         assert_eq!(spends, expected, "spends of {address:?}");
         for spend in &effects.spends {
-            assert_eq!(spend.address, address);
+            assert_eq!(spend.address, CoinKey::Legacy(address));
             assert_eq!(created[&spend.outpoint].value, spend.value);
         }
     }
 
     // the row limit: answered at exactly its rows, refused one fewer
     let query = |limit| TransparentHistoryQuery {
-        addresses: addresses.clone(),
+        addresses: addresses.iter().copied().map(CoinKey::Legacy).collect(),
         start: height(0),
         end: height(tip),
         limit,
@@ -923,6 +962,24 @@ async fn answers_match_independent_computations() {
         snapshot.address_effects(&query(rows - 1)),
         Err(ChainHeadError::TooManyRows { limit: rows - 1 })
     );
+
+    // pages of any size hold whole blocks and add up to the whole read
+    for rows in [0, 1, 3, usize::MAX] {
+        let mut joined = zaino_chain_head::ChainHeadAddressEffects::default();
+        for key in addresses.iter().copied().map(CoinKey::Legacy) {
+            let mut next = Some(height(0));
+            while let Some(from) = next {
+                let (page, more) = snapshot
+                    .address_page(key, from, height(tip), rows)
+                    .expect("built");
+                assert!(more.is_none_or(|more| more > from));
+                joined.outputs.extend(page.outputs);
+                joined.spends.extend(page.spends);
+                next = more;
+            }
+        }
+        assert_eq!(joined, all, "in pages of {rows}");
+    }
 
     // trees and the history tree at every window height
     let blocks = fold_blocks(&chain, tip);
@@ -1310,17 +1367,193 @@ async fn built_extensions_go_on_when_the_store_falls_behind() {
     );
 }
 
+/// The root of the txout set's views.
+fn txout_root(snapshot: &PersistentSnapshot) -> BlockRef {
+    let slot = snapshot.extensions().txout_set.as_ref();
+    slot.and_then(|slot| slot.built()).expect("built").root()
+}
+
+/// Asserts that `block` spends an output created at or below `root`, whose
+/// count only the store can answer.
+fn assert_spends_below(chain: &MockChain, block: &MockBlock, root: BlockRef) {
+    let below: Vec<TransactionId> = blocks_through(chain, u32::from(root.height))
+        .iter()
+        .flat_map(|block| block.block.transactions())
+        .map(|tx| tx.txid)
+        .collect();
+    let mut spent = block
+        .block
+        .transactions()
+        .iter()
+        .flat_map(|tx| &tx.transparent.inputs);
+    assert!(spent.any(|input| below.contains(&input.prev_txid)));
+}
+
+/// Between rebases the store is ahead of the views' root. A block spending
+/// from below the root then takes its count from the store's tip.
 #[tokio::test]
-async fn a_failing_port_darkens_one_extension_and_the_next_tick_rebuilds_it() {
+async fn a_spend_is_counted_while_the_store_is_ahead_of_the_views_root() {
     let chain = chain();
     let tip = tip_height(&chain);
     let floor = tip - 60;
     let harness = Harness::new(chain.clone(), 60, floor).await;
+    let root = harness.root();
+    for ahead in 1..=4 {
+        let store_tip = chain.block_at(floor + ahead).expect("held");
+        harness.below.set_tip(reference(&store_tip));
+        harness.extend_and_advance(BlockSpec::spends(50)).await;
+        assert_spends_below(&chain, &chain.tip().expect("a chain"), root);
+        let snapshot = harness.snapshot();
+        assert!(
+            snapshot.extension_failures().is_empty(),
+            "{ahead} ahead: {:?}",
+            snapshot.extension_failures()
+        );
+        assert_eq!(txout_root(&snapshot), root, "short of a rebase");
+        assert_eq!(
+            snapshot.txout_set().expect("built"),
+            independent_accumulator(&chain, tip + ahead)
+        );
+    }
+}
 
+/// The txout set's index can be past the store's tip, at the very block being
+/// folded. Its counts are then after that block's spends: they are refused,
+/// not folded into a wrong set, and the next tick builds it.
+#[tokio::test]
+async fn counts_from_after_the_block_are_refused() {
+    let chain = chain();
+    let tip = tip_height(&chain);
+    let harness = Harness::new(chain.clone(), 60, tip - 60).await;
+    let parent = chain.tip().expect("a chain");
+    let spender = next_block(
+        Some(&parent),
+        &Activations::default(),
+        BlockSpec::spends(50),
+    );
+    assert_spends_below(&chain, &spender, harness.root());
+    *harness.below.counted.lock().expect("counted lock") = Some(reference(&spender));
+    chain.extend(spender);
+    harness.service.advance_once().await.expect("advances");
+    let failures = harness.snapshot().extension_failures();
+    assert!(
+        matches!(failures.as_slice(), [(HeadCapability::TxOutSet, reason)]
+            if reason.contains("does not descend from")),
+        "{failures:?}"
+    );
+
+    *harness.below.counted.lock().expect("counted lock") = None;
+    harness.extend_and_advance(BlockSpec::default()).await;
+    let rebuilt = harness.snapshot();
+    assert!(rebuilt.extension_failures().is_empty());
+    assert_eq!(
+        rebuilt.txout_set().expect("rebuilt"),
+        independent_accumulator(&chain, tip + 2)
+    );
+}
+
+/// A store that stops while the window moves past it, further than a rebase
+/// waits: the built extensions keep their own root and ask it for nothing it
+/// does not hold. Once it reaches the floor they rebase.
+#[tokio::test]
+async fn built_extensions_do_not_rebase_onto_a_root_the_store_lacks() {
+    let chain = chain();
+    let tip = tip_height(&chain);
+    let harness = Harness::new(chain.clone(), 60, tip - 60).await;
+    let root = harness.root();
+    for grown in 1..=45 {
+        harness.extend_and_advance(BlockSpec::default()).await;
+        let snapshot = harness.snapshot();
+        assert!(
+            snapshot.extension_failures().is_empty(),
+            "after {grown}: {:?}",
+            snapshot.extension_failures()
+        );
+        assert_eq!(txout_root(&snapshot), root);
+    }
+    let floor = u32::from(harness.snapshot().lowest_retained_height());
+    assert!(
+        floor >= u32::from(root.height) + crate::extension::REBASE_EVERY,
+        "a rebase is due"
+    );
+    assert_eq!(
+        harness.snapshot().txout_set().expect("built"),
+        independent_accumulator(&chain, tip + 45)
+    );
+
+    harness.follow_the_floor().await;
+    let caught_up = harness.snapshot();
+    assert!(caught_up.extension_failures().is_empty());
+    assert_eq!(txout_root(&caught_up), harness.root(), "rebased");
+    assert_eq!(
+        caught_up.txout_set().expect("built"),
+        independent_accumulator(&chain, tip + 45)
+    );
+}
+
+/// The window jumps past everything the views hold while the store is still
+/// behind: nothing is seeded, so the extensions wait for the store.
+#[tokio::test]
+async fn built_extensions_wait_when_the_window_jumps_past_the_store() {
+    let chain = chain();
+    let tip = tip_height(&chain);
+    let harness = Harness::new(chain.clone(), 60, tip - 60).await;
+    for _ in 0..140 {
+        let parent = chain.tip().expect("a chain");
+        chain.extend(next_block(
+            Some(&parent),
+            &Activations::default(),
+            BlockSpec::default(),
+        ));
+    }
+    harness.service.advance_once().await.expect("advances");
+    let failures = harness.snapshot().extension_failures();
+    assert_eq!(failures.len(), 5, "{failures:?}");
+    assert!(
+        failures
+            .iter()
+            .all(|(_, reason)| reason.starts_with("waiting for the store to reach height")),
+        "{failures:?}"
+    );
+
+    harness.follow_the_floor().await;
+    let built = harness.snapshot();
+    assert!(built.extension_failures().is_empty());
+    assert_eq!(
+        built.txout_set().expect("built"),
+        independent_accumulator(&chain, tip + 140)
+    );
+}
+
+#[tokio::test]
+async fn a_failing_port_darkens_only_what_needs_it_and_the_next_tick_rebuilds_it() {
+    let chain = chain();
+    let tip = tip_height(&chain);
+    let floor = tip - 60;
+    let harness = Harness::new(chain.clone(), 60, floor).await;
+    let root = harness.root();
+
+    // a rebase is due and cannot be seeded: the views go on as they were
     harness.below.failing.store(true, Ordering::SeqCst);
     let new_root = chain.block_at(floor + 40).expect("held");
     harness.below.set_tip(reference(&new_root));
     harness.extend_and_advance(BlockSpec::default()).await;
+    let kept = harness.snapshot();
+    assert!(
+        kept.extension_failures().is_empty(),
+        "{:?}",
+        kept.extension_failures()
+    );
+    assert_eq!(txout_root(&kept), root, "not rebased");
+    assert_eq!(
+        kept.txout_set().expect("kept"),
+        independent_accumulator(&chain, tip + 1)
+    );
+
+    // a block spending from below the root needs the store
+    harness.extend_and_advance(BlockSpec::spends(50)).await;
+    let newest = chain.tip().expect("a chain");
+    assert_spends_below(&chain, &newest, root);
     let dark = harness.snapshot();
     let failed: Vec<HeadCapability> = dark
         .extension_failures()
@@ -1331,20 +1564,18 @@ async fn a_failing_port_darkens_one_extension_and_the_next_tick_rebuilds_it() {
         failed,
         vec![
             HeadCapability::TxOutSet,
-            HeadCapability::TreeState,
-            HeadCapability::HistoryTree
+            HeadCapability::TransparentHistory,
+            HeadCapability::CompactBlocks
         ],
-        "the three seeded below the root"
+        "the three that resolve what the block spends"
     );
     let failed =
         |result: Result<(), ChainHeadError>| matches!(result, Err(ChainHeadError::Failed { .. }));
     assert!(failed(dark.txout_set().map(drop)));
-    assert!(failed(dark.history_root(height(tip)).map(drop)));
     assert!(failed(
-        dark.pool_frontier(ShieldedPool::Sapling, height(tip))
+        dark.compact_transactions(&newest.hash(), PoolFilter::all())
             .map(drop)
     ));
-    let newest = chain.tip().expect("a chain");
     assert!(
         dark.transaction_locations(&newest.block.transactions()[0].txid)
             .expect("built")
@@ -1353,20 +1584,14 @@ async fn a_failing_port_darkens_one_extension_and_the_next_tick_rebuilds_it() {
         "transactions still answers"
     );
     assert!(
-        dark.address_effects(&TransparentHistoryQuery {
-            addresses: Vec::new(),
-            start: height(0),
-            end: height(tip + 1),
-            limit: usize::MAX,
-        })
-        .is_ok(),
-        "address history still answers"
+        dark.history_root(height(tip + 2)).expect("built").is_some(),
+        "the history tree still answers"
     );
     assert!(
-        dark.compact_transactions(&reference(&newest).hash, PoolFilter::all())
+        dark.pool_frontier(ShieldedPool::Sapling, height(tip + 2))
             .expect("built")
             .is_some(),
-        "compact blocks still answer"
+        "tree states still answer"
     );
 
     harness.below.failing.store(false, Ordering::SeqCst);
@@ -1379,8 +1604,276 @@ async fn a_failing_port_darkens_one_extension_and_the_next_tick_rebuilds_it() {
     );
     assert_eq!(
         rebuilt.txout_set().expect("rebuilt"),
-        independent_accumulator(&chain, tip + 2)
+        independent_accumulator(&chain, tip + 3)
     );
+}
+
+/// The set's index is past the store's tip when the set is first seeded, and
+/// the first block to fold spends from it: the seed starts over once the
+/// store's tip has reached that index, in the same tick.
+#[tokio::test]
+async fn a_seed_starts_over_where_the_sets_index_is_ahead() {
+    // spends from the first matured coinbase's height on
+    let chain = ChainBuilder::new().matured().blocks(12).build();
+    let tip = tip_height(&chain);
+    let harness = Harness::anchored(chain.clone(), 8, tip - 8).await;
+    let ahead = reference(&chain.block_at(tip - 5).expect("held"));
+    *harness.below.counted.lock().expect("counted lock") = Some(ahead);
+
+    let below = Arc::clone(&harness.below);
+    let moved = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        below.set_tip(ahead);
+    });
+    harness.service.advance_once().await.expect("advances");
+    moved.await.expect("joins");
+    let seeded = harness.snapshot();
+    assert!(
+        seeded.extension_failures().is_empty(),
+        "{:?}",
+        seeded.extension_failures()
+    );
+    assert_eq!(txout_root(&seeded), ahead);
+    assert_eq!(
+        seeded.txout_set().expect("built"),
+        independent_accumulator(&chain, tip)
+    );
+}
+
+/// A transaction in a block the window has trimmed since the last rebase is
+/// the store's to answer for: the head places it nowhere, and does not fail.
+#[tokio::test]
+async fn a_trimmed_blocks_transactions_are_not_the_heads() {
+    let chain = chain();
+    let (harness, root) = moved_short_of_a_rebase(&chain).await;
+    let snapshot = harness.snapshot();
+    let floor = u32::from(snapshot.lowest_retained_height());
+    assert!(u32::from(root.height) + 1 < floor, "blocks were trimmed");
+    for h in u32::from(root.height) + 1..=u32::from(snapshot.best_tip().height) {
+        for tx in chain.block_at(h).expect("held").block.transactions() {
+            let located = snapshot.transaction_locations(&tx.txid).expect("answered");
+            assert_eq!(located.best_chain.is_some(), h >= floor, "at {h}");
+            let spent: Vec<Outpoint> = tx
+                .transparent
+                .inputs
+                .iter()
+                .map(|input| Outpoint {
+                    txid: input.prev_txid,
+                    index: input.prev_index,
+                })
+                .collect();
+            for spender in snapshot.outpoint_spenders(&spent).expect("answered") {
+                assert_eq!(spender.is_some(), h >= floor, "at {h}");
+            }
+        }
+    }
+}
+
+/// A displaced branch stays on record until the window trims it, through
+/// every rebase, though its fork falls below the root before it does.
+#[tokio::test]
+async fn a_branch_is_answered_for_until_it_leaves_the_window() {
+    let chain = chain();
+    let tip = tip_height(&chain);
+    let harness = Harness::new(chain.clone(), 40, tip - 40).await;
+    let displaced: Vec<MockBlock> = (tip - 5..=tip)
+        .map(|h| chain.block_at(h).expect("held"))
+        .collect();
+    let txid = displaced[5].block.transactions()[1].txid;
+    chain.reorg(
+        tip - 5,
+        grown(&chain.block_at(tip - 6).expect("held"), 7, 1),
+    );
+    harness.service.advance_once().await.expect("advances");
+
+    let mut steps_without_views = 0;
+    for _ in 0..60 {
+        harness.extend_at_the_floor(BlockSpec::spends(1)).await;
+        let snapshot = harness.snapshot();
+        let located = snapshot.transaction_locations(&txid).expect("answered");
+        let retained = snapshot.block_by_hash(&displaced[5].hash()).is_some();
+        assert!(located.best_chain.is_none());
+        assert_eq!(located.non_best_chain.len(), usize::from(retained));
+        let compact = snapshot
+            .compact_transactions(&displaced[5].hash(), PoolFilter::all())
+            .expect("answered");
+        steps_without_views += usize::from(retained && compact.is_none());
+    }
+    assert!(
+        harness
+            .snapshot()
+            .block_by_hash(&displaced[5].hash())
+            .is_none(),
+        "the branch left the window"
+    );
+    assert!(steps_without_views > 0, "a rebase passed its fork first");
+}
+
+/// `count` blocks on `parent`, each spending, unlike any other `seed`'s.
+fn grown(parent: &MockBlock, count: u32, seed: u64) -> Vec<MockBlock> {
+    let mut blocks: Vec<MockBlock> = Vec::new();
+    for n in 0..u64::from(count) {
+        let spec = BlockSpec::spends(2).seeded(seed * 1_000 + n);
+        let parent = blocks.last().unwrap_or(parent);
+        blocks.push(next_block(Some(parent), &Activations::default(), spec));
+    }
+    blocks
+}
+
+/// Random growth and reorgs, with the store at random behind, at and ahead of
+/// the window's floor: an extension waits only while the store is behind, and
+/// every view and answer equals a fold from genesis.
+#[tokio::test]
+async fn random_reorgs_and_store_moves_never_change_an_answer() {
+    const DEPTH: u32 = 24;
+    for seed in 1..=10u64 {
+        let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let mut below = |n: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            u32::try_from(state % n).expect("small")
+        };
+        let chain = chain();
+        let tip = tip_height(&chain);
+        let harness = Harness::new(chain.clone(), DEPTH, tip - DEPTH).await;
+        let mut chains = vec![blocks_through(&chain, tip)];
+        for step in 0..48u64 {
+            let tip = tip_height(&chain);
+            let depth = if below(4) == 0 { 1 + below(6) } else { 0 };
+            let fork = chain.block_at(tip - depth).expect("held");
+            let blocks = grown(&fork, depth + 1 + below(3), seed * 100 + step);
+            chain.reorg(tip - depth + 1, blocks);
+            harness.service.advance_once().await.expect("advances");
+            match depth {
+                0 => chains[0] = blocks_through(&chain, tip_height(&chain)),
+                _ => chains.insert(0, blocks_through(&chain, tip_height(&chain))),
+            }
+
+            // behind for a while, at the floor, or a little past it
+            let floor = u32::from(harness.snapshot().lowest_retained_height());
+            let held = u32::from(harness.root().height);
+            let target = match below(3) {
+                0 => held,
+                1 => floor,
+                _ => floor + below(4),
+            };
+            if target > held {
+                harness
+                    .below
+                    .set_tip(reference(&chain.block_at(target).expect("held")));
+            }
+            harness.service.advance_once().await.expect("advances");
+            let context = format!("seed {seed} step {step}");
+            let snapshot = harness.snapshot();
+            let behind = u32::from(harness.root().height) + 1 < floor;
+            for (capability, reason) in snapshot.extension_failures() {
+                assert!(
+                    behind && reason.starts_with("waiting for the store"),
+                    "{context}: {capability:?}: {reason}"
+                );
+            }
+            if let Ok(set) = snapshot.txout_set() {
+                let tip = tip_height(&chain);
+                assert_eq!(set, independent_accumulator(&chain, tip), "{context}");
+            }
+            if step % 8 == 7 {
+                if u32::from(harness.root().height) < floor {
+                    harness.follow_the_floor().await;
+                }
+                assert_views_are_folds(&harness.snapshot(), harness.root(), &chains);
+            }
+        }
+    }
+}
+
+/// [`full_blocks`] of the smallest transactions: each a row in every index.
+#[tokio::test]
+#[ignore = "a measurement of full blocks: run in release, alone, by hand"]
+async fn a_window_of_full_blocks_of_transactions_is_folded_in_time() {
+    full_blocks(BlockSpec::spends(1).chained(9_700)).await;
+}
+
+/// [`full_blocks`] of one transaction with every output an address's.
+#[tokio::test]
+#[ignore = "a measurement of full blocks: run in release, alone, by hand"]
+async fn a_window_of_full_blocks_of_outputs_is_folded_in_time() {
+    full_blocks(BlockSpec::spends(1).padded(58_000)).await;
+}
+
+/// What the head costs where every block is a `spec`, as full as consensus
+/// allows: memory per block of window, and the time of a block, a rebase and
+/// a reorg. A measurement to read before a release (`docs/testing.md`), with
+/// the block interval as its bound.
+async fn full_blocks(spec: BlockSpec) {
+    // `FULL_BLOCKS=1011` is a whole window
+    let count: u32 = std::env::var("FULL_BLOCKS").map_or(40, |n| n.parse().expect("a count"));
+    const INTERVAL: std::time::Duration = std::time::Duration::from_secs(25);
+    let resident = || {
+        let status = std::fs::read_to_string("/proc/self/status").expect("Linux");
+        let line = status.lines().find(|line| line.starts_with("VmRSS"));
+        let kib = line.and_then(|line| line.split_whitespace().nth(1));
+        kib.and_then(|kib| kib.parse::<u64>().ok()).expect("a size") / 1_024
+    };
+    let full = |parent: &MockBlock, count: u32, seed: u64| {
+        let mut blocks: Vec<MockBlock> = Vec::new();
+        for _ in 0..count {
+            let spec = spec.seeded(seed);
+            let parent = blocks.last().unwrap_or(parent);
+            blocks.push(next_block(Some(parent), &Activations::default(), spec));
+        }
+        blocks
+    };
+    let chain = chain();
+    let tip = tip_height(&chain);
+    let blocks = full(&chain.tip().expect("a chain"), count, 1);
+    let fork = count - 20;
+    let branch = full(&blocks[usize::try_from(fork).expect("small")], 25, 2);
+    let (size, transactions, outputs) = {
+        let block = &blocks[10].block;
+        let outputs = block
+            .transactions()
+            .iter()
+            .map(|tx| tx.transparent.outputs.len());
+        (
+            block.size(),
+            block.transactions().len(),
+            outputs.sum::<usize>(),
+        )
+    };
+    assert!(size > 1_900_000, "a full block: {size}");
+    let harness = Harness::new(chain.clone(), count + 20, tip - 10).await;
+
+    let before = resident();
+    let mut slowest = std::time::Duration::ZERO;
+    for block in blocks {
+        chain.extend(block);
+        let started = std::time::Instant::now();
+        harness.service.advance_once().await.expect("advances");
+        slowest = slowest.max(started.elapsed());
+    }
+    let per_block = resident().saturating_sub(before) / u64::from(count);
+
+    let started = std::time::Instant::now();
+    chain.reorg(tip + fork + 2, branch);
+    harness.service.advance_once().await.expect("advances");
+    let reorg = started.elapsed();
+    let snapshot = harness.snapshot();
+    assert!(
+        snapshot.extension_failures().is_empty(),
+        "{:?}",
+        snapshot.extension_failures()
+    );
+    assert_eq!(
+        snapshot.txout_set().expect("built"),
+        independent_accumulator(&chain, tip_height(&chain))
+    );
+    println!(
+        "{transactions} transactions, {outputs} outputs, {size} bytes a block: {per_block} MiB held per block \
+         ({} GiB a window), slowest block or rebase {slowest:?}, a 19-block reorg to 25 {reorg:?}",
+        per_block * u64::from(zaino_consensus::MAX_NONFINALISED_DEPTH) / 1_024
+    );
+    assert!(slowest < INTERVAL / 2, "{slowest:?}");
 }
 
 /// The root moves far enough for a rebase: no answer changes, the views now

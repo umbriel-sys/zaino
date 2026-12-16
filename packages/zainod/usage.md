@@ -15,7 +15,7 @@ blocks below the tip. The test-only cargo feature `fast-test-seam` makes it
 ```text
 zainod generate-config [--output FILE]   # write the commented default config: every setting
 zainod start [--config FILE]             # start the daemon
-zainod --version                         # zainod 0.11.0+git.1a2b3c4d5
+zainod --version                         # zainod 0.12.0+git.1a2b3c4d5
 ```
 
 The version carries the first nine characters of the commit built. A build
@@ -38,7 +38,7 @@ are the defaults (Mainnet, the `zebra` validator on `127.0.0.1:8232` /
 commented out. In brief:
 
 ```toml
-network = "Mainnet"                 # the default; Mainnet | PubTestnet | Regtest
+network = "Mainnet"                 # the default; Mainnet | PubTestnet | ConfiguredTestnet | Regtest
 donation_address = "u1…"            # optional; GetLightdInfo serves it
 
 [validator]
@@ -115,8 +115,16 @@ validator's.
 At startup, for either kind, the validator's activation schedule is verified
 against `network` before anything is indexed: on Mainnet and the public
 testnet every upgrade the validator reports must activate where the compiled
-parameters say; on regtest the validator's schedule is adopted; a consensus
-branch this build does not know is refused when it is in force.
+parameters say; on regtest and on a configured testnet the validator's
+schedule is adopted; a consensus branch this build does not know is refused
+when it is in force.
+
+`network = "ConfiguredTestnet"` serves a test network that shares the public
+testnet's genesis and addresses but has its own activation schedule. It needs
+`validator.kind = "zcash_rpc"`, and keeps its own store directory
+(`configured-testnet`). The public testnet's NU8 height is ZIP 280's
+(4,726,000), as the zebra crates compile it; both validator kinds serve an
+NU8 chain.
 
 ## Serving
 
@@ -135,6 +143,25 @@ holds open (AP-02):
 
 An excess request queues on its connection rather than allocating, so a
 client opening many streams slows itself, not the server.
+
+### What a gRPC request may hold
+
+As lightwalletd, except where noted. A refusal is `INVALID_ARGUMENT` unless
+another code is named.
+
+- A `BlockID` names its block by `hash` where it has one, else by `height`. A
+  hash that is not 32 bytes is refused. Serving a block by hash is Zaino's
+  own: lightwalletd refuses every hash.
+- A `BlockRange` needs a start and an end. A pool named twice is read once.
+- `GetBlockRangeNullifiers` ignores the transparent pools: naming no other
+  pool is naming none, which is every shielded one.
+- `GetTaddressTransactions` refuses a start above the end. A range above the
+  tip is empty. Both are Zaino's own: lightwalletd passes the range to its
+  validator, and zebrad clamps it to the tip's block, as JSON-RPC's
+  `getaddresstxids` does here.
+- `GetTaddressBalanceStream` takes 10,000 addresses, repeats included, then
+  ends with `RESOURCE_EXHAUSTED`. Each is checked as it arrives.
+- `SendTransaction` refuses an empty transaction and one larger than a block.
 
 ### Streams
 
@@ -160,7 +187,15 @@ client opening many streams slows itself, not the server.
 `saplingActivationHeight` is the validator's. A validator whose upgrade
 schedule has no Sapling activation is refused with `INTERNAL`; the height is
 never reported as 0. `upgradeName` and `upgradeHeight` are empty and 0 when
-no upgrade is pending, as the protocol defines.
+no upgrade is pending, as the protocol defines. `pqTransparentSupport` and
+`pqCompactSupport` are true: the address methods take PQ lookup addresses
+and the compact methods serve `pqVin` and `pqVout`
+([NU8](../../docs/rpc_api.md#nu8-v7-transactions-and-pq-transparent-coins)).
+
+`zcashdBuild` and `zcashdSubversion` are the validator's, read with its
+`getinfo` on every call, so a validator upgraded while zainod runs is
+reported as it now is. The call fails when the validator does not answer;
+an earlier build is never reported in its place.
 
 `version`, `gitCommit`, `branch`, `buildDate` and `buildUser` describe this
 build. `buildDate` is in seconds since the Unix epoch: `SOURCE_DATE_EPOCH`
@@ -231,8 +266,11 @@ grpcurl -plaintext -max-time 30 \
 
 ### JSON-RPC
 
-Parameters, results and error codes follow zebrad v7; the shapes are Zaino's
-own types, pinned to JSON captured from zebra-rpc. Requests may be JSON-RPC
+Parameters, results and error codes follow zebrad v8; the shapes are Zaino's
+own types, pinned to JSON captured from zebra-rpc. What a chain past NU8
+adds (PQ lookup addresses in every address method, `pqvin`/`pqvout`,
+`valuePoolDeltas`, the coinbase bundle, `pqinputs`/`pqoutputs`, `inputList`)
+is in [the RPC guide](../../docs/rpc_api.md#nu8-v7-transactions-and-pq-transparent-coins). Requests may be JSON-RPC
 2.0, lightwalletd's `"jsonrpc": "1.0"` or bitcoind's keyless form, and are
 answered in kind.
 
@@ -256,7 +294,20 @@ prefix before it and answers a busy validator `UNAVAILABLE`, the rest
 
 `getblockchaininfo.chainwork` is the best block's cumulative work as zcashd's
 64 hex digits: Zaino's own where it holds the block, else the validator's;
-the key is absent when neither is known.
+the key is absent when neither is known. `getblockchaininfo.valuePools` is
+exactly the validator's list: every pool it reports, under its names and in
+its order, and none it does not. `nsmValueBalance` (zebrad 7.2.0 and later),
+in `getblockchaininfo` and verbose `getblock`, is the validator's entry and
+is absent when the validator reports none; so is Zakura's signed
+`nsmValueBalanceZat` in `getblockchaininfo`. So is `shieldedPoolFreezes`, the
+shielded pools an operator has had zebrad 8.0.0 freeze and from what height.
+`getblocksubsidy.fundingstreams` is always present, an empty list when no
+direct stream is active: from NU8 on Mainnet. A `getblock` verbosity the
+validator refuses is −8 `invalid verbosity value`, as the validator words it.
+
+`getrawmempool` lists Zaino's own mempool; `getrawmempool true` is the
+validator's verbose listing of its own, which can be a moment ahead of or
+behind it.
 
 `getrawtransaction` is the validator's answer at either verbosity for a
 transaction Zaino's state knows: mined on the best chain, in a side-chain
@@ -281,6 +332,20 @@ can bind port 0 and hand the open socket over.
 it is still starting ends it with `IndexerError::Interrupted`, the store
 flushed if already open; once serving, the returned task closes the servers,
 flushes the store and resolves `Ok(())`.
+
+## Memory
+
+Give `zainod` 16 GiB. It uses about 2 GiB at the Testnet tip, and used at most
+4.5 GiB following 8,000 busy Testnet blocks at 20 a second. The chain head
+holds the last 1,011 blocks and their index rows in memory, 13 to 15 MiB for a
+block as full as consensus allows, so hours of nothing but full blocks could
+need more. `zainod` warns at start-up where the machine, or the container's limit,
+is less. `process_resident_memory_bytes` on `/metrics` is what it holds.
+
+The binary allocates through mimalloc alone, its C++ (RocksDB, which the
+`zebra` kind reads zebrad's state through) included. Freed memory goes back to
+the system within milliseconds. A program that embeds the library
+(`indexer::launch`) brings its own allocator.
 
 ## Failure: retry, restart or exit
 

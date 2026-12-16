@@ -1,5 +1,6 @@
 //! Zaino Indexer daemon.
 
+#![forbid(unsafe_code)]
 // production code never panics: no indexing, unchecked arithmetic or panicking calls
 #![cfg_attr(
     not(test),
@@ -22,6 +23,12 @@
 use clap::Parser;
 
 use zainodlib::cli::{default_config_path, Cli, Command};
+
+/// The process's one allocator, for Rust and, through its `override` feature,
+/// for the C and C++ it links (RocksDB). It returns freed memory to the system
+/// within milliseconds (`tests/allocator.rs`).
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 #[tokio::main]
 async fn main() {

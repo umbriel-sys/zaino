@@ -3,7 +3,7 @@
 use super::DecodeError;
 
 /// Largest CompactSize the zcash encoding accepts.
-const MAX_COMPACT_SIZE: u64 = 0x0200_0000;
+pub(super) const MAX_COMPACT_SIZE: u64 = 0x0200_0000;
 
 /// A cursor that hands out borrowed slices and fails, never panics, on short input.
 pub(super) struct Reader<'a> {
@@ -34,19 +34,6 @@ impl<'a> Reader<'a> {
         let out = self.bytes.get(self.pos..end).ok_or(truncated)?;
         self.pos = end;
         Ok(out)
-    }
-
-    pub(super) fn skip(&mut self, len: usize) -> Result<(), DecodeError> {
-        self.take(len).map(drop)
-    }
-
-    /// Skips `count` fields of `len` bytes each.
-    pub(super) fn skip_each(&mut self, count: usize, len: usize) -> Result<(), DecodeError> {
-        let total = count.checked_mul(len).ok_or(DecodeError::Truncated {
-            offset: self.pos,
-            needed: usize::MAX,
-        })?;
-        self.skip(total)
     }
 
     pub(super) fn array<const N: usize>(&mut self) -> Result<[u8; N], DecodeError> {
@@ -107,6 +94,21 @@ impl<'a> Reader<'a> {
                 count,
                 remaining,
             })
+    }
+
+    /// Refuses `count` items of at least `min_len` bytes each that cannot fit
+    /// in what remains: the bound of [`Self::count`], for a count read
+    /// elsewhere.
+    pub(super) fn fits(&self, count: usize, min_len: usize) -> Result<(), DecodeError> {
+        let remaining = self.remaining();
+        match count.checked_mul(min_len) {
+            Some(total) if total <= remaining => Ok(()),
+            _ => Err(DecodeError::CountExceedsData {
+                offset: self.pos,
+                count: u64::try_from(count).map_err(|_| DecodeError::OutOfRange("count"))?,
+                remaining,
+            }),
+        }
     }
 
     /// A CompactSize-prefixed byte string.

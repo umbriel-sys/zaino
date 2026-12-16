@@ -7,7 +7,7 @@
 //! zebra's `NetworkUpgrade` vocabulary to build and verify that `Network`.
 //!
 //! It is deliberately self-contained: the entire zebra surface that
-//! `network_adoption` depends on is these three functions. When the runtime
+//! `network_adoption` depends on is these four functions. When the runtime
 //! network is domain-ized (a source-neutral consensus-parameters type),
 //! nothing here is needed — delete the module and its `mod` declaration.
 //!

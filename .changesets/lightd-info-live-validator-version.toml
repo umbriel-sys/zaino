@@ -8,6 +8,16 @@ call, as lightwalletd does, instead of reporting the ones read at startup: \
 a validator upgraded while zainod runs is reported as it now is."""
 
 [[changes]]
+crate = "zainod"
+kind = "breaking"
+description = """
+`serve::backend::ServeInfo` no longer has `validator_build` and \
+`validator_subversion`."""
+migration = """
+Drop both fields where a `ServeInfo` is built. Read the validator's current \
+build and subversion with `zaino-service`'s `node_info`."""
+
+[[changes]]
 crate = "zaino-source-mock"
 kind = "feature"
 description = """

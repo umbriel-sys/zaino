@@ -85,15 +85,27 @@ use zaino_primitives::types::rpc::{BlockDeltas, MiningInfo, NodeInfo, PeerInfo};
   `has_pool_data` says whether anything is left to serve.
   `PreIndexCompactBlock::into_compact(chain_metadata, pools)` makes the
   complete `CompactBlock` from a block's own data, its tree sizes and a
-  filter; `ChainMetadata` converts from a verbose block's `BlockTreeSizes`.
+  filter; `ChainMetadata` converts from a verbose block's `BlockTreeSizes`,
+  whose sizes are `Option`s: a pool the validator left out of `trees` is
+  `None`, which is not a listed size of zero (zebrad leaves out an empty
+  tree; Zakura lists Ironwood's from its activation), and holds no notes.
+- `branch_at(schedule, height)` is the consensus branch in force at a
+  height. Of several upgrades activating at one height it is the latest
+  upgrade (`NetworkUpgradeInfo::activation_order`: height, then the upgrades'
+  own order), never the last one a validator happened to list.
 - `types::rpc` — the response shapes for passthrough RPCs, in domain
   vocabulary rather than any interface's: `BlockDeltas`, `BlockchainInfo`,
   `ChainTip`, `MiningInfo`, `NodeInfo`, `PeerInfo`, `SpentInfo`, `TxOut`,
-  `BlockSubsidy`, `StandardFee`, and `TransactionVerbose`, a verbose
-  `getblock`'s transaction object.
+  `BlockSubsidy`, `StandardFee`, `MempoolEntryVerbose` (one entry of the
+  verbose `getrawmempool`), and `TransactionVerbose`, a verbose `getblock`'s
+  transaction object.
 - `types::BlockVerbose` — the validator's verbose `getblock` answer, every
   field, its transactions as ids or `TransactionVerbose` objects per the
-  asked `BlockVerbosity` (1, 2, or 3 with prevouts and fees).
+  asked `BlockVerbosity` (1, 2, or 3 with prevouts and fees; a PQ input's
+  prevout is a `PqPrevoutVerbose`). `BlockchainInfo::nsm_value_balance_zat`
+  is Zakura's signed NSM counter, `None` from a validator without the field;
+  `shielded_pool_freezes` lists the pools a validator freezes
+  (`ShieldedPoolFreeze`), `None` when it reports none.
 
 ### Bytes are allowed; JSON is not
 
@@ -140,6 +152,12 @@ transparent address for any network and reports which one via `network()` (a
 `zcash_protocol` `NetworkType`) and the script form via `script_type()`. The
 primitive states what the address *is*; whether that network is the one a query
 should act on is the consumer's policy, not the address's invariant.
+
+`parse_zcash_address` reads an address string of any kind from a client. Use it
+instead of `ZcashAddress`'s own parser, which Base58-decodes a string of any
+length in quadratic time: megabytes hold a thread for minutes to hours. It
+refuses a string longer than `MAX_NON_UNIFIED_ADDRESS_LEN` (128) that is not a
+Unified Address, and otherwise answers as that parser does.
 
 `Height::checked_add` / `checked_sub` are checked, not wrapping. Prefer
 expressing an invariant in the type over asserting it at a call site — the
@@ -259,6 +277,44 @@ belong to whichever backend writes them, so a second backend can choose its own
 without this crate having already decided; a backend maps to and from its own
 tags at its persistence boundary.
 
+## PQ transparent outputs (NU8, ZIP 273 draft)
+
+A v7 transaction has two transparent output lists, and each has its own type,
+so a legacy list cannot hold a PQ lock:
+
+| type | is |
+|---|---|
+| `TransparentOutput` | a legacy output: a value and a `Script` |
+| `PqOutput` | a PQ output: a value and a `PqLock` (format, scheme, 32-byte commitment); it has no script |
+| `TransparentCoin` | either, for an outpoint whose kind is not known from context |
+| `TransparentLock` | what a reported `Utxo` is locked to: `Script` or `Pq` |
+| `PqKey` / `CoinKey` | what an index keys PQ coins, or coins of either kind, by |
+| `PqLookupAddress` / `CoinAddress` | the string a user gives or sees for a PQ key, or for either kind |
+
+Both lists share one outpoint space: PQ output `j` of a transaction with `k`
+legacy outputs is outpoint `k + j`. A compact transaction carries that index
+on each `CompactPqOutput`, since a read without the legacy outputs could not
+tell it. `InputList` says which input list spent an outpoint.
+
+```rust
+use zaino_primitives::types::{Network, PqLookupAddress};
+
+// Request input: refused unless it is a PQ lookup address of this network.
+let address = PqLookupAddress::parse(text, Network::Mainnet)?;
+let key = address.key();           // what the indexes hold coins under
+let shown = address.as_str();      // the canonical spelling, whatever was given
+```
+
+`PqLookupAddress::parse_reported` reads an address a validator wrote, on
+whichever network its prefix names. A lookup address names format 0 only;
+`lock()` is the lock of the coins it names.
+
+`Transaction::v7` holds what only a v7 transaction has: `ValuePoolDeltas`
+and, for a coinbase, its `CoinbaseBundle`. `V7Data::fee_paid` is the explicit
+fee, and refuses a positive fee delta. `PoolFilter::with_pq_transparent`
+selects the PQ lists of a compact read; the legacy transparent selection does
+not.
+
 ## The work quantity family
 
 Three quantities share the proof-of-work unit and are not interchangeable:
@@ -377,10 +433,13 @@ serves it — each states its choice and pins it with a test.
 
 ## The network kind and a regtest schedule
 
-`Network` is the kind alone (`Mainnet`, `PubTestnet`, `Regtest`): activation
-heights are the validator's facts, adopted at spawn, so a configured value
-cannot carry them. `ActivationHeights` is the schedule a regtest is launched
-with, or that a fixture chain is its own. Both derive `Serialize` /
+`Network` is the kind alone (`Mainnet`, `PubTestnet`, `ConfiguredTestnet`,
+`Regtest`): activation heights are the validator's facts, adopted at spawn,
+so a configured value cannot carry them. `ConfiguredTestnet` is a testnet
+with its own schedule that shares the Public Testnet's genesis and address
+encoding. `ActivationHeights` is the schedule a regtest is launched
+with, or that a fixture chain is its own; it has one height per upgrade
+through `NU8`. Both derive `Serialize` /
 `Deserialize` under the `serde` feature (off by default), and under `zebra`
 gain the named conversions `Network::from_zebra`, `ActivationHeights::to_zebra`
 and `to_regtest_network`.
@@ -403,6 +462,11 @@ if !is_unspendable(script) {
     set.apply_added_output(&outpoint, value, &commitment_address(script))?; // and apply_removed_output
 }
 ```
+
+A PQ coin (ZIP 273) is always counted, under an entry of its own: 78 bytes
+(`canonical_pq_entry`: outpoint, value, format, scheme, commitment) hashed
+under `TXOUT_SET_PQ_DOMAIN_TAG`, through `apply_added_pq_output` and
+`apply_removed_pq_output`.
 
 ## Zebra conversions: feature `zebra`
 

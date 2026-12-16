@@ -133,6 +133,7 @@ pub(crate) fn network_name(network: Network) -> &'static str {
     match network {
         Network::Mainnet => "mainnet",
         Network::PubTestnet => "testnet",
+        Network::ConfiguredTestnet => "configured-testnet",
         Network::Regtest => "regtest",
     }
 }

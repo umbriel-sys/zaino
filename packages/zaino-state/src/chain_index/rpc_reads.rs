@@ -343,7 +343,10 @@ impl<V: ChainIndexSourcePorts + ServiceSource> ChainIndexRpcExt
                 addresses.iter().cloned().map(String::from).collect()
             }
         };
-        types::checked_addresses(&zebra_rpc::client::GetAddressBalanceRequest::new(addresses))?;
+        types::checked_addresses(
+            &zebra_rpc::client::GetAddressBalanceRequest::new(addresses),
+            &self.network,
+        )?;
         let snapshot = self.snapshot_nonfinalized_state();
         Ok(self.reads(&snapshot).address_deltas(params).await?)
     }

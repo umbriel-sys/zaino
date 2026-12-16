@@ -34,7 +34,7 @@ pub use backend::{
 pub use error::{
     CommitError, FlushError, FootprintError, OpenError, Part, ReadError, RefreshError, VerifyError,
 };
-pub use overlay::{Overlay, RebaseError};
+pub use overlay::{Overlay, Rows};
 pub use rules::{
     check_commit, check_key, check_keys, check_shape, check_specs, is_empty_range, ranged,
     CommitState, KeyState,

@@ -27,5 +27,6 @@ crate = "zainod"
 kind = "feature"
 description = """
 `[chain_head] poll_interval_ms` sets how often the validator's tip is polled \
-when it pushes no new blocks (`kind = "zcash_rpc"`; default 1000, zero \
-refused). The `zebra` kind now pushes each block, with no polling."""
+(default 1000, zero refused). The `zebra` kind now pushes each block as it \
+arrives, and the poll stays as a backup; `zcash_rpc` follows by the poll \
+alone."""

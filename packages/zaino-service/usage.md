@@ -67,11 +67,11 @@ by ChainView. Built on top:
 | Read | Path |
 | --- | --- |
 | `block_header(at)` | composed from the indexed block (header, Sapling root, chainwork) as zebrad composes it, genesis's all-zero parent named; the validator fills holes through ChainView |
-| `block_deltas(hash)` | composed from the indexed block and `previous_outputs`, with its chainwork where the store has built it; the validator's `getblockdeltas` where prevouts are not local |
-| `spent_info(outpoint)` | `Spend::Mined` from the spend index (I-09 and the head); else `Spend::Mempool` from the mempool coherent with the snapshot (`MempoolIncoherent` if only a mempool for another tip holds a spender); else the validator, `NotServed` if it lacks the method |
+| `block_deltas(hash)` | composed from the indexed block and `previous_outputs`, PQ inputs and outputs in lists of their own under their lookup addresses, with its chainwork where the store has built it; the validator's `getblockdeltas` where prevouts are not local |
+| `spent_info(outpoint)` | the spending input's position in its list and the list (`input_list`: a PQ coin is spent by a PQ input): `Spend::Mined` from the spend index (I-09 and the head); else `Spend::Mempool` from the mempool coherent with the snapshot (`MempoolIncoherent` if only a mempool for another tip holds a spender); else the validator, `NotServed` if it lacks the method |
 | `txout_set_info()` | I-11 and the head; `NotServed` without them, ChainView's `Building` while the store has not reached the window, a fault if the head's set failed |
 | `transaction(txid, verbosity, block)` | the validator's `getrawtransaction` answer (`TransactionAnswer::Raw` bytes or the `Object`) for a transaction Zaino's state knows: one ChainView places (best chain, side chain, or a hole), or one the tip-agnostic mempool set lists, unadmitted ones included; raw bytes the mempool holds are served from it. `None` otherwise, whatever the validator would answer. With `block`, only a transaction ChainView places in that block. Its height is `transaction_status`'s to give |
-| `address_utxos(addresses, page)` | ChainView's page and the tip it describes |
+| `address_utxos(addresses, page)` | ChainView's page and the tip it describes; like every address read it takes `CoinAddress`es, legacy or PQ lookup |
 | `address_txids(addresses, start, end)` | ChainView's, over zebrad's `build_height_range`: an absent start is genesis, an absent or zero end the tip, both clamp to the snapshot's tip; a start above the end is `ServiceError::InvalidRange` (zebrad's message) |
 | `address_deltas(request)` | ChainView's, over the same range rule (the single-address form reads the whole chain); with `chain_info`, the range's bounding blocks |
 | `raw_block_header(at)` | the header ChainView finds, encoded: Zaino's own where it holds the block, the validator's block's otherwise |
@@ -80,7 +80,7 @@ by ChainView. Built on top:
 | `block_hash(index)` | Zaino's headers; `index` from genesis, or from the tip when negative (`-1` is the tip), as zebrad reads it |
 | `block_hashes(low, high)` | Zaino's headers: the blocks whose own time is in `[low, high)`, by time then hash. A median-time search brackets the heights (the drift rule per network); selected by `nTime`, since zcashd's logical times are not indexed, so a transport refuses `logicalTimes` |
 | `history_proof(block, tip)` | the ZIP 221 proof that `block` is in the tree `tip`'s header commits to (the tip's epoch, through the block before it; the snapshot's tip when `None`), from the history tree (C6): the leaf, its sibling at each level and the tree's peaks. `None` if either is off the best chain; `InvalidParameter` if the block is not below the tip, is in an earlier epoch, or the tip commits to no tree; ChainView's `NotServed` without the index |
-| `blockchain_info`, `node_info`, `peer_info`, `network_info`, `ping`, `mining_info`, `difficulty_at_tip`, `network_sol_ps`, `standard_fee`, `tx_out`, `send_raw_transaction` | the validator |
+| `blockchain_info`, `node_info`, `peer_info`, `network_info`, `ping`, `mining_info`, `difficulty_at_tip`, `network_sol_ps`, `standard_fee`, `tx_out`, `mempool_verbose`, `send_raw_transaction` | the validator |
 
 The mempool reads (D6-02) never ask the validator:
 
@@ -105,7 +105,9 @@ outputs is still served, empty, at its index (lightwalletd's
 `schedule_at(upgrades, tip)` reads a validator's schedule against a tip:
 Sapling's activation, the branch in force and the next upgrade, disabled
 upgrades skipped. `GetLightdInfo` reports them; an unscheduled one is absent,
-never a made-up height.
+never a made-up height. Where several upgrades share a height, the latest
+one reached is in force and the earliest one pending is next, in whatever
+order the validator lists them.
 
 A difficulty is computed as zcashd's `GetDifficulty` computes it, against the
 network's proof-of-work limit. A transaction larger than a block is refused

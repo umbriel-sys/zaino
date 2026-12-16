@@ -2,7 +2,9 @@
 //!
 //! The set is zcashd's (D-70): every unspent transparent output except those
 //! `is_unspendable` names, never the genesis coinbase's (consensus makes them
-//! unspendable). The fold keeps the `TxOutSetAccumulator` and, per
+//! unspendable). From NU8 it also holds every unspent PQ coin, each under
+//! its own entry (`txout_commitment`): a PQ coin has no script, so none is
+//! excluded. The fold keeps the `TxOutSetAccumulator` and, per
 //! transaction still holding counted outputs, how many remain (D-69); the
 //! count's 0 ↔ non-zero transitions step `transactions`. Counts persist as
 //! `txid ‖ remaining` rows: a change deletes the old row and inserts the new,
@@ -63,7 +65,8 @@ const CHUNK: NonZeroUsize = match NonZeroUsize::new(1 << 20) {
 /// The schema: totals per height, counts per transaction.
 pub const SCHEMA: Schema = Schema::new(
     NAME,
-    1,
+    // 2: PQ coins are counted, so a format-1 store's totals are another set's
+    2,
     &[
         NamespaceLayout::sequence(ACCUMULATOR, &TOTALS),
         REMAINING_ROWS,
@@ -171,29 +174,30 @@ impl Index for TxOutSet {
                     &commitment_address(script),
                 )?;
                 touch(outpoint.txid, &remaining);
-                match remaining.get(&outpoint.txid).copied() {
-                    Some(1) => {
-                        remaining.remove(&outpoint.txid);
-                        accumulator.transactions = accumulator
-                            .transactions
-                            .checked_sub(1)
-                            .ok_or_else(|| FoldError::continuity(NAME, "transactions underflow"))?;
-                    }
-                    Some(count) => {
-                        remaining.insert(outpoint.txid, count.saturating_sub(1));
-                    }
-                    None => {
-                        return Err(FoldError::continuity(
-                            NAME,
-                            format!(
-                                "spend of {}:{} which holds no counted output",
-                                outpoint.txid, outpoint.index
-                            ),
-                        ))
-                    }
-                }
+                release(&mut remaining, &mut accumulator, outpoint)?;
+            }
+            // every PQ coin is counted: it has no script to be unspendable by
+            let pq_prevouts = tx.resolved_pq_prevouts(NAME)?;
+            for (input, prevout) in compact.pq_inputs.iter().zip(pq_prevouts) {
+                let outpoint = Outpoint {
+                    txid: input.prev_txid,
+                    index: input.prev_index,
+                };
+                accumulator.apply_removed_pq_output(&outpoint, prevout)?;
+                touch(outpoint.txid, &remaining);
+                release(&mut remaining, &mut accumulator, outpoint)?;
             }
             let mut created: u32 = 0;
+            for pq in &compact.pq_outputs {
+                let outpoint = Outpoint {
+                    txid: compact.txid,
+                    index: pq.index,
+                };
+                accumulator.apply_added_pq_output(&outpoint, &pq.output)?;
+                created = created
+                    .checked_add(1)
+                    .ok_or_else(|| FoldError::continuity(NAME, "output count overflow"))?;
+            }
             for (index, output) in (0u32..).zip(&compact.transparent_outputs) {
                 let script = output.script.as_bytes();
                 if is_unspendable(script) {
@@ -266,6 +270,41 @@ impl Index for TxOutSet {
                 remaining,
             },
         })
+    }
+}
+
+/// One counted output of `outpoint`'s transaction leaves the set: its count
+/// falls, and at zero the transaction leaves `transactions`.
+fn release(
+    remaining: &mut imbl::HashMap<TransactionId, u32>,
+    accumulator: &mut TxOutSetAccumulator,
+    outpoint: Outpoint,
+) -> Result<(), FoldError> {
+    match remaining.get(&outpoint.txid).copied() {
+        Some(1) => {
+            remaining.remove(&outpoint.txid);
+            accumulator.transactions = accumulator
+                .transactions
+                .checked_sub(1)
+                .ok_or_else(|| FoldError::continuity(NAME, "transactions underflow"))?;
+            Ok(())
+        }
+        Some(count) => {
+            // a held count is at least 1; 1 is the arm above
+            let left = count.checked_sub(1).filter(|left| *left > 0);
+            let left = left.ok_or_else(|| {
+                FoldError::continuity(NAME, format!("a zero count held for {}", outpoint.txid))
+            })?;
+            remaining.insert(outpoint.txid, left);
+            Ok(())
+        }
+        None => Err(FoldError::continuity(
+            NAME,
+            format!(
+                "spend of {}:{} which holds no counted output",
+                outpoint.txid, outpoint.index
+            ),
+        )),
     }
 }
 
@@ -577,13 +616,13 @@ mod tests {
         ));
     }
 
-    /// The schema digest every `tx_out_set_1` directory carries.
+    /// The schema digest every `tx_out_set_2` directory carries.
     #[test]
     fn the_schema_digest_is_golden() {
         const GOLDEN: [u8; 32] = [
-            0xe3, 0xce, 0xc4, 0x93, 0x06, 0xe7, 0x06, 0xe5, 0x75, 0x2c, 0xd2, 0x62, 0x9d, 0x78,
-            0xd9, 0x81, 0x86, 0x83, 0x19, 0xad, 0x10, 0xb3, 0x59, 0x5f, 0x90, 0x25, 0x2b, 0x00,
-            0xf3, 0x9f, 0x86, 0x36,
+            0xc8, 0xba, 0x05, 0x50, 0xc9, 0xa0, 0xa8, 0xe1, 0xd7, 0xde, 0xe5, 0x7c, 0x73, 0x2f,
+            0xbe, 0xd1, 0x9d, 0x28, 0x5a, 0xf7, 0x26, 0xbf, 0xfb, 0x6f, 0x8a, 0x1b, 0x39, 0x88,
+            0x6e, 0xb5, 0x03, 0x35,
         ];
         let digest = SCHEMA.digest().expect("declared");
         assert_eq!(
@@ -592,7 +631,7 @@ mod tests {
             "{:02x?}",
             digest.as_bytes()
         );
-        assert_eq!(SCHEMA.dir_name(), "tx_out_set_1");
+        assert_eq!(SCHEMA.dir_name(), "tx_out_set_2");
     }
 
     /// Every declaration is valid, the key at the width `key` writes.

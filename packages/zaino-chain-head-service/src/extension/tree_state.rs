@@ -13,10 +13,10 @@ use zaino_primitives::types::{BlockRef, Height, PoolFrontier, ShieldedPool, Subt
 use zaino_source::{OneShotGetSubtreeRoots, OneShotGetTreestateByHash};
 
 use super::folded::Folded;
-use super::{below, due_for_rebase, failed, inputs, Enabled, Failure, Slot};
+use super::{below, due_for_rebase, inputs, kept, Enabled, Failure};
 use crate::snapshot::PersistentSnapshot;
 
-const NAME: &str = "tree_state";
+pub(super) const NAME: &str = "tree_state";
 
 type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -102,7 +102,7 @@ pub(crate) struct Ports {
 
 #[derive(Debug, Clone)]
 pub(crate) struct TreeState {
-    folded: Folded<Index>,
+    pub(super) folded: Folded<Index>,
 }
 
 impl TreeState {
@@ -162,11 +162,11 @@ impl TreeState {
         limit: u64,
     ) -> Result<Vec<SubtreeRoot>, Failure> {
         let tip = graph.tip().hash();
-        let view = self
+        let overlay = self
             .folded
-            .view(&tip)
+            .overlay(&tip)
             .ok_or_else(|| Failure(format!("no view of the tip {tip}")))?;
-        Ok(tree_state::Reader::new(&view.overlay)
+        Ok(tree_state::Reader::new(overlay)
             .subtree_roots(pool, start, limit)
             .map_err(|error| Failure::of("subtree roots", error))?
             .into_iter()
@@ -236,15 +236,11 @@ fn seed_state(root: BlockRef, frontiers: [PoolFrontier; 3]) -> tree_state::State
 pub(crate) async fn advance(
     enabled: &Enabled,
     ports: &Ports,
-    previous: Option<&Slot<TreeState>>,
+    previous: Option<&TreeState>,
     graph: &PersistentSnapshot,
-    root: &Result<BlockRef, Failure>,
-) -> Slot<TreeState> {
-    let root = match root {
-        Ok(root) => *root,
-        Err(failure) => return failed(NAME, failure.clone()),
-    };
-    let seed = |root: BlockRef| async move {
+    root: BlockRef,
+) -> Result<TreeState, Failure> {
+    let seed = || async move {
         ports
             .seed
             .frontiers_at(root)
@@ -252,32 +248,22 @@ pub(crate) async fn advance(
             .map(|frontiers| seed_state(root, frontiers))
             .map_err(|error| Failure::of("frontiers at the root", error))
     };
-    let mut built = match previous {
-        Some(Slot::Built(built)) if built.folded.under_trunk(graph) => {
-            let mut built = built.clone();
-            if due_for_rebase(built.folded.root(), root) {
-                let state = match seed(root).await {
-                    Ok(state) => state,
-                    Err(failure) => return failed(NAME, failure),
-                };
-                let above = inputs::above(graph, root);
-                built = match built.folded.rebased(root, state, &above) {
-                    Ok(folded) => TreeState { folded },
-                    Err(failure) => return failed(NAME, failure),
-                };
-            }
-            built
-        }
-        _ => match seed(root)
-            .await
-            .and_then(|state| Folded::seeded(root, state))
-        {
-            Ok(folded) => TreeState { folded },
-            Err(failure) => return failed(NAME, failure),
+    let mut built = match previous.filter(|built| built.folded.under_trunk(graph)) {
+        Some(built) if due_for_rebase(built.folded.root(), root) => match seed().await {
+            Ok(state) => TreeState {
+                folded: built
+                    .folded
+                    .rebased(root, state, &inputs::above(graph, root))?,
+            },
+            Err(failure) => kept(NAME, &failure, built),
+        },
+        Some(built) => built.clone(),
+        None => TreeState {
+            folded: Folded::seeded(root, seed().await?)?,
         },
     };
-    match built.catch_up(enabled, ports, graph).await {
-        Ok(()) => Slot::Built(built),
-        Err(failure) => failed(NAME, failure),
-    }
+    built.catch_up(enabled, ports, graph).await?;
+    Ok(TreeState {
+        folded: built.folded.settled(enabled, graph).await?,
+    })
 }

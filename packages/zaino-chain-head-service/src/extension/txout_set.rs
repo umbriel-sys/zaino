@@ -1,10 +1,12 @@
 //! `txout_set`: I-11 over the window, seeded with the finalised set at the
 //! root. Each transaction's remaining count is fetched below the root the
 //! first time the window spends one of its outputs; folding in block order,
-//! that first spend is the only moment the store's current count equals the
-//! count at the root.
+//! nothing spent from it before, so the store's count is the same wherever
+//! the store's tip sits between the root and that block's parent. The set is
+//! read through the fold's state alone, so its rows are not held.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use zaino_indexes::tx_out_set::{self, TxOutSet as Index};
 use zaino_primitives::txout_commitment::TxOutSetAccumulator;
@@ -12,10 +14,10 @@ use zaino_primitives::types::{BlockRef, TransactionId};
 
 use super::folded::Folded;
 use super::transactions::Transactions;
-use super::{below, due_for_rebase, failed, inputs, Enabled, Failure, Slot};
+use super::{below, due_for_rebase, inputs, kept, Enabled, Failure};
 use crate::snapshot::PersistentSnapshot;
 
-const NAME: &str = "txout_set";
+pub(super) const NAME: &str = "txout_set";
 
 /// What this extension drives below the root.
 #[derive(Clone)]
@@ -27,7 +29,7 @@ pub(crate) struct Ports {
 
 #[derive(Debug, Clone)]
 pub(crate) struct TxOutSet {
-    folded: Folded<Index>,
+    pub(super) folded: Folded<Index>,
 }
 
 impl TxOutSet {
@@ -57,23 +59,13 @@ impl TxOutSet {
             .map(|view| view.state.accumulator)
     }
 
-    async fn seeded(root: BlockRef, ports: &Ports) -> Result<Self, Failure> {
-        let accumulator = ports
-            .accumulator
-            .accumulator_at(root)
-            .await
-            .map_err(|error| Failure::of("accumulator at the root", error))?;
-        let folded = Folded::seeded(root, seed_state(root, accumulator))?;
-        Ok(Self { folded })
-    }
-
     async fn catch_up(
         &mut self,
         enabled: &Enabled,
         ports: &Ports,
         graph: &PersistentSnapshot,
         transactions: &Transactions,
-    ) -> Result<(), Failure> {
+    ) -> Result<(), Stopped> {
         let root = self.folded.root();
         for block in inputs::above(graph, root) {
             if self.folded.has(&block.hash()) || !self.folded.has(&block.parent_hash) {
@@ -81,7 +73,7 @@ impl TxOutSet {
             }
             let parent = block.parent_hash;
             let locate = |outpoint: &zaino_primitives::types::Outpoint| {
-                transactions.locate(&parent, outpoint.txid)
+                transactions.locate(graph, inputs::parent_of(&block), outpoint.txid)
             };
             let as_of = inputs::below_as_of(enabled, root);
             let prevouts =
@@ -96,12 +88,18 @@ impl TxOutSet {
                 .filter(|txid| !state.remaining.contains_key(txid))
                 .collect();
             if !unknown.is_empty() {
-                let counts = ports
+                let remaining = ports
                     .remaining
                     .remaining_outputs(root, &unknown)
                     .await
                     .map_err(|error| Failure::of("remaining outputs below the root", error))?;
-                for (txid, count) in unknown.into_iter().zip(counts) {
+                if !descends(graph, block.reference, remaining.as_of) {
+                    return Err(Stopped::Ahead {
+                        as_of: remaining.as_of,
+                        block: block.reference,
+                    });
+                }
+                for (txid, count) in unknown.into_iter().zip(remaining.counts) {
                     if let Some(count) = count {
                         state.remaining.insert(txid, count);
                     }
@@ -131,6 +129,16 @@ impl TxOutSet {
     }
 }
 
+/// Whether the retained `block` descends from `ancestor`. A block below the
+/// window is final, so every retained block descends from it.
+fn descends(graph: &PersistentSnapshot, block: BlockRef, ancestor: BlockRef) -> bool {
+    ancestor.height < block.height
+        && (ancestor.height < graph.lowest_retained_height()
+            || graph
+                .ancestor_at(&block.hash, ancestor.height)
+                .is_some_and(|held| held.reference == ancestor))
+}
+
 /// The state at the root: the finalised set, and no counts yet (fetched on
 /// first spend).
 fn seed_state(root: BlockRef, accumulator: TxOutSetAccumulator) -> tx_out_set::State {
@@ -144,49 +152,114 @@ fn seed_state(root: BlockRef, accumulator: TxOutSetAccumulator) -> tx_out_set::S
 pub(crate) async fn advance(
     enabled: &Enabled,
     ports: &Ports,
-    previous: Option<&Slot<TxOutSet>>,
+    previous: Option<&TxOutSet>,
     graph: &PersistentSnapshot,
-    root: &Result<BlockRef, Failure>,
+    root: BlockRef,
     transactions: Option<&Transactions>,
-) -> Slot<TxOutSet> {
-    let root = match root {
-        Ok(root) => *root,
-        Err(failure) => return failed(NAME, failure.clone()),
+) -> Result<TxOutSet, Failure> {
+    let transactions = transactions.ok_or_else(|| {
+        Failure("needs the transactions extension, which is not built".to_owned())
+    })?;
+    let Some(built) = previous.filter(|built| built.folded.under_trunk(graph)) else {
+        return seeded(enabled, ports, graph, root, transactions).await;
     };
-    let Some(transactions) = transactions else {
-        return failed(
-            NAME,
-            Failure("needs the transactions extension, which is not built".to_owned()),
-        );
-    };
-    let mut built = match previous {
-        Some(Slot::Built(built)) if built.folded.under_trunk(graph) => {
-            let mut built = built.clone();
-            if due_for_rebase(built.folded.root(), root) {
-                let accumulator = match ports.accumulator.accumulator_at(root).await {
-                    Ok(accumulator) => accumulator,
-                    Err(error) => {
-                        return failed(NAME, Failure::of("accumulator at the root", error))
-                    }
-                };
-                let above = inputs::above(graph, root);
-                built = match built
-                    .folded
-                    .rebased(root, seed_state(root, accumulator), &above)
-                {
-                    Ok(folded) => TxOutSet { folded },
-                    Err(failure) => return failed(NAME, failure),
-                };
-            }
-            built
-        }
-        _ => match TxOutSet::seeded(root, ports).await {
-            Ok(built) => built,
-            Err(failure) => return failed(NAME, failure),
+    let mut built = match due_for_rebase(built.folded.root(), root) {
+        false => built.clone(),
+        true => match accumulator(root, ports).await {
+            Ok(accumulator) => TxOutSet {
+                folded: built.folded.rebased(
+                    root,
+                    seed_state(root, accumulator),
+                    &inputs::above(graph, root),
+                )?,
+            },
+            Err(failure) => kept(NAME, &failure, built),
         },
     };
-    match built.catch_up(enabled, ports, graph, transactions).await {
-        Ok(()) => Slot::Built(built),
-        Err(failure) => failed(NAME, failure),
+    built.catch_up(enabled, ports, graph, transactions).await?;
+    Ok(built)
+}
+
+/// How often a seed starts over where the set's index is past the root.
+const SEED_ATTEMPTS: usize = 3;
+/// How long each waits for the store's tip to reach that index, and how often
+/// it looks.
+const TIP_WAIT: Duration = Duration::from_secs(1);
+const TIP_POLL: Duration = Duration::from_millis(10);
+
+/// The set seeded at `root` and caught up. The store commits a block to one
+/// index at a time, so the set's can be past the store's tip, and its counts
+/// then include the first blocks to fold: the seed starts over at that block
+/// once the store's tip has reached it.
+async fn seeded(
+    enabled: &Enabled,
+    ports: &Ports,
+    graph: &PersistentSnapshot,
+    root: BlockRef,
+    transactions: &Transactions,
+) -> Result<TxOutSet, Failure> {
+    let mut root = root;
+    let mut attempt = 1usize;
+    loop {
+        let state = seed_state(root, accumulator(root, ports).await?);
+        let mut built = TxOutSet {
+            folded: Folded::state_only(root, state)?,
+        };
+        let ahead = match built.catch_up(enabled, ports, graph, transactions).await {
+            Ok(()) => return Ok(built),
+            Err(Stopped::Ahead { as_of, .. }) if attempt < SEED_ATTEMPTS => as_of,
+            Err(stopped) => return Err(stopped.into()),
+        };
+        attempt = attempt.saturating_add(1);
+        let reached = async {
+            while enabled
+                .store_tip()
+                .is_none_or(|tip| tip.height < ahead.height)
+            {
+                tokio::time::sleep(TIP_POLL).await;
+            }
+        };
+        tokio::time::timeout(TIP_WAIT, reached).await.map_err(|_| {
+            Failure(format!(
+                "the store's tip did not reach its set's, {ahead:?}"
+            ))
+        })?;
+        root = super::root_of(graph, enabled.store_tip())?;
     }
+}
+
+/// Why a catch-up stopped.
+enum Stopped {
+    /// The counts are after `as_of`, which `block`, the next to fold, does not
+    /// descend from: they may include what it spends.
+    Ahead {
+        as_of: BlockRef,
+        block: BlockRef,
+    },
+    Failed(Failure),
+}
+
+impl From<Failure> for Stopped {
+    fn from(failure: Failure) -> Self {
+        Self::Failed(failure)
+    }
+}
+
+impl From<Stopped> for Failure {
+    fn from(stopped: Stopped) -> Self {
+        match stopped {
+            Stopped::Ahead { as_of, block } => Self(format!(
+                "remaining outputs below the root: counted after {as_of:?}, which {block:?} does not descend from"
+            )),
+            Stopped::Failed(failure) => failure,
+        }
+    }
+}
+
+async fn accumulator(root: BlockRef, ports: &Ports) -> Result<TxOutSetAccumulator, Failure> {
+    ports
+        .accumulator
+        .accumulator_at(root)
+        .await
+        .map_err(|error| Failure::of("accumulator at the root", error))
 }

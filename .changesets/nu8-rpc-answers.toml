@@ -1,0 +1,57 @@
+[[changes]]
+crate = "zainod"
+kind = "fix"
+description = """
+`getblocksubsidy` always lists `fundingstreams`, as an empty list when no \
+direct funding stream is active: from NU8 on Mainnet. It was left out, and \
+mining pool software reads it unconditionally. zebrad 8.0.0 and Zakura \
+1.10.0 list it."""
+
+[[changes]]
+crate = "zainod"
+kind = "feature"
+description = """
+`getblockchaininfo` carries `shieldedPoolFreezes` where the validator \
+reports it: the shielded pools zebrad 8.0.0 is set to freeze, and from what \
+height."""
+
+[[changes]]
+crate = "zainod"
+kind = "fix"
+description = """
+`difficulty` and `verificationprogress` are served exactly as the validator \
+reports them. They could be one floating-point step off, in the last digit."""
+
+[[changes]]
+crate = "zaino-source-zcash-rpc"
+kind = "fix"
+description = """
+A float in the validator's JSON is read exactly (`serde_json`'s \
+`float_roundtrip`). `getblockchaininfo`'s `shieldedPoolFreezes` is read."""
+
+[[changes]]
+crate = "zaino-address"
+kind = "fix"
+description = """
+`z_validate_address` echoes a Sapling address as sent, as zebrad does. An \
+all-uppercase one came back in lowercase."""
+
+[[changes]]
+crate = "zaino-primitives"
+kind = "breaking"
+description = """
+`BlockchainInfo::shielded_pool_freezes` and `ShieldedPoolFreeze`: the \
+shielded pools the validator freezes."""
+migration = "Set `shielded_pool_freezes: None` where a `BlockchainInfo` is built by hand."
+
+[[changes]]
+crate = "zaino-source-mock"
+kind = "internal"
+description = "Reports no shielded pool freezes, as a zebrad with none set."
+
+[[changes]]
+crate = "zaino-source-zebra"
+kind = "internal"
+description = """
+The read state names no shielded pool freezes: they are zebrad's \
+configuration. `ZebraValidator` answers `getblockchaininfo` over JSON-RPC."""

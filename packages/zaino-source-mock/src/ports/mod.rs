@@ -7,8 +7,10 @@ mod info;
 mod ledger;
 mod mempool;
 mod outputs;
+mod pq;
 mod trees;
 mod tx_objects;
+mod v7_pools;
 
 pub(crate) use ledger::address_of;
 use zaino_source::{FailureMode, NonDomainError, QueryError};

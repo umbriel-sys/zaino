@@ -1,0 +1,7 @@
+[[changes]]
+crate = "zainod"
+kind = "fix"
+description = """
+`getrawtransaction` for a transaction Zaino does not know answers −5 \
+`Transaction not found in mempool or best chain`, as zebrad and Zakura word \
+it. It used the legacy node's wording."""

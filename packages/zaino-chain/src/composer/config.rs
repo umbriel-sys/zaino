@@ -79,12 +79,13 @@ pub struct ChainViewConfig {
     /// what it has actually seen.
     pub chunk_budget_bytes: usize,
 
-    /// The most rows of address history (receives and spends) one local
-    /// address query reads, across the store and the window; past it the
-    /// query is refused before more is held (K-01).
+    /// The most one local address query holds, across the store and the
+    /// window; past it the query is refused (K-01). UTXOs count the unspent
+    /// outputs, txids the transactions, and deltas the rows; a balance holds
+    /// only totals. The history read for them may be any length.
     ///
     /// Above [`zaino_source::MAX_ADDRESS_QUERY_RESULTS`], the result cap
-    /// zebrad applies, because a result row can cost several history rows.
+    /// zebrad applies, because a delta's transaction can have several rows.
     /// Default 400,000.
     pub max_address_scan_rows: usize,
 

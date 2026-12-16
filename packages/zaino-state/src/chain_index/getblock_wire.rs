@@ -101,9 +101,9 @@ pub(crate) fn block_to_wire(block: &BlockVerbose) -> Result<GetBlock> {
     object.insert(
         "trees".into(),
         json!({
-            "sapling": { "size": u64::from(block.tree_sizes.sapling) },
-            "orchard": { "size": u64::from(block.tree_sizes.orchard) },
-            "ironwood": { "size": u64::from(block.tree_sizes.ironwood) },
+            "sapling": { "size": u64::from(block.tree_sizes.sapling.unwrap_or_default()) },
+            "orchard": { "size": u64::from(block.tree_sizes.orchard.unwrap_or_default()) },
+            "ironwood": { "size": u64::from(block.tree_sizes.ironwood.unwrap_or_default()) },
         }),
     );
     insert_hex_option(

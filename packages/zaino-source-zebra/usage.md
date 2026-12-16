@@ -51,6 +51,22 @@ parameters on mainnet and testnet, adopted wholesale on regtest, refused on
 a consensus branch this build does not know), launches the read-state
 syncer and waits until it holds zebra's tip, by hash.
 
+`connect` refuses the `ConfiguredTestnet` kind, which has no zebra network,
+with an error naming the JSON-RPC backend.
+
+An NU8 chain is read from zebra's state as any other. Blocks carry their v7
+data and PQ lists (`zaino_primitives::zebra`). The address ports take PQ
+lookup strings beside legacy addresses and answer as zebrad's address
+methods do: both indexes read at one best chain tip, balances summed,
+transactions and unspent outputs merged in chain order, a lookup string of a
+scheme no upgrade defines naming no coin. `get_block_deltas` lists each
+transaction's PQ inputs and outputs under their lookup addresses.
+
+`verify_network` is the same verification without a runtime network, for a
+backend that reads no zebra state. It also checks a `ConfiguredTestnet`,
+whose schedule is the validator's as a regtest's is. On the Public Testnet
+the NU8 height checked is the one zebra compiles, ZIP 280's (4,726,000).
+
 Neither wait is open-ended. `connect` fails with the cause when zebra serves
 no tip within five minutes, or when the state sits behind zebra's tip for
 five minutes without advancing (the usual cause is an unreachable indexer
@@ -232,15 +248,21 @@ this path disagreed on the same upgrade.
 ### Zebra database version
 
 The adapter opens the state database format its `zebra-state` crate was
-built for — format **29** (`state/v29/<network>`) with zebra-state 17, the
-zebrad 7.1.0 crates. It is a read-only secondary: it never creates or
+built for — format **30** (`state/v30/<network>`) with zebra-state 22, the
+zebrad 8.0.0 crates. It is a read-only secondary: it never creates or
 migrates a database, it only follows the primary zebrad owns. So zebrad must
 be at least the matching release **and must already have run once** to
-migrate its state (zebrad 7 moves a compatible v28 state into `state/v29`
-automatically). Pointed at a directory holding only an older format, the
+migrate its state (zebrad 8 upgrades a v29 state to `state/v30`, one way). Pointed at a directory holding only an older format, the
 adapter fails at open rather than serving stale data. Keep a copy of the
 previous format directory if a zebrad rollback may be needed; a newer format
 cannot be read by an older zebrad.
+
+### `preciousblock` is not followed
+
+zebrad's `preciousblock` makes it prefer one of several equal-work tips.
+zebra's syncer streams new blocks, not that choice, so the read state can stay
+on the other tip until the next block decides between them. The JSON-RPC
+backend asks zebrad for its tip and follows the choice.
 
 ### Address queries match zebrad 7's limits
 

@@ -1,0 +1,21 @@
+# Standalone dev-tooling crate: its own workspace (not a member of the root one),
+# so it is neither test code nor a production crate and builds into neither.
+# It serves a node's JSON-RPC with the chain cut at a moving tip.
+[package]
+name = "replay"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# Own workspace root -> isolated resolution, independent of the production tree.
+[workspace]
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+clap = { version = "4.0", features = ["derive"] }
+reqwest = { version = "0.13", default-features = false }
+serde_json = "1.0"
+tokio = { version = "1.38", features = ["macros", "net", "rt-multi-thread", "time"] }

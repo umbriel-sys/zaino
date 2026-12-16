@@ -1,0 +1,50 @@
+[[changes]]
+crate = "zainod"
+kind = "feature"
+description = """
+`getrawmempool true` is served: the validator's verbose listing of its own \
+mempool, in zebrad's fields. Without `verbose` the txids are Zaino's own \
+mempool's, as before; the two can differ for a moment."""
+
+[[changes]]
+crate = "zaino-source"
+kind = "breaking"
+description = """
+New port `GetMempoolVerbose` (`OneShotGetMempoolVerbose`): the validator's \
+verbose mempool listing read whole, with `GetMempoolVerboseError`."""
+migration = "Implement `OneShotGetMempoolVerbose` on a source handed to `zaino-service`."
+
+[[changes]]
+crate = "zaino-primitives"
+kind = "feature"
+description = """
+`types::rpc::MempoolEntryVerbose`: one entry of the verbose `getrawmempool`."""
+
+[[changes]]
+crate = "zaino-service"
+kind = "breaking"
+description = """
+`ServiceSnapshot::mempool_verbose` passes the validator's verbose mempool \
+listing through; `ServiceSource` requires `OneShotGetMempoolVerbose`."""
+migration = "Implement `OneShotGetMempoolVerbose` on the source."
+
+[[changes]]
+crate = "zaino-source-zcash-rpc"
+kind = "feature"
+description = """
+`ZcashRpcAdapter` implements `OneShotGetMempoolVerbose`, reading every field \
+of `getrawmempool true`."""
+
+[[changes]]
+crate = "zaino-source-zebra"
+kind = "feature"
+description = """
+`ZebraValidator` implements `OneShotGetMempoolVerbose`, over JSON-RPC as its \
+other mempool ports are."""
+
+[[changes]]
+crate = "zaino-source-mock"
+kind = "feature"
+description = """
+`MockChain` implements `OneShotGetMempoolVerbose` as zebrad answers it, and \
+`contract::mempool` holds the listing to the other mempool ports."""

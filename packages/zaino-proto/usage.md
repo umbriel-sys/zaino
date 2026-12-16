@@ -20,7 +20,12 @@ package; the generated code names `proto::service::{BlockRange, BlockId}`.
 ## The vendored protocol
 
 `lightwallet-protocol/` is a `git subtree` of
-<https://github.com/zcash/lightwallet-protocol>, at upstream tag v0.6.0.
+<https://github.com/zcash/lightwallet-protocol>, last pulled at upstream tag
+v0.6.0. Its files are those of tag v0.7.0, copied over the subtree unchanged,
+which adds PQ transparent data (`CompactTx.pqVin` = 10, `pqVout` = 11,
+`CompactPqTxOut`, `PoolType.PQ_TRANSPARENT` = 5, `PqOutputData`,
+`GetAddressUtxosReply.pq` = 7, `LightdInfo.pqTransparentSupport` = 19 and
+`pqCompactSupport` = 20).
 `proto/compact_formats.proto` and `proto/service.proto` are symlinks into it.
 It is vendored because Zaino is a server and upstream publishes the `.proto`
 files, not Rust server bindings. The generated Rust is checked in under
@@ -66,6 +71,13 @@ Pass the filter the block was read under. Both forms follow the same rules:
   every transaction instead: what a single-block read serves.
 - `fee` is the domain fee. An unknown fee, or one over the wire's `u32`, is
   left unset (`0`), never saturated (D-60 (c)).
+- A transaction's PQ inputs and outputs go out as `pqVin` and `pqVout`,
+  each output with its index in the outpoint space (`pq_output_to_wire`).
+  The domain filter decides whether they were read:
+  `PoolTypeFilter::includes_pq_transparent` maps to
+  `PoolFilter::with_pq_transparent`, a pool of its own that `TRANSPARENT`
+  does not select and the default (shielded pools) leaves out.
+  `prune_compact_block` treats them the same way.
 - Under `PoolFilter::nullifiers_only`, tree sizes are zero, because the
   protocol's nullifier responses include none. Every other block carries its
   real sizes.

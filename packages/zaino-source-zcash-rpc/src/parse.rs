@@ -28,13 +28,15 @@ use incrementalmerkletree::frontier::CommitmentTree;
 use zaino_primitives::types::{
     rpc::{
         BlockDelta, BlockDeltas, BlockHeaderVerbose, BlockSubsidy, ChainTip, ChainTipStatus,
-        FundingStream, InputDelta, LocalAddress, LockboxStream, MiningInfo, NetworkEntry,
-        NetworkInfo, NodeInfo, OutputDelta, PeerInfo, SpentInfo, StandardFee, TxOut,
+        FundingStream, InputDelta, LocalAddress, LockboxStream, MempoolEntryVerbose, MiningInfo,
+        NetworkEntry, NetworkInfo, NodeInfo, OutputDelta, PeerInfo, PqInputDelta, PqOutputDelta,
+        SpentInfo, StandardFee, TxOut,
     },
     AbsoluteChainWork, AddressBalance, AddressDelta, BlockCommitments, BlockConfirmations,
-    BlockHash, BlockchainInfo, CompactDifficulty, ConsensusBranchId, ConsensusBranchIds, Height,
-    MerkleRoot, Network, NetworkUpgradeInfo, NetworkUpgradeStatus, Script, SignedZatoshis,
-    SubtreeRoot, TransactionId, TransparentAddress, TransparentAddressError, TreeRoot,
+    BlockHash, BlockchainInfo, CoinAddress, CompactDifficulty, ConsensusBranchId,
+    ConsensusBranchIds, Height, InputList, MerkleRoot, Network, NetworkUpgradeInfo,
+    NetworkUpgradeStatus, PqLookupAddress, Script, ShieldedPoolFreeze, SignedZatoshis, SubtreeRoot,
+    TransactionId, TransparentAddress, TransparentAddressError, TransparentLock, TreeRoot,
     TreeRootInfo, TreeRoots, TreeSize, TreeSizeOutOfRange, Treestate, TxConfirmations, Utxo,
     ValuePoolBalance, Zatoshis, ZatoshisFlowSum,
 };
@@ -755,9 +757,22 @@ pub(crate) fn parse_spent_info(value: &serde_json::Value) -> Result<Option<Spent
     if value.is_null() {
         return Ok(None);
     }
+    // `inputList` names the PQ list where the spender is a PQ input, and is
+    // absent for a legacy one
+    let input_list = match opt_field(value, "inputList").map(as_str).transpose()? {
+        None => InputList::Legacy,
+        Some("pqvin") => InputList::Pq,
+        Some(other) => {
+            return Err(ParseError::UnexpectedType {
+                expected: "`pqvin` as inputList",
+                got: other.to_owned(),
+            })
+        }
+    };
     Ok(Some(SpentInfo {
         txid: as_txid(field(value, "txid")?)?,
         index: as_u32(field(value, "index")?)?,
+        input_list,
         height: as_height(field(value, "height")?)?,
     }))
 }
@@ -779,6 +794,42 @@ pub(crate) fn parse_address_balance(
     })
 }
 
+/// A coin's address as a validator reports it: a legacy address, else a PQ
+/// lookup address. A string that is neither fails as the legacy address it
+/// is not.
+pub(crate) fn coin_address(value: &serde_json::Value) -> Result<CoinAddress, ParseError> {
+    let text = as_str(value)?;
+    match TransparentAddress::try_new(text) {
+        Ok(address) => Ok(CoinAddress::Legacy(address)),
+        Err(not_legacy) => PqLookupAddress::parse_reported(text)
+            .map(CoinAddress::Pq)
+            .map_err(|_| not_legacy.into()),
+    }
+}
+
+/// A PQ lookup address as a validator reports it.
+fn pq_lookup(value: &serde_json::Value) -> Result<PqLookupAddress, ParseError> {
+    let text = as_str(value)?;
+    PqLookupAddress::parse_reported(text).map_err(|_| ParseError::UnexpectedType {
+        expected: "a PQ lookup address",
+        got: text.chars().take(64).collect(),
+    })
+}
+
+/// What a `getaddressutxos` entry is locked to: its script, or for a PQ coin
+/// (reported under its lookup address with an empty script) the lock the
+/// address names.
+fn utxo_lock(address: &CoinAddress, script: Vec<u8>) -> Result<TransparentLock, ParseError> {
+    match address {
+        CoinAddress::Legacy(_) => Ok(TransparentLock::Script(Script::new(script))),
+        CoinAddress::Pq(lookup) if script.is_empty() => Ok(TransparentLock::Pq(lookup.lock())),
+        CoinAddress::Pq(_) => Err(ParseError::UnexpectedType {
+            expected: "an empty script for a PQ coin",
+            got: format!("{} script bytes", script.len()),
+        }),
+    }
+}
+
 /// Parse a `getaddressdeltas` response.
 pub(crate) fn parse_address_deltas(
     value: &serde_json::Value,
@@ -792,7 +843,7 @@ pub(crate) fn parse_address_deltas(
                 txid: as_txid(field(d, "txid")?)?,
                 index: as_u32(field(d, "index")?)?,
                 height: as_height(field(d, "height")?)?,
-                address: TransparentAddress::try_new(as_str(field(d, "address")?)?)?,
+                address: coin_address(field(d, "address")?)?,
                 // the legacy full node emits `blockindex`; a validator that does not is
                 // reported as not knowing it rather than as position zero.
                 block_index: match opt_field(d, "blockindex") {
@@ -809,14 +860,14 @@ pub(crate) fn parse_address_utxos(value: &serde_json::Value) -> Result<Vec<Utxo>
     as_array(value)?
         .iter()
         .map(|u| {
+            let address = coin_address(field(u, "address")?)?;
+            let script = hex::decode(as_str(field(u, "script")?)?)
+                .map_err(|e| ParseError::Hex(e.to_string()))?;
             Ok(Utxo {
-                address: TransparentAddress::try_new(as_str(field(u, "address")?)?)?,
+                lock: utxo_lock(&address, script)?,
+                address,
                 txid: as_txid(field(u, "txid")?)?,
                 output_index: as_u32(field(u, "outputIndex")?)?,
-                script: Script::new(
-                    hex::decode(as_str(field(u, "script")?)?)
-                        .map_err(|e| ParseError::Hex(e.to_string()))?,
-                ),
                 satoshis: Zatoshis::new(as_u64(field(u, "satoshis")?)?)
                     .map_err(|e| ParseError::Amount(e.to_string()))?,
                 height: as_height(field(u, "height")?)?,
@@ -895,6 +946,40 @@ pub(crate) fn parse_mempool_metadata(
                 // acts on, and a validator that omits the timestamp is still
                 // giving a usable answer.
                 entry_time: opt_field(meta, "time").map(as_i64).transpose()?,
+            })
+        })
+        .collect()
+}
+
+/// Parse a `getrawmempool verbose` response whole, for serving: every field
+/// of every entry, as zebrad and Zakura write them (`fee` and `modifiedfee`
+/// in ZEC, `descendantfees` in zatoshis).
+pub(crate) fn parse_mempool_verbose(
+    value: &serde_json::Value,
+) -> Result<Vec<MempoolEntryVerbose>, ParseError> {
+    let entries = value
+        .as_object()
+        .ok_or_else(|| ParseError::unexpected("object", value))?;
+    enforce_listing_cap("verbose", entries.len())?;
+
+    entries
+        .iter()
+        .map(|(txid_hex, entry)| {
+            Ok(MempoolEntryVerbose {
+                txid: as_txid(&serde_json::Value::String(txid_hex.clone()))?,
+                size: as_u64(field(entry, "size")?)?,
+                fee: zec_to_zatoshis(as_f64(field(entry, "fee")?)?)?,
+                modified_fee: zec_to_zatoshis(as_f64(field(entry, "modifiedfee")?)?)?,
+                time: as_i64(field(entry, "time")?)?,
+                height: as_height(field(entry, "height")?)?,
+                descendant_count: as_u64(field(entry, "descendantcount")?)?,
+                descendant_size: as_u64(field(entry, "descendantsize")?)?,
+                descendant_fees: Zatoshis::new(as_u64(field(entry, "descendantfees")?)?)
+                    .map_err(|e| ParseError::Amount(e.to_string()))?,
+                depends: as_array(field(entry, "depends")?)?
+                    .iter()
+                    .map(as_txid)
+                    .collect::<Result<_, _>>()?,
             })
         })
         .collect()
@@ -1086,6 +1171,18 @@ pub(crate) fn parse_blockchain_info(
         commitments: as_u64(field(value, "commitments")?)?,
         chain_supply: parse_value_pool(field(value, "chainSupply")?)?,
         value_pools: parse_optional_list(value, "valuePools", parse_value_pool)?,
+        nsm_value_balance: opt_field(value, "nsmValueBalance")
+            .map(parse_value_pool)
+            .transpose()?,
+        nsm_value_balance_zat: opt_field(value, "nsmValueBalanceZat")
+            .map(|zats| {
+                SignedZatoshis::try_new(as_i64(zats)?)
+                    .map_err(|e| ParseError::Amount(e.to_string()))
+            })
+            .transpose()?,
+        shielded_pool_freezes: opt_field(value, "shieldedPoolFreezes")
+            .map(parse_shielded_pool_freezes)
+            .transpose()?,
         upgrades: parse_upgrades(opt_field(value, "upgrades"))?,
         consensus: ConsensusBranchIds {
             chain_tip: parse_branch_id(field(consensus, "chaintip")?)?,
@@ -1117,6 +1214,24 @@ fn parse_value_pool(value: &serde_json::Value) -> Result<ValuePoolBalance, Parse
             .transpose()
             .map_err(|e| ParseError::Amount(e.to_string()))?,
     })
+}
+
+/// Parse `shieldedPoolFreezes`, an object keyed by pool name.
+fn parse_shielded_pool_freezes(
+    value: &serde_json::Value,
+) -> Result<Vec<ShieldedPoolFreeze>, ParseError> {
+    value
+        .as_object()
+        .ok_or_else(|| ParseError::unexpected("object", value))?
+        .iter()
+        .map(|(pool, freeze)| {
+            Ok(ShieldedPoolFreeze {
+                pool: pool.clone(),
+                height: as_height(field(freeze, "height")?)?,
+                source: as_str(field(freeze, "source")?)?.to_owned(),
+            })
+        })
+        .collect()
 }
 
 /// Parse the network upgrade schedule, keyed on disk by consensus branch id.
@@ -1159,14 +1274,17 @@ fn parse_upgrades(
 ///
 /// Absent means the pool is not active at this block, which is a size of zero
 /// rather than unknown — a pool with no activation has committed no notes.
-fn pool_tree_size(trees: Option<&serde_json::Value>, pool: &str) -> Result<TreeSize, ParseError> {
+fn pool_tree_size(
+    trees: Option<&serde_json::Value>,
+    pool: &str,
+) -> Result<Option<TreeSize>, ParseError> {
     let Some(size) = trees
         .and_then(|t| t.get(pool))
         .and_then(|p| opt_field(p, "size"))
     else {
-        return Ok(TreeSize::ZERO);
+        return Ok(None);
     };
-    Ok(TreeSize::try_from(as_u64(size)?)?)
+    Ok(Some(TreeSize::try_from(as_u64(size)?)?))
 }
 
 /// A deserialised tree's `usize` note count, as a [`TreeSize`].
@@ -1219,6 +1337,25 @@ pub(crate) fn parse_block_deltas(value: &serde_json::Value) -> Result<BlockDelta
                         index: as_u32(field(o, "index")?)?,
                     })
                 })?,
+                // Zaino's own shape (no validator serves the method past NU8)
+                pq_inputs: parse_optional_list(d, "pqinputs", |i| {
+                    Ok(PqInputDelta {
+                        address: pq_lookup(field(i, "address")?)?,
+                        satoshis: SignedZatoshis::try_new(as_i64(field(i, "satoshis")?)?)
+                            .map_err(|e| ParseError::Amount(e.to_string()))?,
+                        index: as_u32(field(i, "index")?)?,
+                        prev_txid: as_txid(field(i, "prevtxid")?)?,
+                        prev_output: as_u32(field(i, "prevout")?)?,
+                    })
+                })?,
+                pq_outputs: parse_optional_list(d, "pqoutputs", |o| {
+                    Ok(PqOutputDelta {
+                        address: pq_lookup(field(o, "address")?)?,
+                        satoshis: Zatoshis::new(as_u64(field(o, "satoshis")?)?)
+                            .map_err(|e| ParseError::Amount(e.to_string()))?,
+                        index: as_u32(field(o, "index")?)?,
+                    })
+                })?,
             })
         })?,
     })
@@ -1228,6 +1365,60 @@ pub(crate) fn parse_block_deltas(value: &serde_json::Value) -> Result<BlockDelta
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// A float is the one nearest the validator's text, to the last bit:
+    /// Testnet difficulties at 4,727,361 and 4,734,000, and the largest
+    /// amount below the supply, which is read to the zatoshi.
+    #[test]
+    fn floats_are_read_exactly() {
+        let read = |text: &str| {
+            let value = serde_json::from_str(text).expect("a JSON number");
+            as_f64(&value).expect("a float")
+        };
+        for text in [
+            "29455.532808169446",
+            "3793.5972866026004",
+            "20999999.99999999",
+        ] {
+            let exact: f64 = text.parse().expect("a float");
+            assert_eq!(read(text).to_bits(), exact.to_bits(), "{text}");
+        }
+        let largest = zec_to_zatoshis(read("20999999.99999999")).expect("in range");
+        assert_eq!(u64::from(largest), 2_099_999_999_999_999);
+    }
+
+    /// A PQ coin is reported under its lookup address with an empty script,
+    /// and is read as the lock the address names; a legacy coin keeps its
+    /// script; a PQ coin with a script, or an address of neither kind, is
+    /// refused.
+    #[test]
+    fn utxos_of_both_kinds_parse() {
+        let key = zaino_primitives::types::PqKey {
+            scheme: 1,
+            commitment: [3; 32],
+        };
+        let lookup = PqLookupAddress::from_key(key, Network::Mainnet).expect("encodes");
+        let legacy = "t1Hsc1LR8yKnbbe3twRp88p6vFfC5t7DLbs";
+        let entry = |address: &str, script: &str| {
+            json!([{
+                "address": address, "txid": "11".repeat(32), "outputIndex": 2,
+                "script": script, "satoshis": 7, "height": 9,
+            }])
+        };
+
+        let pq = parse_address_utxos(&entry(lookup.as_str(), "")).expect("PQ coin parses");
+        assert_eq!(pq[0].address, CoinAddress::Pq(lookup.clone()));
+        assert_eq!(pq[0].lock, TransparentLock::Pq(lookup.lock()));
+
+        let coin = parse_address_utxos(&entry(legacy, "76a9")).expect("legacy coin parses");
+        assert_eq!(
+            coin[0].lock,
+            TransparentLock::Script(Script::new(vec![0x76, 0xa9]))
+        );
+
+        assert!(parse_address_utxos(&entry(lookup.as_str(), "76a9")).is_err());
+        assert!(parse_address_utxos(&entry("neither", "")).is_err());
+    }
 
     /// Pins zebrad's `getstandardfee` shape: integer zatoshis under
     /// `standard_fee`, and the estimator `version`.
@@ -1396,8 +1587,15 @@ mod tests {
         let max = u64::from(u32::MAX);
         assert_eq!(
             pool_tree_size(Some(&trees(max)), "sapling").expect("u32::MAX fits"),
-            TreeSize::from(u32::MAX)
+            Some(TreeSize::from(u32::MAX))
         );
+        // a pool the validator left out is not a pool of size zero
+        let listed = |trees: Option<&serde_json::Value>, pool| {
+            pool_tree_size(trees, pool).expect("in range")
+        };
+        assert_eq!(listed(Some(&trees(0)), "ironwood"), None);
+        assert_eq!(listed(Some(&trees(0)), "sapling"), Some(TreeSize::ZERO));
+        assert_eq!(listed(None, "sapling"), None);
 
         let full = 1_u64 << 32;
         assert!(matches!(
@@ -1644,9 +1842,26 @@ mod tests {
                 { "id": "orchard", "chainValueZat": 4u64, "monitored": true },
                 { "id": "ironwood", "chainValueZat": 5u64, "monitored": true },
             ],
+            "nsmValueBalance": { "id": "nsm", "chainValueZat": 6u64, "monitored": true },
+            "nsmValueBalanceZat": -7,
+            "shieldedPoolFreezes": {
+                "sapling": { "height": 4_000_000, "source": "configured" },
+            },
             "consensus": { "chaintip": "00000000", "nextblock": "00000000" },
         }))
         .expect("a well-formed getblockchaininfo parses");
+
+        assert_eq!(
+            info.shielded_pool_freezes,
+            Some(vec![ShieldedPoolFreeze {
+                pool: "sapling".to_owned(),
+                height: Height::try_from(4_000_000).expect("in range"),
+                source: "configured".to_owned(),
+            }])
+        );
+        let nsm = info.nsm_value_balance.as_ref().expect("the NSM entry");
+        assert_eq!((nsm.id.as_str(), u64::from(nsm.chain_value)), ("nsm", 6));
+        assert_eq!(info.nsm_value_balance_zat.map(i64::from), Some(-7));
 
         assert_eq!(
             info.value_pools
@@ -1787,6 +2002,60 @@ mod tests {
         .expect("a getblockchaininfo without pools parses");
 
         assert!(info.value_pools.is_empty());
+        assert_eq!(info.nsm_value_balance, None);
+    }
+
+    /// The whole verbose entry, in the fields and units Zakura `d38a60ec1`
+    /// answered with for a PQ funding on a regtest (zebrad's): fees in ZEC
+    /// but `descendantfees` in zatoshis. The dependent entry is built here.
+    #[test]
+    fn verbose_mempool_is_read_whole() {
+        let parent = "e70a3e3234fc55f1956fc5ea4f3f26905b9bf2c3d8077f4a814fbfaa5824f03b";
+        let value = json!({
+            parent: {
+                "depends": [], "descendantcount": 2, "descendantfees": 280_000,
+                "descendantsize": 8_090, "fee": 0.0001, "height": 107,
+                "modifiedfee": 0.0001, "size": 172, "time": 1_796_894_035i64,
+            },
+            ASYMMETRIC_HEX: {
+                "depends": [parent], "descendantcount": 1, "descendantfees": 270_000,
+                "descendantsize": 7_918, "fee": 0.0027, "height": 107,
+                "modifiedfee": 0.0027, "size": 7_918, "time": 1_796_894_036i64,
+            },
+        });
+        let entries = parse_mempool_verbose(&value).expect("parses");
+        let funding = entries
+            .iter()
+            .find(|entry| entry.txid.to_string() == parent)
+            .expect("listed");
+        assert_eq!(
+            (
+                funding.size,
+                u64::from(funding.fee),
+                u64::from(funding.modified_fee)
+            ),
+            (172, 10_000, 10_000)
+        );
+        assert_eq!(
+            (funding.time, u32::from(funding.height)),
+            (1_796_894_035, 107)
+        );
+        assert_eq!(
+            (funding.descendant_count, funding.descendant_size),
+            (2, 8_090)
+        );
+        assert_eq!(u64::from(funding.descendant_fees), 280_000);
+        assert!(funding.depends.is_empty());
+        let spend = entries.iter().find(|entry| entry.txid != funding.txid);
+        assert_eq!(spend.expect("listed").depends, vec![funding.txid]);
+
+        // a missing field is an error, never a default
+        let mut short = value;
+        short[parent]
+            .as_object_mut()
+            .expect("an entry")
+            .remove("fee");
+        assert!(parse_mempool_verbose(&short).is_err());
     }
 
     /// The verbose listing carries far more per entry than Zaino reads. Only

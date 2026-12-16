@@ -1,0 +1,83 @@
+[[changes]]
+crate = "zainod"
+kind = "feature"
+description = """
+`network = "ConfiguredTestnet"`: a test network that shares the public \
+testnet's genesis and addresses but has its own activation schedule, taken \
+from the validator. It needs `validator.kind = "zcash_rpc"` and keeps its own \
+store directory (`configured-testnet`)."""
+
+[[changes]]
+crate = "zainod"
+kind = "feature"
+description = """
+The NU8 consensus branch (`42e13092`) is known. On the public testnet NU8 is \
+verified at ZIP 280's height, 4,726,000."""
+
+[[changes]]
+crate = "zaino-primitives"
+kind = "breaking"
+description = """
+`Network` gains `ConfiguredTestnet`. `Network::from_zebra` answers it for a \
+zebra testnet that is neither the default one nor a regtest, where it \
+answered `PubTestnet`."""
+migration = """
+Handle `Network::ConfiguredTestnet` in exhaustive matches: Testnet address \
+encoding and parameters, no compiled schedule."""
+
+[[changes]]
+crate = "zaino-consensus"
+kind = "feature"
+description = """
+`branch_id::NU8` (ZIP 280)."""
+
+[[changes]]
+crate = "zaino-source-zebra"
+kind = "feature"
+description = """
+`verify_network` verifies a validator's schedule without constructing a zebra \
+network, and checks a `ConfiguredTestnet`. On the public testnet an NU8 \
+height is checked against the one zebra compiles (ZIP 280's, 4,726,000)."""
+
+[[changes]]
+crate = "zaino-source-zebra"
+kind = "breaking"
+description = """
+`ZebraValidator::connect` refuses the `ConfiguredTestnet` kind, with an \
+error naming the JSON-RPC backend. `adopt_network` refuses \
+`ConfiguredTestnet`, which has no zebra network."""
+migration = """
+Use the JSON-RPC backend for a configured testnet. Call `verify_network` \
+where only the check is needed."""
+
+[[changes]]
+crate = "zaino-encoding"
+kind = "feature"
+description = """
+v5 and v6 transactions under the NU8 consensus branch decode, with Orchard \
+and Ironwood active."""
+
+[[changes]]
+crate = "zaino-indexes"
+kind = "feature"
+description = """
+The history tree folds NU8 blocks, with the node version of NU6.3 and NU7."""
+
+[[changes]]
+crate = "zaino-chain-store-service"
+kind = "feature"
+description = """
+A `ConfiguredTestnet` store lives under `configured-testnet`."""
+
+[[changes]]
+crate = "zaino-service"
+kind = "feature"
+description = """
+`ConfiguredTestnet` uses the Testnet proof-of-work limit and time rule."""
+
+[[changes]]
+crate = "zaino-source-mock"
+kind = "feature"
+description = """
+`Upgrade::Nu8` can be scheduled, and behaviour that starts at NU7 holds under \
+later upgrades."""

@@ -1,6 +1,6 @@
 [package]
 name = "zaino-persistence"
-version = "0.1.0"
+version = "0.2.0-rc.1"
 edition.workspace = true
 authors.workspace = true
 repository.workspace = true
@@ -17,6 +17,7 @@ thiserror.workspace = true
 proptest = { workspace = true, optional = true }
 imbl.workspace = true
 serde = { workspace = true, features = ["derive"], optional = true }
+bytes.workspace = true
 
 [features]
 # `in_memory` backend + `conformance` (the suite every backend runs)

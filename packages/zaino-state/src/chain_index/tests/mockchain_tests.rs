@@ -245,10 +245,14 @@ async fn get_raw_transaction() {
                 .unwrap()
                 .unwrap();
             assert_eq!(transaction, expected);
-            // Genesis is pre-Overwinter; every later block is under NU6.2.
+            // Genesis is pre-Overwinter, block 1 under NU6, the rest NU6.2.
             assert_eq!(
                 branch_id,
-                (height > 0).then(|| Upgrade::Nu6_2.branch_id()),
+                match height {
+                    0 => None,
+                    1 => Some(Upgrade::Nu6.branch_id()),
+                    _ => Some(Upgrade::Nu6_2.branch_id()),
+                },
                 "height {height}"
             );
         }
@@ -660,6 +664,7 @@ fn filtered_deltas_request(
             .map(|address| {
                 zaino_primitives::types::TransparentAddress::try_new(address)
                     .expect("test address is a valid transparent address")
+                    .into()
             })
             .collect(),
         start,
@@ -1526,7 +1531,9 @@ async fn lightd_info_reports_the_schedule() {
     use zaino_source_mock::{Activations, BlockSpec, ChainBuilder, NodeFacts};
 
     const NU7_AT: u32 = CHAIN_TIP + 50;
-    let activations = Activations::default().at(Upgrade::Nu7, NU7_AT);
+    let activations = Activations::default()
+        .at(Upgrade::Nu6_3, 2)
+        .at(Upgrade::Nu7, NU7_AT);
     let blocks = (1..=CHAIN_TIP)
         .fold(
             ChainBuilder::with(NodeFacts::regtest(), activations.clone()),

@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
+use zaino_primitives::types::{Network, PqKey, PqLookupAddress};
 use zaino_rpc::{RpcClient, RpcClientConfig};
 use zaino_source::{GetAddressUtxosError, OneShotGetAddressUtxos, QueryError, UtxoPage};
 use zaino_source_zcash_rpc::{Quirks, ZcashRpcAdapter};
@@ -96,6 +97,39 @@ async fn the_nodes_network_is_asked() {
     assert!(
         matches!(answer, Ok(ref utxos) if utxos.is_empty()),
         "{answer:?}"
+    );
+    assert_eq!(
+        *calls.lock().expect("call log"),
+        ["getblockchaininfo", "getaddressutxos"]
+    );
+}
+
+/// A PQ lookup address is held to the same rule: the node is asked for one of
+/// its own network, and another network's is refused.
+#[tokio::test]
+async fn a_pq_address_is_checked_by_its_network() {
+    let (adapter, calls) = adapter(unchecked()).await;
+    let key = PqKey {
+        scheme: 1,
+        commitment: [3; 32],
+    };
+    let of = |network| {
+        let address = PqLookupAddress::from_key(key, network).expect("encodes");
+        vec![address.as_str().to_owned()]
+    };
+    let own = adapter
+        .get_address_utxos(of(Network::Regtest), UtxoPage::default())
+        .await;
+    assert!(matches!(own, Ok(ref utxos) if utxos.is_empty()), "{own:?}");
+    let foreign = adapter
+        .get_address_utxos(of(Network::Mainnet), UtxoPage::default())
+        .await;
+    assert!(
+        matches!(
+            foreign,
+            Err(QueryError::Domain(GetAddressUtxosError::InvalidAddress(_)))
+        ),
+        "{foreign:?}"
     );
     assert_eq!(
         *calls.lock().expect("call log"),

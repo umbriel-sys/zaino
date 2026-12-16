@@ -1,6 +1,6 @@
 # `zaino-address` — usage
 
-Zcash address classification. A leaf crate serving `validateaddress` and
+Zcash address classification, serving `validateaddress` and
 `z_validateaddress`.
 
 ## Why it is its own crate
@@ -9,16 +9,15 @@ Address classification is pure parsing over `zcash_address` / `zcash_keys` /
 `zcash_transparent` / `sapling-crypto`, with no chain access at all. That
 dependency set is substantial and nothing else in Zaino wants it.
 
-- Not `zaino-primitives`: that crate depends only on `thiserror`, and the whole
-  point of it is that everything can depend on it. Adding the address stack
-  there would put it in every crate in the workspace.
+- Not `zaino-primitives`: every crate depends on it, so the key and Sapling
+  crates classification needs would be in every crate in the workspace.
 - Not `zaino-state`: address classification is domain logic, and that crate
   is the legacy stack; it would force the zcash address stack on every crate
   that merely wants its configuration types.
 
-As a leaf below `zaino-state` it isolates the dependency, and it is the natural
-home for validating address *parameters* on `getaddressbalance`,
-`getaddressutxos` and `getaddressdeltas` when that work happens.
+It isolates that dependency. Its one Zaino dependency is `zaino-primitives`,
+whose `parse_zcash_address` reads the string: a string too long to be an
+address is refused before any Base58 decoding.
 
 ## Use
 

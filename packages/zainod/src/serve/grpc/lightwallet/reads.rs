@@ -12,8 +12,8 @@ use zaino_chain::{
 };
 use zaino_primitives::types::rpc::TransactionVerbosity;
 use zaino_primitives::types::{
-    BlockHash, Height, Network, PoolFilter, ShieldedPool, TransactionId, TransparentAddress,
-    Treestate, Utxo, Zatoshis,
+    BlockHash, CoinAddress, Height, Network, PoolFilter, ShieldedPool, TransactionId,
+    TransparentLock, Treestate, Utxo, Zatoshis,
 };
 use zaino_proto::compact::{
     compact_block_to_wire, compact_tx_to_wire, pool_filter_from_wire, whole_compact_block_to_wire,
@@ -25,7 +25,7 @@ use zaino_proto::proto::light_client::{
 use zaino_proto::proto::service::{
     Address, AddressList, Balance, BlockId, BlockRange, GetAddressUtxosArg, GetAddressUtxosReply,
     GetAddressUtxosReplyList, GetMempoolTxRequest, GetSubtreeRootsArg, LightdInfo, PingResponse,
-    RawTransaction, SendResponse, ShieldedProtocol, StandardFee, SubtreeRoot,
+    PqOutputData, RawTransaction, SendResponse, ShieldedProtocol, StandardFee, SubtreeRoot,
     TransparentAddressBlockFilter, TreeState, TxFilter,
 };
 use zaino_proto::proto::utils::{GetBlockRangeError, PoolTypeFilter, ValidatedBlockRangeRequest};
@@ -39,12 +39,9 @@ use super::Lightwallet;
 /// The most addresses one `GetAddressUtxos` request may carry.
 const UTXO_MAX_ADDRESSES: usize = 1000;
 
-/// The most distinct addresses one `GetTaddressBalanceStream` may send, as
-/// lightwalletd's `maxTaddrsPerRequest`.
+/// The most addresses one `GetTaddressBalanceStream` may send, repeats
+/// included, as lightwalletd's `maxTaddrsPerRequest`.
 const BALANCE_STREAM_MAX_ADDRESSES: usize = 10_000;
-
-/// zebrad's code for bytes that are not a transaction.
-const DESERIALIZATION_CODE: i32 = -22;
 
 /// A block named by a request.
 #[derive(Debug, Clone, Copy)]
@@ -53,26 +50,34 @@ enum Wanted {
     Height(u32),
 }
 
-/// The block a `BlockId` names: a 32-byte hash, else the height.
+/// The block a `BlockId` names: its hash where it has one, else its height.
+/// `None` for a hash that is not 32 bytes or a height past `u32`.
 fn wanted(block_id: BlockId) -> Option<Wanted> {
-    match <[u8; 32]>::try_from(block_id.hash) {
-        Ok(hash) => Some(Wanted::Hash(BlockHash::from(hash))),
-        Err(_) => u32::try_from(block_id.height).ok().map(Wanted::Height),
+    if block_id.hash.is_empty() {
+        return u32::try_from(block_id.height).ok().map(Wanted::Height);
     }
+    <[u8; 32]>::try_from(block_id.hash)
+        .ok()
+        .map(|hash| Wanted::Hash(BlockHash::from(hash)))
 }
 
 /// The pools a compact-block read serves: the requested ones, or for a
-/// nullifier read only their shielded nullifiers (D6-18).
+/// nullifier read only their shielded nullifiers (D6-18). A nullifier read
+/// ignores the transparent pools, so naming no other is naming none, which
+/// is every shielded pool.
 fn served_pools(requested: &PoolTypeFilter, nullifiers_only: bool) -> PoolFilter {
     let pools = pool_filter_from_wire(requested);
-    match nullifiers_only {
-        false => pools,
-        true => ShieldedPool::ALL
-            .into_iter()
-            .filter(|pool| pools.includes(*pool))
-            .fold(PoolFilter::none(), PoolFilter::with_pool)
-            .nullifiers_only(),
+    if !nullifiers_only {
+        return pools;
     }
+    let names_shielded = ShieldedPool::ALL
+        .into_iter()
+        .any(|pool| pools.includes(pool));
+    ShieldedPool::ALL
+        .into_iter()
+        .filter(|pool| !names_shielded || pools.includes(*pool))
+        .fold(PoolFilter::none(), PoolFilter::with_pool)
+        .nullifiers_only()
 }
 
 /// A range the tip does not reach, as lightwalletd words it.
@@ -90,13 +95,13 @@ fn range_request_status(error: GetBlockRangeError) -> tonic::Status {
             "Error: Start height out of range. Failed to convert to u32.",
         ),
         GetBlockRangeError::NoStartHeightProvided => {
-            tonic::Status::out_of_range("Error: No start height given")
+            tonic::Status::invalid_argument("Error: No start height given.")
         }
         GetBlockRangeError::EndHeightOutOfRange => {
             tonic::Status::out_of_range("Error: End height out of range. Failed to convert to u32.")
         }
         GetBlockRangeError::NoEndHeightProvided => {
-            tonic::Status::out_of_range("Error: No end height given.")
+            tonic::Status::invalid_argument("Error: No end height given.")
         }
         GetBlockRangeError::PoolTypeArgumentError(_) => invalid_pool_type(),
     }
@@ -108,13 +113,13 @@ fn invalid_pool_type() -> tonic::Status {
 
 /// The addresses of an address-index request, checked as zebrad checks
 /// them.
-fn checked_addresses(addresses: &[String]) -> Result<Vec<TransparentAddress>, Refusal> {
+fn checked_addresses(addresses: &[String]) -> Result<Vec<CoinAddress>, Refusal> {
     crate::serve::addresses::checked_addresses(addresses).map_err(Refusal::rejected_query)
 }
 
 /// A `GetTaddressTransactions` filter as lightwalletd reads it: a range and
 /// its start are required; an absent end is 0, which the range rule reads
-/// as the tip. The bounds are never swapped.
+/// as the tip. The bounds are never swapped: an inverted range is refused.
 fn taddress_filter(
     request: TransparentAddressBlockFilter,
 ) -> Result<(String, u32, u32), tonic::Status> {
@@ -138,6 +143,11 @@ fn taddress_filter(
         )?,
         None => 0,
     };
+    if end != 0 && start > end {
+        return Err(tonic::Status::invalid_argument(format!(
+            "Error: Start height [{start}] is above end height [{end}]."
+        )));
+    }
     Ok((request.address, start, end))
 }
 
@@ -187,17 +197,30 @@ fn utxo_reply(utxo: Utxo) -> Result<GetAddressUtxosReply, tonic::Status> {
         address,
         txid,
         output_index,
-        script,
+        lock,
         satoshis,
         height,
     } = utxo;
+    // a PQ coin has no script: its lock is `pq`, under its lookup address
+    let (script, pq) = match lock {
+        TransparentLock::Script(script) => (Vec::<u8>::from(script), None),
+        TransparentLock::Pq(lock) => (
+            Vec::new(),
+            Some(PqOutputData {
+                format: u32::from(lock.format),
+                scheme: u32::from(lock.scheme),
+                commitment: lock.commitment.to_vec(),
+            }),
+        ),
+    };
     Ok(GetAddressUtxosReply {
         address: String::from(address),
         txid: <[u8; 32]>::from(txid).to_vec(),
         index: i32::try_from(output_index).map_err(|_| {
             tonic::Status::unknown("Error: Index out of range. Failed to convert to i32.")
         })?,
-        script: Vec::<u8>::from(script),
+        script,
+        pq,
         value_zat: i64::try_from(u64::from(satoshis)).map_err(|_| {
             tonic::Status::unknown("Error: Satoshis out of range. Failed to convert to i64.")
         })?,
@@ -262,7 +285,7 @@ fn tree_state_reply(network: Network, treestate: Treestate) -> TreeState {
         // BIP 70's names: regtest is a test network
         network: match network {
             Network::Mainnet => "main",
-            Network::PubTestnet | Network::Regtest => "test",
+            Network::PubTestnet | Network::ConfiguredTestnet | Network::Regtest => "test",
         }
         .to_owned(),
         height: u64::from(u32::from(treestate.height)),
@@ -602,18 +625,20 @@ impl<S: ServiceSource> Lightwallet<S> {
 
     /// `SendTransaction`, as lightwalletd (#38): the quoted txid on success;
     /// a rejection is an OK reply carrying the validator's code and message;
-    /// unreachable is `UNAVAILABLE`.
+    /// unreachable is `UNAVAILABLE`; empty or larger than a block is a bad
+    /// request.
     pub(super) async fn send_transaction(
         &self,
         request: RawTransaction,
     ) -> Result<SendResponse, tonic::Status> {
-        // refused before the validator round trip, with zebrad's code
-        if let Err(error) = zaino_consensus::validate_raw_transaction_bytes(&request.data) {
-            return Ok(SendResponse {
-                error_code: DESERIALIZATION_CODE,
-                error_message: error.to_string(),
-            });
+        // refused before the validator round trip
+        if request.data.is_empty() {
+            return Err(tonic::Status::invalid_argument(
+                "Error: No transaction given.",
+            ));
         }
+        zaino_consensus::validate_raw_transaction_bytes(&request.data)
+            .map_err(|error| tonic::Status::invalid_argument(format!("Error: {error}.")))?;
         let sent = self
             .backend
             .service
@@ -643,7 +668,9 @@ impl<S: ServiceSource> Lightwallet<S> {
     }
 
     /// `GetTaddressTransactions` (and the deprecated `GetTaddressTxids`): the
-    /// ids and the transactions from one snapshot (#49).
+    /// ids and the transactions from one snapshot (#49). A range above the tip
+    /// holds nothing: the index read would clamp it to the tip's block, as
+    /// zebrad's `getaddresstxids` does.
     pub(super) async fn taddress_transactions(
         &self,
         request: TransparentAddressBlockFilter,
@@ -651,13 +678,16 @@ impl<S: ServiceSource> Lightwallet<S> {
         let (address, start, end) = taddress_filter(request)?;
         let chain = self.backend.service.chain_snapshot();
         let addresses = checked_addresses(&[address]).map_err(Refusal::status)?;
-        let txids = self
-            .backend
-            .service
-            .with_chain(chain.clone())
-            .address_txids(&addresses, Some(start), Some(end))
-            .await
-            .map_err(status::of_service)?;
+        let txids = if start > u32::from(chain.tip().height) {
+            Vec::new()
+        } else {
+            self.backend
+                .service
+                .with_chain(chain.clone())
+                .address_txids(&addresses, Some(start), Some(end))
+                .await
+                .map_err(status::of_service)?
+        };
         let service = self.clone();
         Ok(spawn_timed_stream(
             self.bounds(4),
@@ -674,11 +704,10 @@ impl<S: ServiceSource> Lightwallet<S> {
     }
 
     /// The balance of `addresses` at one snapshot.
-    async fn balance_of(&self, addresses: &[String]) -> Result<u64, tonic::Status> {
+    async fn balance_of(&self, addresses: &[CoinAddress]) -> Result<u64, tonic::Status> {
         let chain = self.backend.service.chain_snapshot();
-        let addresses = checked_addresses(addresses).map_err(Refusal::status)?;
         let balance = chain
-            .address_balance(&addresses)
+            .address_balance(addresses)
             .await
             .map_err(status::of_chain)?;
         Ok(u64::from(balance.balance))
@@ -689,11 +718,13 @@ impl<S: ServiceSource> Lightwallet<S> {
         &self,
         request: AddressList,
     ) -> Result<Balance, tonic::Status> {
-        balance_reply(self.balance_of(&request.addresses).await?)
+        let addresses = checked_addresses(&request.addresses).map_err(Refusal::status)?;
+        balance_reply(self.balance_of(&addresses).await?)
     }
 
-    /// `GetTaddressBalanceStream`: each address once, at most the limit, then
-    /// one query over one snapshot (Q-45, as lightwalletd).
+    /// `GetTaddressBalanceStream`: each address once, then one query over one
+    /// snapshot (Q-45). As lightwalletd, every address is checked and counted
+    /// as it arrives, so a client cannot have unchecked strings held.
     pub(super) async fn taddress_balance_stream(
         &self,
         mut request: impl Stream<Item = Result<Address, tonic::Status>> + Unpin,
@@ -701,22 +732,24 @@ impl<S: ServiceSource> Lightwallet<S> {
         let total = tokio::time::timeout(self.bounds(4).limit, async {
             let mut seen = HashSet::new();
             let mut addresses = Vec::new();
+            let mut left = BALANCE_STREAM_MAX_ADDRESSES;
             while let Some(address) = request.next().await {
                 let address = address
                     .map_err(|error| {
                         tonic::Status::unknown(format!("Failed to read from stream: {error}"))
                     })?
                     .address;
-                if !seen.insert(address.clone()) {
-                    continue;
-                }
-                if seen.len() > BALANCE_STREAM_MAX_ADDRESSES {
-                    return Err(tonic::Status::invalid_argument(format!(
+                left = left.checked_sub(1).ok_or_else(|| {
+                    tonic::Status::resource_exhausted(format!(
                         "Error: too many addresses in request: the maximum is \
                          {BALANCE_STREAM_MAX_ADDRESSES}."
-                    )));
+                    ))
+                })?;
+                for address in checked_addresses(&[address]).map_err(Refusal::status)? {
+                    if seen.insert(address.clone()) {
+                        addresses.push(address);
+                    }
                 }
-                addresses.push(address);
             }
             self.balance_of(&addresses).await
         })
@@ -730,30 +763,24 @@ impl<S: ServiceSource> Lightwallet<S> {
     }
 
     /// `GetMempoolTx`, as lightwalletd: no pools is the shielded ones, an
-    /// invalid pool is refused, and a transaction with nothing in them is
-    /// dropped (#44).
+    /// invalid pool or exclusion is refused before the stream opens, and a
+    /// transaction with nothing in the pools is dropped (#44).
     pub(super) fn mempool_tx(
         &self,
         request: GetMempoolTxRequest,
     ) -> Result<ChannelStream<CompactTx>, tonic::Status> {
-        let exclude = request.exclude_txid_suffixes;
         let pools = PoolTypeFilter::new_from_slice(&request.pool_types)
             .map(|filter| pool_filter_from_wire(&filter))
             .map_err(|_| invalid_pool_type())?;
-        let service = Arc::clone(&self.backend.service);
+        let entries = self
+            .backend
+            .service
+            .mempool_entries(&request.exclude_txid_suffixes)
+            .map_err(status::of_service)?;
         Ok(spawn_timed_stream(
             self.bounds(4),
             tonic::Status::internal("Error: get_mempool_tx gRPC request timed out"),
             |sender| async move {
-                let entries = match service.mempool_entries(&exclude) {
-                    Ok(entries) => entries,
-                    Err(error) => {
-                        if sender.send(Err(status::of_service(error))).await.is_err() {
-                            // the client went away: nobody to tell
-                        }
-                        return;
-                    }
-                };
                 for entry in entries {
                     // the entry's compact form, decoded once at ingest
                     let compact = entry.compact.clone().filtered(pools);
@@ -1002,7 +1029,11 @@ impl<S: ServiceSource> Lightwallet<S> {
             upgrade_height: schedule
                 .next_upgrade
                 .map_or(0, |upgrade| height(upgrade.activation_height)),
-            lightwallet_protocol_version: "v0.6.0".to_owned(),
+            lightwallet_protocol_version: "v0.7.0".to_owned(),
+            // the address methods take PQ lookup addresses, and the compact
+            // methods serve `pqVin` and `pqVout`
+            pq_transparent_support: true,
+            pq_compact_support: true,
         })
     }
 

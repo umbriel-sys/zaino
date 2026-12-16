@@ -199,6 +199,12 @@ impl Branch {
         self.blocks.get(usize::try_from(offset).ok()?)
     }
 
+    /// Its blocks above the fork, ascending.
+    #[cfg(feature = "transactions")]
+    pub(crate) fn blocks(&self) -> impl Iterator<Item = &Arc<ChainHeadBlock>> {
+        self.blocks.iter()
+    }
+
     /// How many blocks separate the tip from the fork.
     fn len(&self) -> u32 {
         u32::try_from(self.blocks.len()).unwrap_or(u32::MAX)
@@ -341,6 +347,36 @@ impl PersistentSnapshot {
     #[cfg(feature = "transactions")]
     pub(crate) fn branches(&self) -> &[Branch] {
         &self.branches
+    }
+
+    /// Every chain tip's hash: the trunk's first, then each branch's.
+    #[cfg(any(
+        feature = "transactions",
+        feature = "tree_state",
+        feature = "history_tree"
+    ))]
+    pub(crate) fn tips(&self) -> Vec<BlockHash> {
+        let branches = self.branches.iter().filter_map(|branch| branch.tip());
+        std::iter::once(&self.trunk.tip)
+            .chain(branches)
+            .map(|block| block.hash())
+            .collect()
+    }
+
+    /// The tip of the chain `block` is on: its branch's, else the trunk's,
+    /// which every block below the window is on.
+    #[cfg(feature = "transactions")]
+    pub(crate) fn tip_over(&self, block: BlockRef) -> BlockHash {
+        let branch = match self.trunk.holds(block) {
+            true => None,
+            false => self
+                .branches
+                .iter()
+                .find(|branch| branch.holds(&block.hash)),
+        };
+        branch
+            .and_then(Branch::tip)
+            .map_or_else(|| self.trunk.tip.hash(), |tip| tip.hash())
     }
 
     /// Retained blocks above `height`, parents before children: the trunk
@@ -688,6 +724,24 @@ impl ChainHeadTransparentHistoryService for PersistentSnapshot {
         crate::extension::built(&self.extensions.address_history, "transparent history")?
             .address_effects(self, query)
     }
+
+    #[cfg(feature = "address_history")]
+    fn address_page(
+        &self,
+        address: zaino_primitives::types::CoinKey,
+        start: Height,
+        end: Height,
+        rows: usize,
+    ) -> Result<
+        (
+            zaino_chain_head::transparent::ChainHeadAddressEffects,
+            Option<Height>,
+        ),
+        ChainHeadError,
+    > {
+        crate::extension::built(&self.extensions.address_history, "transparent history")?
+            .address_page(self, address, (start, end), rows)
+    }
 }
 
 impl zaino_chain_head::ChainHeadCompactBlockService for PersistentSnapshot {
@@ -830,7 +884,14 @@ impl ChainHeadTransactionService for PersistentSnapshot {
         let mut spenders: HashMap<Outpoint, SpenderLocation> = HashMap::new();
         for block in self.trunk.iter() {
             for (slot, transaction) in block.block.transactions().iter().enumerate() {
-                for (input_index, input) in (0u32..).zip(&transaction.transparent.inputs) {
+                let transparent = &transaction.transparent;
+                let legacy = (0u32..).zip(&transparent.inputs);
+                let pq = (0u32..).zip(&transparent.pq_inputs);
+                use zaino_primitives::types::InputList;
+                let inputs = legacy
+                    .map(|input| (InputList::Legacy, input))
+                    .chain(pq.map(|input| (InputList::Pq, input)));
+                for (list, (input_index, input)) in inputs {
                     spenders.insert(
                         Outpoint {
                             txid: input.prev_txid,
@@ -841,6 +902,7 @@ impl ChainHeadTransactionService for PersistentSnapshot {
                             txid: transaction.txid,
                             tx_index: tx_index(slot),
                             input_index,
+                            list,
                         },
                     );
                 }
