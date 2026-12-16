@@ -127,8 +127,6 @@ async fn lightwallet_over(chain: &MockChain, store: Store) -> Lightwallet<MockCh
         info: Arc::new(ServeInfo {
             network: Network::Regtest,
             build: BuildInfo::current(),
-            validator_build: "test-build".to_owned(),
-            validator_subversion: "/Test:1.0/".to_owned(),
             donation_address: Some("donate-here".to_owned()),
             stream_timeout: Duration::from_secs(30),
             stream_channel_size: 4,
@@ -186,14 +184,45 @@ async fn the_tip_and_the_daemons_facts_are_served() {
         "build_date is seconds since the epoch: {}",
         info.build_date
     );
-    assert_eq!(info.zcashd_build, "test-build");
-    assert_eq!(info.zcashd_subversion, "/Test:1.0/");
+    assert_eq!(info.zcashd_build, NodeFacts::regtest().build);
+    assert_eq!(info.zcashd_subversion, NodeFacts::regtest().subversion);
     assert_eq!(info.donation_address, "donate-here");
     assert!(info.taddr_support);
     assert_eq!(
         info.sapling_activation_height, 1,
         "regtest: every upgrade at 1"
     );
+}
+
+/// A validator upgraded while zainod runs is reported as it now is, not as
+/// it was at startup (zingolabs/zaino#314).
+#[tokio::test]
+async fn lightd_info_reports_the_validator_as_it_now_is() {
+    let chain = chain();
+    let rpc = lightwallet(&chain).await;
+    chain.set_node_version("v9.9.9", "/Zebra:9.9.9/");
+    let info = rpc
+        .get_lightd_info(request(Empty {}))
+        .await
+        .expect("answered")
+        .into_inner();
+    assert_eq!(info.zcashd_build, "v9.9.9");
+    assert_eq!(info.zcashd_subversion, "/Zebra:9.9.9/");
+}
+
+/// A validator that cannot say what it is fails GetLightdInfo, rather than
+/// being reported with a stale or empty build.
+#[tokio::test]
+async fn lightd_info_fails_when_the_validator_cannot_say_what_it_is() {
+    let chain = chain();
+    let rpc = lightwallet(&chain).await;
+    chain.fail_ports(&["get_node_info"], Some(1), FailureMode::Connection);
+    let refused = rpc
+        .get_lightd_info(request(Empty {}))
+        .await
+        .expect_err("getinfo failed");
+    // a failed validator read, worded as on every interface
+    assert_eq!(refused.code(), tonic::Code::Internal, "{refused}");
 }
 
 /// A validator whose schedule has no Sapling is refused by GetLightdInfo,
