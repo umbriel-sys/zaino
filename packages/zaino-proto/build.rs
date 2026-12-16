@@ -76,10 +76,13 @@ fn build() -> io::Result<()> {
 
     // Build the gRPC types and client, remapping every compact-format type
     // the service references onto the module compiled above.
-    const COMPACT_FORMAT_TYPES: [&str; 6] = [
+    const COMPACT_FORMAT_TYPES: [&str; 9] = [
         "ChainMetadata",
         "CompactBlock",
         "CompactTx",
+        "CompactTxIn",
+        "TxOut",
+        "CompactPqTxOut",
         "CompactSaplingSpend",
         "CompactSaplingOutput",
         "CompactOrchardAction",

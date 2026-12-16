@@ -22,7 +22,8 @@ use zaino_primitives::types::ActivationHeights;
 use crate::indexer::{Backend, IndexerConfig, Zainod};
 use crate::librustzcash::LrzWallet;
 use crate::validator::{
-    Pool, Validator, FILLER_ADDRESS, REGTEST_ACTIVATION_HEIGHTS, TRANSPARENT_MINER_ADDRESS,
+    Launch, Pool, ReadState, Validator, FILLER_ADDRESS, REGTEST_ACTIVATION_HEIGHTS,
+    TRANSPARENT_MINER_ADDRESS,
 };
 use crate::wallet::{PoolBalances, Wallet as _};
 use crate::zebrad::{Zebrad, ZebradConfig};
@@ -339,7 +340,7 @@ impl ChainCache {
     }
 
     /// An indexer over `zebrad` starting from the cached database.
-    pub fn indexer_config(&self, zebrad: &impl Validator, backend: Backend) -> IndexerConfig {
+    pub fn indexer_config(&self, zebrad: &impl ReadState, backend: Backend) -> IndexerConfig {
         IndexerConfig::new(zebrad, backend).db_from(self.zaino_db_dir())
     }
 
@@ -365,6 +366,50 @@ impl ChainCache {
         wallet.sync().await?;
         Ok(wallet)
     }
+}
+
+/// A regtest of validator `V` on `heights` mined to `height`, cached: its
+/// state directory, built on first use and keyed by the validator's name
+/// and version, so any [`Launch`] validator has a chain to start from.
+pub async fn chain_state<V: Launch>(
+    name: &str,
+    heights: ActivationHeights,
+    height: u32,
+) -> Result<PathBuf> {
+    let mut hasher = Sha256::new();
+    hasher.update(RECIPE.to_le_bytes());
+    hasher.update(V::NAME.as_bytes());
+    hasher.update(V::version().await?.as_bytes());
+    hasher.update(format!("{heights:?} to {height}").as_bytes());
+    let key = hex::encode(&hasher.finalize()[..12]);
+
+    let root = ChainCache::root();
+    std::fs::create_dir_all(&root)?;
+    let dir = root.join(format!("{name}-{key}"));
+    let lock_path = root.join(format!("{name}.lock"));
+    let lock = tokio::task::spawn_blocking(move || -> Result<std::fs::File> {
+        let file = std::fs::File::create(lock_path)?;
+        file.lock()?;
+        Ok(file)
+    })
+    .await??;
+    let state = dir.join("state");
+    if !state.exists() {
+        let building = root.join(format!("{name}-{key}.building"));
+        if building.exists() {
+            std::fs::remove_dir_all(&building)?;
+        }
+        std::fs::create_dir_all(&building)?;
+        let validator = V::launch(V::regtest(heights)).await?;
+        let mined = validator.chain_height().await?;
+        if height > mined {
+            validator.generate_blocks(height - mined).await?;
+        }
+        validator.snapshot(&building.join("state")).await?;
+        std::fs::rename(&building, &dir)?;
+    }
+    drop(lock);
+    Ok(state)
 }
 
 /// Mines the fixture and writes its artefacts into `dir`.

@@ -1,6 +1,6 @@
 //! `getspentinfo` — locate the transaction that spent a given output.
 
-use crate::types::{Height, OutputIndex, TransactionId};
+use crate::types::{Height, InputList, OutputIndex, TransactionId};
 
 /// The output whose spender is being requested.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,8 +16,10 @@ pub struct SpentOutpoint {
 pub struct SpentInfo {
     /// The transaction that spent the output.
     pub txid: TransactionId,
-    /// Index of the spending input within that transaction's inputs.
+    /// The spending input's position in its input list.
     pub index: OutputIndex,
+    /// The input list it is in: the PQ inputs for a spent PQ coin.
+    pub input_list: InputList,
     /// Height of the block containing the spending transaction.
     ///
     /// Required rather than optional: an output is only "spent" once the

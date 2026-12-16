@@ -25,7 +25,7 @@ use zcash_protocol::TxId;
 
 use crate::process;
 use crate::rpc::JsonRpcClient;
-use crate::validator::Validator;
+use crate::validator::{ReadState, Validator};
 
 /// How the indexer ingests from the validator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,22 +45,34 @@ pub struct IndexerConfig {
     pub ephemeral: bool,
     network: zaino_primitives::types::Network,
     validator_rpc: SocketAddr,
-    validator_grpc: SocketAddr,
-    zebra_db_path: PathBuf,
+    /// The validator's indexer gRPC address and state directory, where it
+    /// has them: what `Backend::State` reads.
+    read_state: Option<(SocketAddr, PathBuf)>,
     /// A finalised database to start from, copied into the run directory.
     pub db_from: Option<PathBuf>,
 }
 
 impl IndexerConfig {
-    /// An indexer over `validator`.
-    pub fn new(validator: &impl Validator, backend: Backend) -> Self {
+    /// An indexer over `validator`, on either backend.
+    pub fn new(validator: &impl ReadState, backend: Backend) -> Self {
         Self {
             backend,
+            read_state: Some((
+                validator.indexer_grpc_addr(),
+                validator.state_dir().to_path_buf(),
+            )),
+            ..Self::json_rpc(validator)
+        }
+    }
+
+    /// An indexer over any validator's JSON-RPC.
+    pub fn json_rpc(validator: &impl Validator) -> Self {
+        Self {
+            backend: Backend::Fetch,
             ephemeral: false,
             network: validator.network().zaino(),
             validator_rpc: validator.rpc_addr(),
-            validator_grpc: validator.indexer_grpc_addr(),
-            zebra_db_path: validator.state_dir().to_path_buf(),
+            read_state: None,
             db_from: None,
         }
     }
@@ -86,7 +98,9 @@ pub struct Zainod {
     backend: Backend,
     service: std::sync::Arc<dyn ServiceHandle>,
     task: tokio::task::JoinHandle<Result<(), zainodlib::error::IndexerError>>,
-    _db_dir: TempDir,
+    db_dir: PathBuf,
+    /// Removes the database directory when dropped.
+    db_guard: Option<TempDir>,
 }
 
 impl std::fmt::Debug for Zainod {
@@ -112,6 +126,16 @@ impl Zainod {
         let grpc_addr = grpc_listener.local_addr()?;
         let json_addr = json_listener.local_addr()?;
 
+        let read_state = match (config.backend, &config.read_state) {
+            (Backend::Fetch, _) => None,
+            (Backend::State, Some((grpc, state))) => Some(ReadStateConfig {
+                state_path: state.clone(),
+                grpc_address: grpc.to_string(),
+            }),
+            (Backend::State, None) => {
+                anyhow::bail!("the state backend needs a validator whose state can be read")
+            }
+        };
         let zainod_config = ZainodConfig {
             network: config.network,
             validator: ValidatorConfig {
@@ -120,10 +144,7 @@ impl Zainod {
                     Backend::State => ValidatorKind::Zebra,
                 },
                 rpc_address: config.validator_rpc.to_string(),
-                read_state: (config.backend == Backend::State).then(|| ReadStateConfig {
-                    state_path: config.zebra_db_path.clone(),
-                    grpc_address: config.validator_grpc.to_string(),
-                }),
+                read_state,
                 ..ValidatorConfig::default()
             },
             indexes: IndexesConfig {
@@ -169,7 +190,8 @@ impl Zainod {
             backend: config.backend,
             service,
             task,
-            _db_dir: db_dir,
+            db_dir: db_dir.path().join("db"),
+            db_guard: Some(db_dir),
         };
         process::poll(
             "zainod gRPC answering",
@@ -203,7 +225,7 @@ impl Zainod {
 
     /// The finalised database directory.
     pub fn db_dir(&self) -> PathBuf {
-        self._db_dir.path().join("db")
+        self.db_dir.clone()
     }
 
     /// A JSON-RPC client for the indexer.
@@ -532,6 +554,21 @@ impl Zainod {
     /// Aborts the indexer task.
     pub fn shutdown(self) {
         self.task.abort();
+    }
+
+    /// Aborts the indexer task, waits for it to end, and hands back its
+    /// database directory, which lives until the guard is dropped: what an
+    /// indexer restarted with [`IndexerConfig::db_from`] starts over.
+    pub async fn stop_keeping_db(mut self) -> Result<(PathBuf, TempDir)> {
+        self.task.abort();
+        // the abort is the expected end; anything else is the task's own error
+        match (&mut self.task).await {
+            Ok(ended) => ended.context("the indexer ended with an error")?,
+            Err(aborted) if aborted.is_cancelled() => {}
+            Err(panicked) => return Err(panicked).context("the indexer task panicked"),
+        }
+        let guard = self.db_guard.take().context("the database guard is held")?;
+        Ok((self.db_dir.clone(), guard))
     }
 }
 

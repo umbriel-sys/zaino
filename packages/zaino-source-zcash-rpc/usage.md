@@ -31,6 +31,17 @@ adapter is an optional accelerator, not an alternative.
   exactly as the adapter does, so the mock answers through the same parser.
   A side-chain placement (`height` −1 with 0 confirmations and a `blockhash`)
   is read as no height and no confirmations; any other negative is refused.
+  A v7 object's `pqvin`, `pqvout`, `valuePoolDeltas` and `coinbase` are read
+  as the validators write them.
+- `getaddressutxos` and `getaddressdeltas` entries may sit under a PQ lookup
+  address. A PQ coin is reported with an empty script and is read as the
+  lock its address names; one with a script is refused.
+- `getblockdeltas` entries may carry `pqinputs` and `pqoutputs` (Zaino's
+  own shape past NU8), each under a PQ lookup address.
+- A verbose block's `trees` is read pool by pool: a pool left out is `None`,
+  not a size of zero, so `getblock` is served with the pools the validator
+  listed (zebrad leaves out an empty tree; Zakura lists Ironwood's from its
+  activation, empty or not).
 - `raw_block.rs` — raw block bytes → domain `Block` through
   [`zaino-encoding`](../zaino-encoding/usage.md)'s decoder, plus the `Full`
   level's cross-check against zebra's own parse.
@@ -47,11 +58,22 @@ diagnosing one:
 | `Light` | + the header's merkle root over the txids; anchors, note commitments and Orchard-shaped nullifiers as canonical field elements | ~1.13× |
 | `Full` | + zebra's own parse, curve points included, which must give the same block | ~24× |
 
-Neither level checks proofs, signatures or consensus rules.
+Neither level checks proofs, signatures or consensus rules. `Full` covers
+v7 transactions: the linked zebra (8.0.0) parses them.
 
 `parse_block(bytes, verification)` is public, with the three levels;
 `zaino-source-mock` builds its blocks through it. A crate that only needs
 to decode consensus bytes uses `zaino-encoding` directly.
+
+### The chain tip is one reading
+
+`get_chain_tip` reads the hash and the height from one reply, so they always
+name the same block: `getbestblockheightandhash` (zebrad, Zakura; its `hash` is
+the 32 bytes in internal order as a JSON array, not hex). A node that
+answers it `-32601` is read through `getblockchaininfo` (`bestblockhash`,
+`blocks`), and the adapter does not ask the refused method again. Any other
+failure is a fetch failure, retried on the same method. JSON-RPC pushes no new
+blocks, so a consumer polls this (the chain head's `poll_interval_ms`).
 
 ## Error classification: the part that matters
 
@@ -82,7 +104,9 @@ hide a Zaino bug as a silent not-found. It is safe on the methods using
 `absent_or_fetch` because **every parameter there is rendered from a domain
 type**: a `Height` is always a decimal `u32`, a `BlockHash` always exactly 64
 hex characters, and the verbosity arguments are literals in the file. A
-malformed parameter cannot arise.
+malformed parameter cannot arise. One `-8` is not absence: verbose `getblock`
+answering `invalid verbosity value` is `VerbosityRefused` (Zakura serves no
+verbosity 3).
 
 The address-keyed methods are the exception, and take `-5` only. There, `-8`
 means the *request envelope* was wrong — a bad range, a missing field — which is

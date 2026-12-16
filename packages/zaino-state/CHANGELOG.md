@@ -13,6 +13,24 @@ and this library adheres to Rust's notion of
 ### Removed
 ### Fixed
 
+## [0.13.0] - 2026-12-16
+### Changed
+- Built against zebra-chain 20, zebra-state 22 and zebra-rpc 25 (zebrad 8.0.0); public traits use their types. A PQ lookup string in an address request is refused with −5, as before.
+  _Migration:_ Upgrade `zebra-chain` to 20, `zebra-state` to 22 and `zebra-rpc` to 25.
+- dependency `zaino-chain` 0.3.0→0.4.0 crossed the requirement `^0.3.0`
+- dependency `zaino-chain-head` 0.4.0→0.5.0 crossed the requirement `^0.4.0`
+- dependency `zaino-chain-store` 0.3.0→0.4.0 crossed the requirement `^0.3.0`
+- dependency `zaino-mempool` 0.3.0→0.4.0 crossed the requirement `^0.3.0`
+- dependency `zaino-primitives` 0.5.0→0.6.0 crossed the requirement `^0.5.0`
+- dependency `zaino-proto` 0.7.0→0.8.0 crossed the requirement `^0.7.0`
+- dependency `zaino-service` 0.1.0→0.2.0 crossed the requirement `^0.1.0`
+- dependency `zaino-source` 0.4.0→0.5.0 crossed the requirement `^0.4.0`
+- dependency `zaino-source-zcash-rpc` 0.1.0→0.2.0 crossed the requirement `^0.1.0`
+- dependency `zaino-source-zebra` 0.3.0→0.4.0 crossed the requirement `^0.3.0`
+### Internal
+- Legacy address requests are passed to the reads as coin addresses.
+- Compiles against the PQ protocol fields; it serves no PQ data.
+
 ## [0.12.0] - 2026-12-04
 ### Added
 - `legacy::status::component_status` maps a `ZcashService`'s legacy status to a `ComponentStatus`.

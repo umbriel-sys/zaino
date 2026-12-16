@@ -104,15 +104,25 @@ The four address reads are answered the same way where both build address
 history: the store's effects to its tip and the head's above it, shaped as the
 validator shapes them (genesis outputs excluded, its ordering, its refusals:
 an address for the store's other network, an inverted range, txids past the
-tip, more than `MAX_ADDRESS_QUERY_RESULTS`). The scan itself is bounded: the
-store and the head share one budget of `max_address_scan_rows` rows of history
-(default 400,000), and a query past it is refused (`Rejected`) before more is
-held, never truncated (K-01). `address_utxos` takes a `UtxoPage`: the start
+tip, more than `MAX_ADDRESS_QUERY_RESULTS`). An address's history may be any
+length: it is read a page at a time, off the async threads, and reading stops
+when the caller drops the read. What an answer holds is bounded by
+`max_address_scan_rows` (default 400,000), and a query past it is refused
+(`Rejected`), never truncated (K-01): `address_utxos` counts unspent outputs,
+`address_txids` transactions and `address_deltas` its rows; `address_balance`
+holds only totals and has no limit. `address_utxos` takes a `UtxoPage`: the start
 height filter runs before the cap, so a client pages through a large address
 as zebrad allows.
 
-`PrevoutRead::previous_outputs` answers the output each outpoint names (value
-and script) from Zaino's own indexes: the window's blocks, else the store's
+The address reads take `CoinAddress`es: a legacy address or a PQ lookup
+address (ZIP 273), mixed freely. A PQ coin's UTXO carries its PQ lock in
+place of a script; a PQ credit is indexed by its outpoint index and a PQ
+debit by its place among the spender's PQ inputs. Where one index holds
+several events, a credit leads a debit and a legacy input a PQ input.
+`SpendStatus::SpentBy::list` names the input list that spent an outpoint.
+
+`PrevoutRead::previous_outputs` answers the coin each outpoint names (a
+legacy output or a PQ output) from Zaino's own indexes: the window's blocks, else the store's
 I-03 + I-04. Local only, so a hole is refused; `ChainCapability::Prevouts`
 reports it, gated as spend status.
 

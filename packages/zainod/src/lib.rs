@@ -34,6 +34,7 @@ pub(crate) mod admin;
 pub mod cli;
 pub mod config;
 pub mod error;
+mod host;
 pub mod indexer;
 #[cfg(feature = "prometheus")]
 pub mod metrics;
@@ -60,6 +61,7 @@ pub async fn run(config_path: PathBuf) -> Result<(), IndexerError> {
 
     info!(version = env!("CARGO_PKG_VERSION"), "zainod started");
     let config = load_config(&config_path)?;
+    host::check_memory();
 
     #[cfg(feature = "prometheus")]
     if let Some(admin) = config.admin {

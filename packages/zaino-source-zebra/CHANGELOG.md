@@ -13,6 +13,24 @@ and this library adheres to Rust's notion of
 ### Removed
 ### Fixed
 
+## [0.4.0] - 2026-12-16
+### Added
+- A connected zebra source pushes new blocks: `subscribe_to_blocks_received` wakes on each tip change of the read-state syncer, so the chain head, and the mempool through it, follow a block within milliseconds instead of on the head's 1-second poll.
+- `ZebraValidator` implements `OneShotGetMempoolVerbose`, over JSON-RPC as its other mempool ports are.
+- The read-state adapter reads NU8 chains. `ZebraValidator::connect` no longer refuses a schedule that includes NU8. The address ports take PQ lookup strings beside legacy addresses and answer as zebrad's address methods do (both indexes at one best chain tip, merged in chain order); `get_block_deltas` lists PQ inputs and outputs; the pool list carries `fdldf`.
+- `verify_network` verifies a validator's schedule without constructing a zebra network, and checks a `ConfiguredTestnet`. On the public testnet an NU8 height is checked against the one zebra compiles (ZIP 280's, 4,726,000).
+- The read-state `getblockchaininfo` reports the NSM value balance as zebrad does: the stored balance plus the ZIP 237 seed credited at NU7 - 1, monitored from NU7 - 1.
+### Changed
+- `ZebraValidator::connect` refuses the `ConfiguredTestnet` kind, with an error naming the JSON-RPC backend. `adopt_network` refuses `ConfiguredTestnet`, which has no zebra network.
+  _Migration:_ Use the JSON-RPC backend for a configured testnet. Call `verify_network` where only the check is needed.
+- Built on zebra-chain 20, zebra-state 22 and zebra-rpc 25: the read-state adapter opens state format 30 (`state/v30/<network>`). The NU8 heights of Mainnet and the public Testnet are the ones zebra compiles.
+  _Migration:_ Run zebrad 8.0.0 or later, once, before connecting.
+- dependency `zaino-primitives` 0.5.0→0.6.0 crossed the requirement `^0.5.0`
+- dependency `zaino-source` 0.4.0→0.5.0 crossed the requirement `^0.4.0`
+- dependency `zaino-source-zcash-rpc` 0.1.0→0.2.0 crossed the requirement `^0.1.0`
+### Internal
+- The read state names no shielded pool freezes: they are zebrad's configuration. `ZebraValidator` answers `getblockchaininfo` over JSON-RPC.
+
 ## [0.3.0] - 2026-12-04
 ### Added
 - Routes `getstandardfee` to the JSON-RPC transport in both deployment modes, as `getblocksubsidy` is.

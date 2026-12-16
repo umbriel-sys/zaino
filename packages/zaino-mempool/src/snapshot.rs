@@ -13,9 +13,13 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use zaino_primitives::types::{BlockRef, Outpoint, TransactionId};
+use zaino_primitives::types::{BlockRef, InputList, Outpoint, TransactionId};
 
 use crate::entry::MempoolEntry;
+
+/// The input spending an outpoint: its transaction, its position in its
+/// input list, and the list (a PQ input spends a PQ coin).
+pub type Spender = (TransactionId, u32, InputList);
 
 /// The sort key that puts txids in *reversed* byte order.
 ///
@@ -145,7 +149,7 @@ pub struct MempoolSnapshot {
     /// Entries in deterministic (sorted-txid) order.
     entries_in_order: Arc<[Arc<MempoolEntry>]>,
     /// The set's transparent spends: outpoint → (spender, its input index).
-    spenders: Arc<HashMap<Outpoint, (TransactionId, u32)>>,
+    spenders: Arc<HashMap<Outpoint, Spender>>,
     /// Number of transactions in the set.
     tx_count: usize,
     /// Sum of raw transaction byte lengths.
@@ -196,12 +200,12 @@ impl MempoolSnapshot {
     /// set (a table slot is its key, its value and one control byte).
     fn memory_of(
         by_txid: &HashMap<TransactionId, Arc<MempoolEntry>>,
-        spenders: &HashMap<Outpoint, (TransactionId, u32)>,
+        spenders: &HashMap<Outpoint, Spender>,
         unadmitted: &HashSet<TransactionId>,
     ) -> u64 {
         let txid = size_of::<TransactionId>();
         let pointer = size_of::<Arc<MempoolEntry>>();
-        let spend = size_of::<Outpoint>().saturating_add(size_of::<(TransactionId, u32)>());
+        let spend = size_of::<Outpoint>().saturating_add(size_of::<Spender>());
         let tables = by_txid
             .capacity()
             .saturating_mul(txid.saturating_add(pointer).saturating_add(1))
@@ -255,12 +259,17 @@ impl MempoolSnapshot {
         // in the set's order, so a double spend resolves the same way each build
         let mut spenders = HashMap::new();
         for entry in &entries_in_order {
-            for (input_index, input) in (0u32..).zip(&entry.compact.transparent_inputs) {
+            let legacy = (0u32..).zip(&entry.compact.transparent_inputs);
+            let pq = (0u32..).zip(&entry.compact.pq_inputs);
+            let inputs = legacy
+                .map(|input| (InputList::Legacy, input))
+                .chain(pq.map(|input| (InputList::Pq, input)));
+            for (list, (input_index, input)) in inputs {
                 let outpoint = Outpoint {
                     txid: input.prev_txid,
                     index: input.prev_index,
                 };
-                spenders.insert(outpoint, (entry.txid, input_index));
+                spenders.insert(outpoint, (entry.txid, input_index, list));
             }
         }
 
@@ -368,7 +377,7 @@ impl MempoolSnapshot {
 
     /// The transaction in the set spending `outpoint`, and which of its
     /// inputs does.
-    pub fn spender(&self, outpoint: &Outpoint) -> Option<(TransactionId, u32)> {
+    pub fn spender(&self, outpoint: &Outpoint) -> Option<Spender> {
         self.spenders.get(outpoint).copied()
     }
 
@@ -595,9 +604,10 @@ mod tests {
             HashSet::new(),
         );
 
-        assert_eq!(snapshot.spender(&spent(0xA0, 0)), Some((a.0, 0)));
-        assert_eq!(snapshot.spender(&spent(0xA0, 3)), Some((a.0, 1)));
-        assert_eq!(snapshot.spender(&spent(0xB0, 1)), Some((b.0, 0)));
+        let legacy = InputList::Legacy;
+        assert_eq!(snapshot.spender(&spent(0xA0, 0)), Some((a.0, 0, legacy)));
+        assert_eq!(snapshot.spender(&spent(0xA0, 3)), Some((a.0, 1, legacy)));
+        assert_eq!(snapshot.spender(&spent(0xB0, 1)), Some((b.0, 0, legacy)));
         assert_eq!(snapshot.spender(&spent(0xB0, 0)), None);
         assert!(snapshot.memory_bytes() > a.1.memory_bytes() + b.1.memory_bytes());
 
@@ -606,7 +616,7 @@ mod tests {
             MempoolCompleteness::Complete,
             Arc::new(HashSet::new()),
         );
-        assert_eq!(retagged.spender(&spent(0xA0, 3)), Some((a.0, 1)));
+        assert_eq!(retagged.spender(&spent(0xA0, 3)), Some((a.0, 1, legacy)));
     }
 
     /// A re-tag republishes the same set: the generation must hold, or the

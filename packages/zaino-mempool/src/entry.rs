@@ -9,8 +9,8 @@
 
 use bytes::Bytes;
 use zaino_primitives::types::{
-    CompactAction, Height, Nullifier, PreIndexCompactTx, SaplingOutput, TransactionId,
-    TransparentInput, TransparentOutput,
+    CompactAction, CompactPqOutput, Height, Nullifier, PreIndexCompactTx, SaplingOutput,
+    TransactionId, TransparentInput, TransparentOutput,
 };
 
 /// One unconfirmed transaction in Zaino's mempool read model.
@@ -103,6 +103,8 @@ fn compact_heap_bytes(compact: &PreIndexCompactTx) -> usize {
     list::<TransparentInput>(&compact.transparent_inputs)
         .saturating_add(list::<TransparentOutput>(&compact.transparent_outputs))
         .saturating_add(scripts)
+        .saturating_add(list::<TransparentInput>(&compact.pq_inputs))
+        .saturating_add(list::<CompactPqOutput>(&compact.pq_outputs))
         .saturating_add(list::<Nullifier>(&compact.sapling_nullifiers))
         .saturating_add(list::<SaplingOutput>(&compact.sapling_outputs))
         .saturating_add(list::<CompactAction>(&compact.orchard_actions))
@@ -116,6 +118,8 @@ pub(crate) fn empty_compact(txid: TransactionId) -> PreIndexCompactTx {
         txid,
         transparent_inputs: Vec::new(),
         transparent_outputs: Vec::new(),
+        pq_inputs: Vec::new(),
+        pq_outputs: Vec::new(),
         sapling_nullifiers: Vec::new(),
         sapling_outputs: Vec::new(),
         orchard_actions: Vec::new(),

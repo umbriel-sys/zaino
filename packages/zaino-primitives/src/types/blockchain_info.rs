@@ -63,6 +63,21 @@ pub struct BlockchainInfo {
     /// Per-pool value balances.
     pub value_pools: Vec<ValuePoolBalance>,
 
+    /// The NSM value balance after the tip (zebrad's `nsmValueBalance`); not
+    /// a value pool, and not part of [`Self::chain_supply`]. `None` when the
+    /// validator does not report it.
+    pub nsm_value_balance: Option<ValuePoolBalance>,
+
+    /// The signed NSM counter after the tip (Zakura's `nsmValueBalanceZat`):
+    /// it can be negative before NU7, where [`Self::nsm_value_balance`] is
+    /// absent. `None` when the validator has no such field (zebrad).
+    pub nsm_value_balance_zat: Option<SignedZatoshis>,
+
+    /// The shielded pools the validator freezes, and from when (zebrad
+    /// 8.0.0's `shieldedPoolFreezes`). `None` when it reports none, as zebrad
+    /// does unless a freeze height is set.
+    pub shielded_pool_freezes: Option<Vec<ShieldedPoolFreeze>>,
+
     /// The validator's network upgrade schedule.
     ///
     /// Load-bearing: Zaino derives its runtime activation heights from this, so
@@ -72,6 +87,21 @@ pub struct BlockchainInfo {
 
     /// Consensus branches in force at the tip and for the next block.
     pub consensus: ConsensusBranchIds,
+}
+
+/// The height a validator freezes a shielded pool from: no transaction at or
+/// above it may use the pool.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShieldedPoolFreeze {
+    /// The pool's name, as the validator gives it.
+    pub pool: String,
+
+    /// The first frozen height.
+    pub height: Height,
+
+    /// Where the validator has the height from, in its own word: zebrad's
+    /// `builtin` or `configured`.
+    pub source: String,
 }
 
 /// The balance held in one value pool.

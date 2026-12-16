@@ -229,6 +229,29 @@ mod get {
         Ok(())
     }
 
+    /// A `null` result is the validator's answer, and Zaino's.
+    #[tokio::test(flavor = "multi_thread")]
+    pub(crate) async fn null_answers() -> Result<()> {
+        let cache = ChainCache::ensure().await?;
+        let zebrad = Zebrad::launch(cache.zebrad_config()).await?;
+        let indexer = Zainod::launch(cache.indexer_config(&zebrad, Backend::Fetch)).await?;
+
+        let tip = cache.manifest.fixture.height;
+        indexer.wait_for_block(tip, READY).await?;
+
+        let vrpc = zebrad.rpc();
+        let irpc = indexer.json_rpc();
+        let ping = assert_rpc_parity("ping", "", vrpc, &irpc, &[]).await?;
+        assert!(ping.is_null());
+        let block = vrpc.call_value("getblock", json!(["1", 1])).await?;
+        let txid = block["tx"][0].as_str().context("a coinbase")?;
+        let missing = format!("[\"{txid}\", 99]");
+        let output = assert_rpc_parity("gettxout", &missing, vrpc, &irpc, &[]).await?;
+        assert!(output.is_null());
+        assert_rpc_parity("getrawmempool", "[true]", vrpc, &irpc, &[]).await?;
+        Ok(())
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     pub(crate) async fn mining_info() -> Result<()> {
         let ignore: &[&str] = &[];
@@ -447,6 +470,7 @@ mod get {
         Ok(())
     }
 
+    /// GetLightdInfo names the validator as zebrad's own `getinfo` does.
     #[tokio::test(flavor = "multi_thread")]
     pub(crate) async fn lightd_info() -> Result<()> {
         let cache = ChainCache::ensure().await?;
@@ -456,7 +480,19 @@ mod get {
         let tip = cache.manifest.fixture.height;
         indexer.wait_for_block(tip, READY).await?;
 
-        let _info = indexer.indexer_info().await?;
+        let info = indexer.indexer_info().await?;
+        let node = zebrad.rpc().call_value("getinfo", json!([])).await?;
+        let field = |name: &str| {
+            node.get(name)
+                .and_then(Value::as_str)
+                .with_context(|| format!("zebrad's getinfo has no string `{name}`: {node}"))
+        };
+        assert_eq!(info.zcashd_build, field("build")?, "zcashd_build");
+        assert_eq!(
+            info.zcashd_subversion,
+            field("subversion")?,
+            "zcashd_subversion"
+        );
         Ok(())
     }
 

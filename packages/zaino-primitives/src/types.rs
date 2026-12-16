@@ -2,6 +2,7 @@
 
 mod address_balance;
 mod address_delta;
+mod address_string;
 mod aliases;
 mod block;
 mod block_commitments;
@@ -29,6 +30,7 @@ mod note_commitment;
 mod nullifier;
 mod outpoint;
 mod pool_filter;
+mod pq;
 pub mod rpc;
 mod script;
 mod shielded_pool;
@@ -48,6 +50,7 @@ mod zatoshis;
 
 pub use address_balance::AddressBalance;
 pub use address_delta::AddressDelta;
+pub use address_string::{parse_zcash_address, MAX_NON_UNIFIED_ADDRESS_LEN};
 pub use aliases::{BlockTime, Difficulty, EquihashNonce, OutputIndex, SubtreeIndex, TxIndex};
 pub use block::{Block, BlockError, BlockHeader, ChainMetadata};
 pub use block_commitments::BlockCommitments;
@@ -55,10 +58,11 @@ pub use block_hash::BlockHash;
 pub use block_ref::BlockRef;
 pub use block_tx_position::BlockTxPosition;
 pub use block_verbose::{BlockTransactions, BlockTreeSizes, BlockVerbose, BlockVerbosity};
-pub use blockchain_info::{BlockchainInfo, ValuePoolBalance};
+pub use blockchain_info::{BlockchainInfo, ShieldedPoolFreeze, ValuePoolBalance};
 pub use chain_state_epoch::ChainStateEpoch;
 pub use compact_block::{
-    ActionOutput, CompactAction, CompactBlock, PreIndexCompactBlock, PreIndexCompactTx,
+    ActionOutput, CompactAction, CompactBlock, CompactPqOutput, PreIndexCompactBlock,
+    PreIndexCompactTx,
 };
 pub use compact_ciphertext::{CompactCiphertext, CompactCiphertextLength};
 pub use compact_difficulty::{CompactDifficulty, CompactDifficultyError};
@@ -79,12 +83,17 @@ pub use note_commitment::NoteCommitment;
 pub use nullifier::Nullifier;
 pub use outpoint::Outpoint;
 pub use pool_filter::PoolFilter;
+pub use pq::{
+    CoinAddress, CoinKey, InputList, PqKey, PqLock, PqLookupAddress, PqLookupError,
+    TransparentLock, MAX_LOOKUP_LEN, PQ_RECEIVER_LEN, PQ_RECEIVER_TYPECODE,
+};
 pub use script::{classify_script, Script, ScriptType, TransparentAddressKey};
 pub use shielded_pool::ShieldedPool;
 pub use subtree_root::SubtreeRoot;
 pub use transaction::{
-    OrchardAction, OrchardData, PoolBalances, SaplingData, SaplingOutput, SaplingSpend, SproutData,
-    Transaction, TransparentData, TransparentInput, TransparentOutput,
+    CoinbaseBundle, MinerSignal, OrchardAction, OrchardData, PoolBalances, PositiveFeeDelta,
+    PqOutput, SaplingData, SaplingOutput, SaplingSpend, SproutData, Transaction, TransparentCoin,
+    TransparentData, TransparentInput, TransparentOutput, V7Data, ValuePoolDeltas,
 };
 pub use transaction_hash::TransactionId;
 pub use transaction_location::TransactionLocation;

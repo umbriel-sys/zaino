@@ -98,6 +98,7 @@ fn coinbase(id: u16) -> Transaction {
         sapling: Default::default(),
         orchard: Default::default(),
         ironwood: Default::default(),
+        v7: None,
     }
 }
 

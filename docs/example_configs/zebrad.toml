@@ -1,4 +1,4 @@
-# The zebrad settings zainod depends on, for zebrad 7. Everything else is
+# The zebrad settings zainod depends on, for zebrad 8. Everything else is
 # zebrad's own default; see zebrad's documentation for the full file.
 # Paired with zainod.toml in this directory (Mainnet).
 

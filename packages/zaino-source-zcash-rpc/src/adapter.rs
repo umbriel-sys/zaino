@@ -22,6 +22,9 @@ pub struct ZcashRpcAdapter {
     verification: BlockVerification,
     /// The node's network, read once when a quirk needs it.
     network: std::sync::OnceLock<zaino_primitives::types::Network>,
+    /// Set once the node refuses `getbestblockheightandhash`: the tip is then
+    /// read from `getblockchaininfo`.
+    tip_from_blockchain_info: std::sync::atomic::AtomicBool,
 }
 
 impl ZcashRpcAdapter {
@@ -38,6 +41,7 @@ impl ZcashRpcAdapter {
             quirks,
             verification: BlockVerification::default(),
             network: std::sync::OnceLock::new(),
+            tip_from_blockchain_info: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -67,14 +71,16 @@ impl ZcashRpcAdapter {
         if !self.quirks.unchecked_address_network {
             return Ok(None);
         }
+        use zaino_primitives::types::{PqLookupAddress, TransparentAddress};
         let network = self.network().await?;
+        let is_for = |address: &str| {
+            TransparentAddress::try_new(address).is_ok_and(|parsed| parsed.is_for(network))
+                || PqLookupAddress::parse(address, network).is_ok()
+        };
         Ok(addresses
             .iter()
-            .find(|address| {
-                !zaino_primitives::types::TransparentAddress::try_new(address.as_str())
-                    .is_ok_and(|parsed| parsed.is_for(network))
-            })
-            .map(String::as_str))
+            .map(String::as_str)
+            .find(|address| !is_for(address)))
     }
 
     /// Check raw blocks to `verification` (default [`BlockVerification::Off`]).
@@ -131,7 +137,9 @@ fn from_parse(e: parse::ParseError) -> NonDomainError {
 /// there is rendered from a domain type: a [`Height`] becomes a decimal `u32`,
 /// a [`BlockHash`] or [`TransactionHash`] becomes exactly 64 hex characters,
 /// and the verbosity arguments are literals in this file. None of those can be
-/// malformed, so on those methods these codes have one meaning.
+/// malformed, so on those methods these codes have one meaning. Verbose
+/// `getblock` is told apart by message first ([`VERBOSITY_REFUSAL`]): a
+/// validator may not serve every verbosity.
 ///
 /// The address-keyed methods are the exception and are handled separately: for
 /// them `-5` *is* the caller's address being rejected, which is why their
@@ -304,21 +312,30 @@ impl zaino_source::OneShotGetBlock for ZcashRpcAdapter {
 impl zaino_source::OneShotGetChainTip for ZcashRpcAdapter {
     #[cfg_attr(feature = "tracing", tracing::instrument(skip(self)))]
     async fn get_chain_tip(&self) -> Result<(BlockHash, Height), QueryError<GetChainTipError>> {
-        let hash_value = self
-            .rpc
-            .call("getbestblockhash", vec![])
-            .await
-            .map_err(|e| QueryError::NonDomain(e.into()))?;
-        let hash = parse::parse_block_hash(&hash_value).map_err(from_parse)?;
+        use std::sync::atomic::Ordering;
 
-        let height_value = self
-            .rpc
-            .call("getblockcount", vec![])
-            .await
-            .map_err(|e| QueryError::NonDomain(e.into()))?;
-        let height = parse::parse_height(&height_value).map_err(from_parse)?;
-
-        Ok((hash, height))
+        // one reply, so the hash and height name the same block
+        if !self.tip_from_blockchain_info.load(Ordering::Relaxed) {
+            match self.rpc.call("getbestblockheightandhash", vec![]).await {
+                Ok(value) => {
+                    return parse::parse_best_block_height_and_hash(&value)
+                        .map_err(|e| QueryError::NonDomain(from_parse(e)));
+                }
+                Err(error) => {
+                    let error: NonDomainError = error.into();
+                    if !matches!(error.mode, FailureMode::RpcError(METHOD_NOT_FOUND)) {
+                        return Err(QueryError::NonDomain(error));
+                    }
+                    self.tip_from_blockchain_info.store(true, Ordering::Relaxed);
+                }
+            }
+        }
+        self.call_parsed(
+            "getblockchaininfo",
+            vec![],
+            parse::parse_blockchain_info_tip,
+        )
+        .await
     }
 }
 
@@ -401,7 +418,52 @@ fn addresses_param(addresses: &[String]) -> serde_json::Value {
     serde_json::json!({ "addresses": addresses })
 }
 
+/// What zebrad and Zakura answer, with the not-found code, for a `getblock`
+/// verbosity they do not serve.
+const VERBOSITY_REFUSAL: &str = "invalid verbosity value";
+
+/// [`absent_or_fetch`] for verbose `getblock`: a refused verbosity is its
+/// own answer.
+fn verbose_block_refusal(
+    error: zaino_rpc::RpcError,
+    verbosity: zaino_primitives::types::BlockVerbosity,
+    absent: impl FnOnce() -> zaino_source::GetBlockVerboseError,
+) -> QueryError<zaino_source::GetBlockVerboseError> {
+    match &error {
+        zaino_rpc::RpcError::Rpc { message, .. } if message == VERBOSITY_REFUSAL => {
+            QueryError::Domain(zaino_source::GetBlockVerboseError::VerbosityRefused(
+                verbosity,
+            ))
+        }
+        _ => absent_or_fetch(error, absent),
+    }
+}
+
 impl ZcashRpcAdapter {
+    /// Verbose `getblock` for `block` (a hash or a height, as the validator
+    /// takes it). A refused verbosity is told apart from a missing block,
+    /// which shares its code.
+    async fn block_verbose(
+        &self,
+        block: String,
+        verbosity: zaino_primitives::types::BlockVerbosity,
+        absent: impl FnOnce() -> zaino_source::GetBlockVerboseError,
+    ) -> Result<zaino_primitives::types::BlockVerbose, QueryError<zaino_source::GetBlockVerboseError>>
+    {
+        let params = vec![
+            serde_json::Value::String(block),
+            serde_json::Value::Number(verbosity.level().into()),
+        ];
+        self.call_parsed_classified(
+            "getblock",
+            params,
+            None,
+            parse::parse_block_verbose,
+            |error| verbose_block_refusal(error, verbosity, absent),
+        )
+        .await
+    }
+
     /// Issue a call and parse its result, classifying transport failures with
     /// `classify` and parse failures as [`QueryError::NonDomain`].
     ///
@@ -562,11 +624,7 @@ impl zaino_source::OneShotGetBlockVerbose for ZcashRpcAdapter {
         verbosity: zaino_primitives::types::BlockVerbosity,
     ) -> Result<zaino_primitives::types::BlockVerbose, QueryError<zaino_source::GetBlockVerboseError>>
     {
-        let params = vec![
-            serde_json::Value::String(u32::from(height).to_string()),
-            serde_json::Value::Number(verbosity.level().into()),
-        ];
-        self.call_parsed_or_absent("getblock", params, parse::parse_block_verbose, || {
+        self.block_verbose(u32::from(height).to_string(), verbosity, || {
             zaino_source::GetBlockVerboseError::HeightNotFound(height)
         })
         .await
@@ -580,11 +638,7 @@ impl zaino_source::OneShotGetBlockVerboseByHash for ZcashRpcAdapter {
         verbosity: zaino_primitives::types::BlockVerbosity,
     ) -> Result<zaino_primitives::types::BlockVerbose, QueryError<zaino_source::GetBlockVerboseError>>
     {
-        let params = vec![
-            serde_json::Value::String(hash_to_display_hex(hash)),
-            serde_json::Value::Number(verbosity.level().into()),
-        ];
-        self.call_parsed_or_absent("getblock", params, parse::parse_block_verbose, || {
+        self.block_verbose(hash_to_display_hex(hash), verbosity, || {
             zaino_source::GetBlockVerboseError::BlockNotFound(hash)
         })
         .await
@@ -723,6 +777,27 @@ impl zaino_source::OneShotGetMempoolMetadata for ZcashRpcAdapter {
                 method_missing_or_fetch(error, || {
                     zaino_source::GetMempoolMetadataError::Unavailable
                 })
+            },
+        )
+        .await
+    }
+}
+
+impl zaino_source::OneShotGetMempoolVerbose for ZcashRpcAdapter {
+    async fn get_mempool_verbose(
+        &self,
+    ) -> Result<
+        Vec<zaino_primitives::types::rpc::MempoolEntryVerbose>,
+        QueryError<zaino_source::GetMempoolVerboseError>,
+    > {
+        // a whole-mempool walk, bounded as `get_mempool_metadata` is
+        self.call_parsed_classified(
+            "getrawmempool",
+            vec![serde_json::Value::Bool(true)],
+            Some(zaino_rpc::HEAVY_METHOD_TIMEOUT),
+            parse::parse_mempool_verbose,
+            |error| {
+                method_missing_or_fetch(error, || zaino_source::GetMempoolVerboseError::Unavailable)
             },
         )
         .await
@@ -1296,6 +1371,30 @@ mod classification_tests {
             ),
             "a missing block must be a domain answer, got {classified:?}"
         );
+    }
+
+    /// Zakura serves no verbosity 3 and says so with the not-found code: the
+    /// block is there, so the answer is the refusal, not a missing block.
+    #[test]
+    fn a_refused_verbosity_is_not_a_missing_block() {
+        use zaino_primitives::types::BlockVerbosity::TransactionsWithPrevouts as Level;
+        use zaino_source::GetBlockVerboseError as Refusal;
+
+        let classify = |message| {
+            verbose_block_refusal(
+                rpc(-8, message),
+                Level,
+                || Refusal::HeightNotFound(height()),
+            )
+        };
+        assert!(matches!(
+            classify("invalid verbosity value"),
+            QueryError::Domain(Refusal::VerbosityRefused(Level))
+        ));
+        assert!(matches!(
+            classify("Block not found"),
+            QueryError::Domain(Refusal::HeightNotFound(_))
+        ));
     }
 
     /// zebrad uses `-5` for the same answer on the hash-addressed methods.

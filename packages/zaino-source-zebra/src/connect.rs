@@ -10,7 +10,7 @@ use zaino_source::{OneShotGetChainTip as _, RetryPolicy, ValidatorClient};
 use zebra_state::{ReadRequest, ReadResponse};
 
 use crate::network::adopt_network;
-use crate::read_state::{Syncer, ZebraReadStateAdapter};
+use crate::read_state::{Syncer, TipWake, ZebraReadStateAdapter};
 use crate::routing::ZebraValidator;
 
 /// How long between looks at a read-state syncer catching up.
@@ -121,22 +121,35 @@ impl ZebraValidator {
             &ValidatorClient::new(adapter()?, RetryPolicy::default()),
         )
         .await?;
-        let (state, syncer) =
+        let (state, syncer, tip_changes) =
             with_syncer_retries(|| Self::open_synced(&rpc_adapter, &read_state, &network)).await?;
         Ok(Self::with_read_state(
             rpc_adapter,
-            ZebraReadStateAdapter::with_syncer(state, &network, Some(syncer)),
+            ZebraReadStateAdapter::with_syncer(
+                state,
+                &network,
+                Some(syncer),
+                Some(TipWake::spawn(tip_changes)),
+            ),
         ))
     }
 
     /// Opens zebra's state with its syncer and waits until the state holds
     /// the validator's tip. Fails with [`ConnectError::SyncerEnded`] if the
-    /// syncer ends first; whatever fails, the syncer is stopped.
+    /// syncer ends first; whatever fails, the syncer is stopped. Returns the
+    /// syncer's tip changes too.
     async fn open_synced(
         rpc_adapter: &zaino_source_zcash_rpc::ZcashRpcAdapter,
         read_state: &ReadStateSettings,
         network: &zebra_chain::parameters::Network,
-    ) -> Result<(zebra_state::ReadStateService, Syncer), ConnectError> {
+    ) -> Result<
+        (
+            zebra_state::ReadStateService,
+            Syncer,
+            zebra_state::ChainTipChange,
+        ),
+        ConnectError,
+    > {
         #[cfg(feature = "tracing")]
         tracing::info!(
             state_path = %read_state.state_path.display(),
@@ -149,7 +162,7 @@ impl ZebraValidator {
             cache_dir: read_state.state_path.clone(),
             ..zebra_state::Config::default()
         };
-        let (mut state, _latest_chain_tip, _chain_tip_change, syncer) =
+        let (mut state, _latest_chain_tip, tip_changes, syncer) =
             zebra_rpc::sync::init_read_state_with_syncer(config, network, read_state.grpc_address)
                 .await
                 .map_err(|error| ConnectError::ReadState(error.to_string()))?
@@ -231,7 +244,7 @@ impl ZebraValidator {
             tokio::time::sleep(SYNCING_RETRY).await;
         }
 
-        Ok((state, syncer))
+        Ok((state, syncer, tip_changes))
     }
 }
 

@@ -21,6 +21,10 @@ pub enum GetBlockVerboseError {
     /// misreport which lookup failed.
     #[error("no block with hash {0}")]
     BlockNotFound(BlockHash),
+
+    /// The validator serves no such verbosity (Zakura has no verbosity 3).
+    #[error("the validator serves no verbosity {}", .0.level())]
+    VerbosityRefused(BlockVerbosity),
 }
 
 /// The validator's verbose `getblock` answer at a given height.

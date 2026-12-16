@@ -13,6 +13,23 @@ and this library adheres to Rust's notion of
 ### Removed
 ### Fixed
 
+## [0.4.1] - 2026-12-16
+### Added
+- The snapshot answers `address_page` from its `address_history` extension.
+- The window mirrors PQ coins: prevouts for both input lists, PQ address history, and PQ spenders.
+### Changed
+- dependency `zaino-chain-head` 0.4.0→0.5.0 crossed the requirement `^0.4.0`
+- dependency `zaino-indexes` 0.1.0→0.2.0 crossed the requirement `^0.1.0`
+- dependency `zaino-persistence` 0.1.0→0.2.0 crossed the requirement `^0.1.0`
+- dependency `zaino-primitives` 0.5.0→0.6.0 crossed the requirement `^0.5.0`
+- dependency `zaino-source` 0.4.0→0.5.0 crossed the requirement `^0.4.0`
+### Fixed
+- The chain head holds each index row once, in one allocation per block, and a searchable index at each chain tip, where it held a version of every index for every block of the window. A full block takes 13 to 15 MiB of it, and a reorg or a rebase costs the blocks it moves by.
+- The chain head's indexes no longer fail when the store is a few blocks off their root. `gettxoutsetinfo` failed until the set was rebuilt wherever the store was ahead; a store behind the window is waited for, not asked; a rebase that cannot be seeded keeps the working views; and counts from after the block being folded are refused, where they could have given a wrong transaction total.
+- A transaction or a spend in a block the window trimmed since the last rebase is left to the store to answer, and a displaced branch is answered for until it leaves the window. Both failed the read.
+### Internal
+- Test fixtures construct `Transaction::v7`.
+
 ## [0.4.0] - 2026-12-04
 ### Added
 - The extensions (D-50): `transactions`, `txout_set`, `address_history`, `tree_state` and `history_tree`, each a cargo feature enabled through `ChainHeadService::builder(..).extensions(schedule, root)`. Each folds one `zaino-indexes` index over the window above the store watermark; every retained block carries the index after it, a reorg needs no refold, the views rebase onto the watermark every 32 blocks, and a failing extension darkens its slot alone (`extension_failures`, `zaino.chain_head.extension_failures_total`). A head with no extension pulls in neither the indexes nor the persistence port.

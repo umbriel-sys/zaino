@@ -7,7 +7,7 @@
 //! `heights` records, per height, the block's branch, where its epoch starts
 //! in `nodes` and the epoch's length after the block. The node version
 //! follows the branch: V1 for Heartwood and Canopy, V2 for NU5 to NU6.2, V3
-//! for NU6.3 and NU7. An unknown branch is refused, never guessed.
+//! for NU6.3, NU7 and NU8. An unknown branch is refused, never guessed.
 //!
 //! Through Heartwood and Canopy a header commits to the history root of the
 //! blocks before it (all zeros at Heartwood's activation), and the fold
@@ -82,7 +82,9 @@ fn version(branch: Option<u32>) -> Result<Option<NodeVersion>, FoldError> {
         | Some(branch_id::NU6)
         | Some(branch_id::NU6_1)
         | Some(branch_id::NU6_2) => Ok(Some(NodeVersion::V2)),
-        Some(branch_id::NU6_3) | Some(branch_id::NU7) => Ok(Some(NodeVersion::V3)),
+        Some(branch_id::NU6_3) | Some(branch_id::NU7) | Some(branch_id::NU8) => {
+            Ok(Some(NodeVersion::V3))
+        }
         Some(unknown) => Err(FoldError::continuity(
             NAME,
             format!("unknown consensus branch {unknown:08x}"),
@@ -729,6 +731,21 @@ mod tests {
 
     /// Recomputed peaks rebuild exactly the continuously grown tree, for
     /// every length; lengths that are not MMR sizes are refused.
+    /// NU8 keeps the Ironwood-era node version; a branch no build knows is
+    /// refused.
+    #[test]
+    fn nu8_uses_v3_nodes() {
+        assert_eq!(
+            version(Some(branch_id::NU8)).ok(),
+            Some(Some(NodeVersion::V3))
+        );
+        assert_eq!(
+            version(Some(branch_id::NU7)).ok(),
+            Some(Some(NodeVersion::V3))
+        );
+        assert!(version(Some(0x0bad_0bad)).is_err());
+    }
+
     #[test]
     fn peaks_rebuild_the_continuous_tree() {
         // Leaves at consecutive heights, as on a chain: a node's leaf count is

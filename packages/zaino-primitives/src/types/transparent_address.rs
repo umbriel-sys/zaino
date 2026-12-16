@@ -3,7 +3,7 @@
 use zcash_address::{ConversionError, ToAddress as _, TryFromAddress, ZcashAddress};
 use zcash_protocol::consensus::NetworkType;
 
-use crate::types::{ScriptType, TransparentAddressKey};
+use crate::types::{parse_zcash_address, ScriptType, TransparentAddressKey};
 
 /// A transparent Zcash address.
 ///
@@ -15,14 +15,14 @@ use crate::types::{ScriptType, TransparentAddressKey};
 ///
 /// # What validates
 ///
-/// Construction parses the string with the `zcash_address` protocol library and
-/// accepts *only* the two transparent kinds. Shielded (Sapling), unified,
+/// Construction parses the string with [`parse_zcash_address`] and accepts
+/// *only* the two transparent kinds. Shielded (Sapling), unified,
 /// Sprout, and TEX addresses decode successfully but are rejected as
 /// [`TransparentAddressError::NotTransparent`]; anything that does not decode as
 /// a Zcash address at all is rejected as
 /// [`TransparentAddressError::Undecodable`] with the parser's reason preserved.
 ///
-/// The address library's parser stays inside this module. What the address
+/// The address library's type stays inside this module. What the address
 /// *is* is exposed as its network, in the protocol's own [`NetworkType`], and
 /// its script form, as Zaino's [`ScriptType`].
 ///
@@ -59,7 +59,7 @@ impl TransparentAddress {
     ///   address of a non-transparent kind (shielded, unified, Sprout, TEX).
     pub fn try_new(address: impl Into<String>) -> Result<Self, TransparentAddressError> {
         let encoded = address.into();
-        let parsed = ZcashAddress::try_from_encoded(&encoded)
+        let parsed = parse_zcash_address(&encoded)
             .map_err(|e| TransparentAddressError::Undecodable(e.to_string()))?;
 
         // `convert` dispatches on the parsed address kind without checking the
@@ -100,7 +100,9 @@ impl TransparentAddress {
         use crate::types::Network;
         match network {
             Network::Mainnet => self.network == NetworkType::Main,
-            Network::PubTestnet | Network::Regtest => self.network != NetworkType::Main,
+            Network::PubTestnet | Network::ConfiguredTestnet | Network::Regtest => {
+                self.network != NetworkType::Main
+            }
         }
     }
 
@@ -122,7 +124,7 @@ impl TransparentAddress {
         let key = TransparentAddressKey::from_standard_script(script)?;
         let network = match network {
             Network::Mainnet => NetworkType::Main,
-            Network::PubTestnet => NetworkType::Test,
+            Network::PubTestnet | Network::ConfiguredTestnet => NetworkType::Test,
             Network::Regtest => NetworkType::Regtest,
         };
         let address = match key.script_type {

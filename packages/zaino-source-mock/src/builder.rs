@@ -5,7 +5,8 @@
 //! the raw parser at [`BlockVerification::Light`]: txids, merkle root and
 //! hash are real. The mock's tests check every block shape at
 //! [`BlockVerification::Full`], where zebra's parse must agree; building at
-//! `Full` costs ~24x. Each coinbase pays [`FAN`]
+//! `Full` costs ~24x. Each coinbase
+//! pays [`FAN`]
 //! outputs; a block's transparent spends spend its parent's coinbase
 //! outputs, so spends are valid on every branch; a [`BlockSpec::seed`] tells
 //! two branches apart. Shielded notes are never decryptable, but their
@@ -25,6 +26,7 @@ use crate::block::{MockBlock, PoolTrees, RawBlock, Spendable};
 use crate::chain::{MockChain, NodeFacts};
 use crate::encode::{self, Action, Input, Note, Output, Tx};
 use crate::schedule::Activations;
+use crate::subsidy::{Issuance, SubsidyError};
 use crate::tree;
 
 /// Outputs each coinbase pays.
@@ -33,8 +35,6 @@ pub const FAN: u32 = 8;
 pub const COINBASE_MATURITY: u32 = 100;
 /// What each spend pays in fees.
 pub(crate) const FEE: u64 = 1_000;
-/// Coinbase output `n` pays this plus `n` zatoshis: each output distinct.
-pub const COINBASE_OUTPUT: u64 = 100_000;
 /// The script every coinbase output pays (P2PKH, key hash `0x11..`).
 pub const MINER_SCRIPT: [u8; 25] = p2pkh([0x11; 20]);
 /// The script every spend pays (P2PKH, key hash `0x22..`).
@@ -75,6 +75,8 @@ pub struct BlockSpec {
     /// Transactions each spending the output of the transaction before it in
     /// this block, after the spends (none without a spend to follow).
     pub chained: u32,
+    /// Outputs of nothing each spend pays after its own, to the same address.
+    pub padding: u32,
     /// Sapling outputs added.
     pub sapling: u32,
     /// Orchard actions added.
@@ -83,6 +85,13 @@ pub struct BlockSpec {
     pub ironwood: u32,
     /// Distinguishes branches: blocks differing only in seed differ in hash.
     pub seed: u64,
+    /// From NU8: transactions each spending one legacy output the block may
+    /// spend, after the `spends`, to a PQ output; fewer where fewer are
+    /// spendable.
+    pub pq_funds: u32,
+    /// From NU8: transactions each spending one PQ coin the parent's
+    /// `pq_funds` created, to a legacy output; fewer where fewer exist.
+    pub pq_spends: u32,
 }
 
 impl BlockSpec {
@@ -102,6 +111,11 @@ impl BlockSpec {
     /// With `n` transactions each spending the one before it in the block.
     pub fn chained(self, n: u32) -> Self {
         Self { chained: n, ..self }
+    }
+
+    /// With `n` outputs of nothing after each spend's own.
+    pub fn padded(self, n: u32) -> Self {
+        Self { padding: n, ..self }
     }
 
     /// With `count` notes added to `pool`.
@@ -144,9 +158,10 @@ impl ChainBuilder {
     }
 
     /// A chain for `facts` on `activations`, which also become the facts'
-    /// reported upgrades, holding its genesis block.
+    /// reported upgrades and lockbox streams, holding its genesis block.
     pub fn with(mut facts: NodeFacts, activations: Activations) -> Self {
         facts.upgrades = activations.upgrades();
+        facts.lockbox_streams = activations.lockbox_streams();
         let genesis = next_block(None, &activations, BlockSpec::default());
         Self {
             facts,
@@ -209,13 +224,17 @@ impl ChainBuilder {
 ///
 /// # Panics
 ///
-/// On a spec the chain cannot hold: notes in a pool not yet active, or more
-/// than a block's bytes allow (spread them with [`ChainBuilder::notes`]).
+/// On a schedule no validator runs ([`Activations::validate`]), or a spec
+/// the chain cannot hold: notes in a pool not yet active, or more than a
+/// block's bytes allow (spread them with [`ChainBuilder::notes`]).
 pub fn next_block(
     parent: Option<&MockBlock>,
     activations: &Activations,
     spec: BlockSpec,
 ) -> MockBlock {
+    if let Err(error) = activations.validate() {
+        panic!("the schedule: {error}");
+    }
     let height = parent.map_or(0, |parent| u32::from(parent.height()).saturating_add(1));
     let prev_hash = parent.map_or([0; 32], |parent| <[u8; 32]>::from(parent.hash()));
     let tag = |what: &str, n: u64| {
@@ -237,22 +256,8 @@ pub fn next_block(
         encode::field(tag(&format!("{pool} commitment"), u64::from(n)))
     };
 
-    let mut transactions = vec![Tx {
-        inputs: vec![Input {
-            prev_txid: [0; 32],
-            prev_index: u32::MAX,
-            script: encode::coinbase_script(height, spec.seed),
-            sequence: u32::MAX,
-        }],
-        outputs: (0..FAN)
-            .map(|index| Output {
-                value: coinbase_output(index),
-                script: MINER_SCRIPT.to_vec(),
-            })
-            .collect(),
-        expiry: height,
-        ..Tx::empty()
-    }];
+    // the coinbase's place: it is built last, from the fees the others pay
+    let mut transactions = vec![Tx::empty()];
     let spend = |prev_txid: [u8; 32], prev_index: u32, value: u64| Tx {
         inputs: vec![Input {
             prev_txid,
@@ -261,10 +266,17 @@ pub fn next_block(
             // the seed tells a sibling branch's spend apart
             sequence: u32::MAX.wrapping_sub(spec.seed as u32),
         }],
-        outputs: vec![Output {
-            value: value.saturating_sub(FEE),
-            script: RECIPIENT_SCRIPT.to_vec(),
-        }],
+        outputs: std::iter::once(value.saturating_sub(FEE))
+            .chain((0..spec.padding).map(|_| 0))
+            .map(|value| Output {
+                value,
+                script: RECIPIENT_SCRIPT.to_vec(),
+            })
+            .collect(),
+        v7: crate::v7::V7Fields {
+            fee: FEE,
+            ..Default::default()
+        },
         ..Tx::empty()
     };
     let upgrade = activations.in_force(height);
@@ -286,6 +298,13 @@ pub fn next_block(
         let txid = txid_of(last, upgrade);
         transactions.push(spend(txid, 0, value));
     }
+    transactions.extend(crate::v7::pq_transactions(
+        parent,
+        activations,
+        height,
+        &spec,
+        &spendable_at(parent, height),
+    ));
     let actions = |pool: ShieldedPool, count: u32| -> Vec<Action> {
         (0..count)
             .map(|n| Action {
@@ -369,6 +388,13 @@ pub fn next_block(
             ));
         }
     }
+    let fees = transactions
+        .iter()
+        .try_fold(0u64, |total, tx| total.checked_add(tx.v7.fee))
+        .unwrap_or_else(|| panic!("the fees at height {height} overflow"));
+    if let Some(place) = transactions.first_mut() {
+        *place = coinbase(activations, height, spec.seed, fees);
+    }
     let encoded: Vec<Vec<u8>> = transactions
         .iter()
         .map(|tx| encode::transaction(tx, upgrade))
@@ -415,9 +441,74 @@ pub fn next_block(
     }
 }
 
-/// Coinbase output `index`'s value.
-fn coinbase_output(index: u32) -> u64 {
-    COINBASE_OUTPUT.saturating_add(u64::from(index))
+/// The coinbase at `height` of a block whose other transactions pay `fees`.
+///
+/// Above genesis it claims what consensus has it claim from NU6 (the miner
+/// subsidy and the miner's share of the fees) over [`FAN`] outputs, then
+/// pays the founders' reward where one is due. The genesis coinbase pays
+/// [`FAN`] outputs of nothing: genesis issues nothing.
+///
+/// # Panics
+///
+/// At a height the mock states no subsidy for.
+fn coinbase(activations: &Activations, height: u32, seed: u64, fees: u64) -> Tx {
+    let refused = |error: SubsidyError| -> ! { panic!("the coinbase at height {height}: {error}") };
+    let miner = |value: u64| Output {
+        value,
+        script: MINER_SCRIPT.to_vec(),
+    };
+    let input = Input {
+        prev_txid: [0; 32],
+        prev_index: u32::MAX,
+        script: encode::coinbase_script(height, seed),
+        sequence: u32::MAX,
+    };
+    if height == 0 {
+        return Tx {
+            inputs: vec![input],
+            outputs: (0..FAN).map(|_| miner(0)).collect(),
+            ..Tx::empty()
+        };
+    }
+    let issuance = Issuance::at(activations, height, fees).unwrap_or_else(|e| refused(e));
+    let claim = issuance.miner_claim().unwrap_or_else(|e| refused(e));
+    let mut outputs: Vec<Output> = fan(claim)
+        .unwrap_or_else(|| panic!("a claim of {claim} at height {height} is below {FAN} outputs"))
+        .into_iter()
+        .map(miner)
+        .collect();
+    let founders = issuance.founders_output(activations, height);
+    let disbursement = issuance.disbursement_output();
+    for due in [founders, disbursement] {
+        if let Some((value, script)) = due.unwrap_or_else(|e| refused(e)) {
+            outputs.push(Output { value, script });
+        }
+    }
+    Tx {
+        inputs: vec![input],
+        outputs,
+        expiry: height,
+        v7: crate::v7::V7Fields {
+            coinbase: Some(issuance),
+            ..Default::default()
+        },
+        ..Tx::empty()
+    }
+}
+
+/// `claim` over [`FAN`] outputs, each distinct: output `n` pays `n` more
+/// than the first, and the last takes the remainder.
+fn fan(claim: u64) -> Option<Vec<u64>> {
+    let fan = u64::from(FAN);
+    // 0 + 1 + .. + (FAN - 1)
+    let steps = fan * (fan - 1) / 2;
+    let even = claim.checked_sub(steps)?;
+    let (base, left) = (even / fan, even % fan);
+    Some(
+        (0..fan)
+            .map(|n| base + n + if n + 1 == fan { left } else { 0 })
+            .collect(),
+    )
 }
 
 /// What a block at `height` on `parent` may spend, in order: the parent's
@@ -431,9 +522,13 @@ fn spendable_at(parent: Option<&MockBlock>, height: u32) -> Vec<([u8; 32], u32, 
         .spendable
         .coinbases
         .front()
-        .filter(|(mined, _)| mined.saturating_add(COINBASE_MATURITY) == height);
-    if let Some((_, txid)) = matured {
-        spendable.extend((0..FAN).map(|index| (*txid, index, coinbase_output(index))));
+        .filter(|(mined, _, _)| mined.saturating_add(COINBASE_MATURITY) == height);
+    if let Some((_, txid, values)) = matured {
+        spendable.extend(
+            (0u32..)
+                .zip(values)
+                .map(|(index, value)| (*txid, index, *value)),
+        );
     }
     spendable
 }
@@ -464,18 +559,25 @@ fn spendable_after(parent: Option<&MockBlock>, block: &Block) -> Spendable {
         .map(|parent| parent.spendable.coinbases.clone())
         .unwrap_or_default();
     if let Some(coinbase) = block.transactions().first().filter(|_| height > 0) {
-        coinbases.push_back((height, <[u8; 32]>::from(coinbase.txid)));
+        // the miner's outputs; a founders' reward after them is not the miner's
+        let miner = coinbase.transparent.outputs.iter().take(FAN as usize);
+        coinbases.push_back((
+            height,
+            <[u8; 32]>::from(coinbase.txid),
+            miner.map(|output| u64::from(output.value)).collect(),
+        ));
     }
     // a child spends only the coinbase maturing at its own height
     while coinbases
         .front()
-        .is_some_and(|(mined, _)| mined.saturating_add(COINBASE_MATURITY) <= height)
+        .is_some_and(|(mined, _, _)| mined.saturating_add(COINBASE_MATURITY) <= height)
     {
         coinbases.pop_front();
     }
     Spendable {
         ordinary,
         coinbases,
+        pq: crate::v7::pq_spendable(block),
     }
 }
 
@@ -513,7 +615,7 @@ fn txid_of(tx: &Tx, upgrade: Option<crate::schedule::Upgrade>) -> [u8; 32] {
 }
 
 /// A P2PKH spend's shape: a 71-byte signature push, a 33-byte key push.
-const P2PKH_SCRIPT_SIG: [u8; 106] = {
+pub(crate) const P2PKH_SCRIPT_SIG: [u8; 106] = {
     let mut script = [0x30_u8; 106];
     script[0] = 71;
     script[72] = 33;
@@ -522,7 +624,7 @@ const P2PKH_SCRIPT_SIG: [u8; 106] = {
 };
 
 impl Tx {
-    fn empty() -> Self {
+    pub(crate) fn empty() -> Self {
         Self {
             inputs: Vec::new(),
             outputs: Vec::new(),
@@ -532,6 +634,7 @@ impl Tx {
             ironwood: Vec::new(),
             orchard_anchor: [0; 32],
             ironwood_anchor: [0; 32],
+            v7: crate::v7::V7Fields::default(),
         }
     }
 }

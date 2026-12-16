@@ -12,10 +12,42 @@ use zaino_primitives::types::ActivationHeights;
 
 use crate::process::{self, Process};
 use crate::rpc::JsonRpcClient;
-use crate::validator::{activation_heights_from_info, Network, Pool, Validator, LOCKBOX_ADDRESS};
+use crate::validator::{
+    activation_heights_from_info, Launch, Network, Pool, ReadState, Validator, LOCKBOX_ADDRESS,
+};
 
-/// Oldest zebrad the harness drives: the release whose crates zaino links.
-pub const ZEBRAD_MIN_VERSION: (u16, u16, u16) = (7, 1, 0);
+/// Oldest zebrad the harness drives, 8.0.0: the release whose crates
+/// zaino links. Major, minor, patch, then the release candidate number
+/// ([`FINAL`] for a final release).
+pub const ZEBRAD_MIN_VERSION: (u16, u16, u16, u16) = (8, 0, 0, FINAL);
+
+/// The release candidate number a final release compares as.
+const FINAL: u16 = u16::MAX;
+
+/// A `zebrad --version` line as [`ZEBRAD_MIN_VERSION`] orders releases:
+/// `zebrad 8.0.0-rc.1+git.9c29ee3` is `(8, 0, 0, 1)`.
+fn release(version: &str) -> (u16, u16, u16, u16) {
+    let number = version
+        .split_whitespace()
+        .last()
+        .unwrap_or_default()
+        .trim_start_matches('v');
+    let number = number.split('+').next().unwrap_or(number);
+    let (core, pre) = match number.split_once('-') {
+        Some((core, pre)) => (core, Some(pre)),
+        None => (number, None),
+    };
+    let mut parts = core.split('.').map(|part| part.parse().unwrap_or(0));
+    let mut next = || parts.next().unwrap_or(0);
+    let candidate = match pre {
+        None => FINAL,
+        Some(pre) => pre
+            .strip_prefix("rc.")
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(0),
+    };
+    (next(), next(), next(), candidate)
+}
 
 /// `zebrad --version` output of the binary in use.
 pub static ZEBRAD_VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -33,6 +65,10 @@ pub struct ZebradConfig {
     pub network: Network,
     /// Coinbase pool on regtest.
     pub coinbase: Pool,
+    /// A miner address in place of the pool's faucet address.
+    pub miner: Option<String>,
+    /// A shielded pool frozen from a height, by zebrad's name for it.
+    pub frozen_pool: Option<(&'static str, u32)>,
     /// A state directory to start from: copied into the run directory on
     /// regtest, opened in place on the public networks (default:
     /// `ZEBRA_STATE_DIR`, else `~/.cache/zebra`).
@@ -52,6 +88,8 @@ impl ZebradConfig {
         Self {
             network: Network::Regtest(heights),
             coinbase: Pool::Transparent,
+            miner: None,
+            frozen_pool: None,
             state_from: None,
             ports: None,
             expect_height: None,
@@ -63,10 +101,25 @@ impl ZebradConfig {
         Self {
             network,
             coinbase: Pool::Transparent,
+            miner: None,
+            frozen_pool: None,
             state_from: None,
             ports: None,
             expect_height: None,
         }
+    }
+
+    /// Pays coinbase to `address` (transparent) instead of the faucet's.
+    pub fn mine_to_address(mut self, address: impl Into<String>) -> Self {
+        self.coinbase = Pool::Transparent;
+        self.miner = Some(address.into());
+        self
+    }
+
+    /// Freezes the shielded pool zebrad calls `pool` from `height`.
+    pub fn freeze_pool(mut self, pool: &'static str, height: u32) -> Self {
+        self.frozen_pool = Some((pool, height));
+        self
     }
 
     /// Pays coinbase into `pool`.
@@ -104,6 +157,8 @@ pub struct Zebrad {
     rpc: JsonRpcClient,
     network: Network,
     coinbase: Pool,
+    miner: Option<String>,
+    frozen_pool: Option<(&'static str, u32)>,
     _run_dir: TempDir,
 }
 
@@ -174,6 +229,8 @@ impl Zebrad {
             rpc,
             network: config.network.clone(),
             coinbase: config.coinbase,
+            miner: config.miner.clone(),
+            frozen_pool: config.frozen_pool,
             _run_dir: run_dir,
         };
         if matches!(config.network, Network::Regtest(_)) && config.state_from.is_none() {
@@ -204,6 +261,8 @@ impl Zebrad {
         let config = ZebradConfig {
             network: self.network.clone(),
             coinbase: self.coinbase,
+            miner: self.miner.clone(),
+            frozen_pool: self.frozen_pool,
             state_from: Some(state_from.to_path_buf()),
             ports: Some((self.rpc_addr.port(), self.indexer_grpc_addr.port())),
             expect_height: Some(height),
@@ -237,8 +296,11 @@ impl Zebrad {
     }
 
     /// The miner address coinbase pays to.
-    pub fn miner_address(&self) -> &'static str {
-        self.coinbase.miner_address()
+    pub fn miner_address(&self) -> &str {
+        match &self.miner {
+            Some(address) => address,
+            None => self.coinbase.miner_address(),
+        }
     }
 
     /// The captured logs.
@@ -284,14 +346,6 @@ impl Validator for Zebrad {
 
     fn rpc_addr(&self) -> SocketAddr {
         self.rpc_addr
-    }
-
-    fn indexer_grpc_addr(&self) -> SocketAddr {
-        self.indexer_grpc_addr
-    }
-
-    fn state_dir(&self) -> &Path {
-        &self.state_dir
     }
 
     fn rpc(&self) -> &JsonRpcClient {
@@ -342,6 +396,37 @@ impl Validator for Zebrad {
     }
 }
 
+impl ReadState for Zebrad {
+    fn indexer_grpc_addr(&self) -> SocketAddr {
+        self.indexer_grpc_addr
+    }
+
+    fn state_dir(&self) -> &Path {
+        &self.state_dir
+    }
+}
+
+impl Launch for Zebrad {
+    const NAME: &'static str = "zebrad";
+    type Config = ZebradConfig;
+
+    fn regtest(heights: ActivationHeights) -> ZebradConfig {
+        ZebradConfig::regtest(heights)
+    }
+
+    fn restored(config: ZebradConfig, dir: &Path, height: u32) -> ZebradConfig {
+        config.state_from(dir).expect_height(height)
+    }
+
+    async fn version() -> Result<String> {
+        version(&Self::binary()).await
+    }
+
+    async fn launch(config: ZebradConfig) -> Result<Self> {
+        Zebrad::launch(config).await
+    }
+}
+
 /// Runs `zebrad --version` and checks it against [`ZEBRAD_MIN_VERSION`].
 pub async fn version(bin: &Path) -> Result<String> {
     let output = process::run(bin, &["--version".to_string()], None)
@@ -353,20 +438,8 @@ pub async fn version(bin: &Path) -> Result<String> {
             )
         })?;
     let version = output.trim().to_string();
-    let number = version
-        .split_whitespace()
-        .last()
-        .unwrap_or_default()
-        .trim_start_matches('v');
-    let core = number.split(['-', '+']).next().unwrap_or(number);
-    let mut parts = core.split('.').map(|p| p.parse::<u16>().unwrap_or(0));
-    let parsed = (
-        parts.next().unwrap_or(0),
-        parts.next().unwrap_or(0),
-        parts.next().unwrap_or(0),
-    );
     ensure!(
-        parsed >= ZEBRAD_MIN_VERSION,
+        release(&version) >= ZEBRAD_MIN_VERSION,
         "zebrad {version} is older than the required {}.{}.{}",
         ZEBRAD_MIN_VERSION.0,
         ZEBRAD_MIN_VERSION.1,
@@ -446,6 +519,11 @@ filter = \"info\"
 use_journald = false
 "
     );
+    if let Some((pool, height)) = config.frozen_pool {
+        out.push_str(&format!(
+            "\n[consensus.shielded_pool_freeze_heights]\n{pool} = {height}\n"
+        ));
+    }
     if !regtest {
         return Ok(out);
     }
@@ -458,7 +536,10 @@ use_journald = false
     );
     out.push_str(&format!(
         "\n[mining]\nminer_address = \"{}\"\n\n[network.testnet_parameters.activation_heights]\n",
-        config.coinbase.miner_address()
+        match &config.miner {
+            Some(address) => address,
+            None => config.coinbase.miner_address(),
+        }
     ));
     let entries = [
         ("Canopy", heights.canopy),
@@ -468,6 +549,7 @@ use_journald = false
         ("\"NU6.2\"", heights.nu6_2),
         ("\"NU6.3\"", heights.nu6_3),
         ("NU7", heights.nu7),
+        ("NU8", heights.nu8),
     ];
     for (key, height) in entries {
         if let Some(height) = height {
@@ -495,4 +577,19 @@ numerator = 1
         bail!("the regtest fixture funds the deferred pool from height 2, so NU6 must be at 2");
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{release, FINAL, ZEBRAD_MIN_VERSION};
+
+    #[test]
+    fn a_release_candidate_orders_below_its_final_release() {
+        assert_eq!(release("zebrad 8.0.0-rc.1+git.9c29ee3"), (8, 0, 0, 1));
+        assert_eq!(release("zebrad 8.0.0"), (8, 0, 0, FINAL));
+        assert_eq!(release("zebrad v8.1.2"), (8, 1, 2, FINAL));
+        assert!(release("zebrad 7.3.0") < ZEBRAD_MIN_VERSION);
+        assert!(release("zebrad 8.0.0-rc.1") < ZEBRAD_MIN_VERSION);
+        assert!(release("zebrad 8.0.0") >= ZEBRAD_MIN_VERSION);
+    }
 }

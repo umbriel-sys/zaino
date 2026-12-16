@@ -3,8 +3,10 @@
 
 use std::collections::HashSet;
 
-use zaino_primitives::types::TransparentAddress;
-use zcash_address::{ConversionError, TryFromAddress, ZcashAddress};
+use zaino_primitives::types::{
+    parse_zcash_address, CoinAddress, PqLookupAddress, TransparentAddress, MAX_LOOKUP_LEN,
+};
+use zcash_address::{ConversionError, TryFromAddress};
 use zcash_protocol::consensus::NetworkType;
 
 /// zebrad's bound on the addresses of one request.
@@ -25,7 +27,7 @@ pub enum AddressesError {
     /// A malformed or non-transparent address (zebrad's −5).
     #[error("invalid address {address}: {reason}")]
     Invalid {
-        /// The address as sent.
+        /// The address as sent, cut after [`MAX_LOOKUP_LEN`] characters.
         address: String,
         /// Why it is refused.
         reason: String,
@@ -47,33 +49,69 @@ impl TryFromAddress for Tex {
 }
 
 fn is_tex(address: &str) -> bool {
-    ZcashAddress::try_from_encoded(address).is_ok_and(|address| address.convert::<Tex>().is_ok())
+    parse_zcash_address(address).is_ok_and(|address| address.convert::<Tex>().is_ok())
+}
+
+/// `address` as a refusal quotes it. No address these methods take is longer
+/// than the cut, and a gRPC refusal is a header.
+fn quoted(address: &str) -> String {
+    let mut characters = address.chars();
+    let mut quoted: String = characters.by_ref().take(MAX_LOOKUP_LEN).collect();
+    if characters.next().is_some() {
+        quoted.push_str("...");
+    }
+    quoted
 }
 
 /// The addresses of a request: at most [`MAX_REQUEST_ADDRESSES`], each a
-/// transparent P2PKH or P2SH address, each once and in the order sent.
-pub fn checked_addresses(addresses: &[String]) -> Result<Vec<TransparentAddress>, AddressesError> {
+/// transparent P2PKH or P2SH address or a PQ lookup address, each once and
+/// in the order sent.
+pub fn checked_addresses(addresses: &[String]) -> Result<Vec<CoinAddress>, AddressesError> {
     if addresses.len() > MAX_REQUEST_ADDRESSES {
         return Err(AddressesError::TooMany);
     }
     let mut seen = HashSet::new();
     let mut checked = Vec::with_capacity(addresses.len());
     for address in addresses {
-        let parsed =
-            TransparentAddress::try_new(address.as_str()).map_err(|error| {
-                match is_tex(address) {
-                    true => AddressesError::Tex,
-                    false => AddressesError::Invalid {
-                        address: address.clone(),
-                        reason: error.to_string(),
-                    },
-                }
-            })?;
+        let parsed = coin_address(address)?;
         if seen.insert(parsed.clone()) {
             checked.push(parsed);
         }
     }
     Ok(checked)
+}
+
+/// `address` as a legacy transparent address or a PQ lookup address
+/// (ZIP 273) of whichever network its encoding names; the read refuses one
+/// for another network than the chain's. A lookup address is kept under its
+/// canonical spelling, so two spellings of one are one address.
+fn coin_address(address: &str) -> Result<CoinAddress, AddressesError> {
+    let invalid = |reason: String| AddressesError::Invalid {
+        address: quoted(address),
+        reason,
+    };
+    let legacy = match TransparentAddress::try_new(address) {
+        Ok(legacy) => return Ok(CoinAddress::Legacy(legacy)),
+        Err(error) => error,
+    };
+    if is_tex(address) {
+        return Err(AddressesError::Tex);
+    }
+    match PqLookupAddress::parse_reported(address) {
+        Ok(lookup) => Ok(CoinAddress::Pq(lookup)),
+        // a unified `tu` string is refused for what makes it no lookup
+        // address; anything else for what makes it no transparent address
+        Err(error) if is_lookup_shaped(address) => Err(invalid(error.to_string())),
+        Err(_) => Err(invalid(legacy.to_string())),
+    }
+}
+
+/// Whether `address` carries a `tu` unified prefix, in either case.
+fn is_lookup_shaped(address: &str) -> bool {
+    let lower = address.to_ascii_lowercase();
+    ["tu1", "tutest1", "turegtest1"]
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
 }
 
 #[cfg(test)]
@@ -83,7 +121,7 @@ mod tests {
     const P2PKH: &str = "t1Hsc1LR8yKnbbe3twRp88p6vFfC5t7DLbs";
     const TEX: &str = "textest1qyqszqgpqyqszqgpqyqszqgpqyqszqgpfcjgfy";
 
-    fn check(addresses: &[&str]) -> Result<Vec<TransparentAddress>, AddressesError> {
+    fn check(addresses: &[&str]) -> Result<Vec<CoinAddress>, AddressesError> {
         checked_addresses(
             &addresses
                 .iter()
@@ -96,7 +134,7 @@ mod tests {
     /// else that is not transparent is named; the list is bounded.
     #[test]
     fn addresses_are_checked_as_zebrad_checks_them() {
-        let address = TransparentAddress::try_new(P2PKH).expect("valid");
+        let address = CoinAddress::Legacy(TransparentAddress::try_new(P2PKH).expect("valid"));
         assert_eq!(check(&[P2PKH, P2PKH]), Ok(vec![address]));
         assert_eq!(check(&[TEX]), Err(AddressesError::Tex));
         assert_eq!(
@@ -112,5 +150,23 @@ mod tests {
             check(&vec!["x"; MAX_REQUEST_ADDRESSES + 1]),
             Err(AddressesError::TooMany)
         );
+    }
+
+    /// A refusal quotes an address of any length these methods take whole,
+    /// and the start of a longer one.
+    #[test]
+    fn a_refusal_quotes_the_start_of_a_long_address() {
+        for (sent, shown) in [
+            ("9".repeat(MAX_LOOKUP_LEN), "9".repeat(MAX_LOOKUP_LEN)),
+            (
+                "é".repeat(4 * 1024 * 1024),
+                format!("{}...", "é".repeat(MAX_LOOKUP_LEN)),
+            ),
+        ] {
+            let Err(AddressesError::Invalid { address, .. }) = check(&[&sent]) else {
+                panic!("refused as invalid");
+            };
+            assert_eq!(address, shown);
+        }
     }
 }

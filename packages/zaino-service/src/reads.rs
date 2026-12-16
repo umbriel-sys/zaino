@@ -14,13 +14,15 @@ use zaino_indexes::IndexId;
 use zaino_persistence_lsm_tree::LsmTreeReader;
 use zaino_primitives::types::rpc::{
     AddressDeltas, AddressDeltasRequest, BlockDelta, BlockDeltas, BlockHeaderVerbose, BlockSubsidy,
-    InputDelta, MiningInfo, NetworkInfo, NodeInfo, OutputDelta, PeerInfo, SpentInfo, SpentOutpoint,
-    StandardFee, TransactionVerbosity, TxOut,
+    InputDelta, MempoolEntryVerbose, MiningInfo, NetworkInfo, NodeInfo, OutputDelta, PeerInfo,
+    PqInputDelta, PqOutputDelta, SpentInfo, SpentOutpoint, StandardFee, TransactionVerbosity,
+    TxOut,
 };
 use zaino_primitives::types::{
     BlockConfirmations, BlockHash, BlockRef, BlockVerbose, BlockVerbosity, BlockchainInfo,
-    Difficulty, EquihashSolution, Height, Network, Outpoint, OutputIndex, SignedZatoshis,
-    TransactionId, TransparentAddress, TxOutSetInfo, Utxo, Zatoshis,
+    CoinAddress, Difficulty, EquihashSolution, Height, Network, Outpoint, OutputIndex, PqLock,
+    PqLookupAddress, SignedZatoshis, TransactionId, TransparentAddress, TransparentCoin,
+    TxOutSetInfo, Utxo, Zatoshis,
 };
 use zaino_source::{
     GetBlockDeltasError, GetBlockVerboseError, GetSpentInfoError, GetTransactionError, QueryError,
@@ -134,16 +136,17 @@ impl<S: ServiceSource> ServiceSnapshot<S> {
         let Some(hash) = self.pinned(at).await? else {
             return Ok(None);
         };
-        found(
-            self.source.get_block_verbose_by_hash(hash, verbosity).await,
-            |error| {
-                matches!(
-                    error,
-                    GetBlockVerboseError::BlockNotFound(_)
-                        | GetBlockVerboseError::HeightNotFound(_)
-                )
-            },
-        )
+        match self.source.get_block_verbose_by_hash(hash, verbosity).await {
+            Ok(block) => Ok(Some(block)),
+            Err(QueryError::Domain(
+                GetBlockVerboseError::BlockNotFound(_) | GetBlockVerboseError::HeightNotFound(_),
+            )) => Ok(None),
+            // worded as the validators word it
+            Err(QueryError::Domain(GetBlockVerboseError::VerbosityRefused(_))) => Err(
+                ServiceError::InvalidParameter("invalid verbosity value".to_owned()),
+            ),
+            Err(error) => Err(ServiceError::from_query(error)),
+        }
     }
 
     /// The validator's `getrawtransaction` answer at `verbosity`, for a
@@ -213,34 +216,51 @@ impl<S: ServiceSource> ServiceSnapshot<S> {
         let Some(block) = self.chain.block(BlockId::Hash(hash)).await? else {
             return Ok(None);
         };
+        // per transaction, its legacy inputs then its PQ inputs
         let outpoints: Vec<Outpoint> = block
             .transactions
             .iter()
-            .flat_map(|tx| &tx.transparent_inputs)
+            .flat_map(|tx| tx.transparent_inputs.iter().chain(&tx.pq_inputs))
             .map(|input| Outpoint {
                 txid: input.prev_txid,
                 index: input.prev_index,
             })
             .collect();
-        let prevouts = self.chain.previous_outputs(&outpoints).await?;
-        let mut prevouts = outpoints.iter().zip(prevouts);
+        let mut prevouts = self.chain.previous_outputs(&outpoints).await?.into_iter();
         let address =
             |script: &[u8]| TransparentAddress::from_standard_script(script, self.network);
+        let lookup = |lock: PqLock| {
+            PqLookupAddress::from_key(lock.key(), self.network)
+                .map_err(|error| ServiceError::PqAddress(error.to_string()))
+        };
         let mut deltas = Vec::with_capacity(block.transactions.len());
         for (tx_index, tx) in (0u32..).zip(&block.transactions) {
+            // the coin an input spends; one of the other kind is a fault
+            let mut spent = |input: &zaino_primitives::types::TransparentInput| {
+                let outpoint = Outpoint {
+                    txid: input.prev_txid,
+                    index: input.prev_index,
+                };
+                prevouts
+                    .next()
+                    .flatten()
+                    .ok_or(ServiceError::MissingPrevout {
+                        outpoint,
+                        spender: tx.txid,
+                    })
+            };
+            let wrong_kind =
+                |input: &zaino_primitives::types::TransparentInput| ServiceError::PrevoutKind {
+                    outpoint: Outpoint {
+                        txid: input.prev_txid,
+                        index: input.prev_index,
+                    },
+                    spender: tx.txid,
+                };
             let mut inputs = Vec::new();
             for (index, input) in (0u32..).zip(&tx.transparent_inputs) {
-                let output = match prevouts.next() {
-                    Some((_, Some(output))) => output,
-                    _ => {
-                        return Err(ServiceError::MissingPrevout {
-                            outpoint: Outpoint {
-                                txid: input.prev_txid,
-                                index: input.prev_index,
-                            },
-                            spender: tx.txid,
-                        })
-                    }
+                let TransparentCoin::Legacy(output) = spent(input)? else {
+                    return Err(wrong_kind(input));
                 };
                 let Some(address) = address(output.script.as_bytes()) else {
                     continue;
@@ -253,6 +273,30 @@ impl<S: ServiceSource> ServiceSnapshot<S> {
                     prev_output: input.prev_index,
                 });
             }
+            let mut pq_inputs = Vec::new();
+            for (index, input) in (0u32..).zip(&tx.pq_inputs) {
+                let TransparentCoin::Pq(output) = spent(input)? else {
+                    return Err(wrong_kind(input));
+                };
+                pq_inputs.push(PqInputDelta {
+                    address: lookup(output.lock)?,
+                    satoshis: debit(output.value)?,
+                    index,
+                    prev_txid: input.prev_txid,
+                    prev_output: input.prev_index,
+                });
+            }
+            let pq_outputs = tx
+                .pq_outputs
+                .iter()
+                .map(|pq| {
+                    Ok(PqOutputDelta {
+                        address: lookup(pq.output.lock)?,
+                        satoshis: pq.output.value,
+                        index: pq.index,
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?;
             let outputs = (0u32..)
                 .zip(&tx.transparent_outputs)
                 .filter_map(|(index, output)| {
@@ -268,6 +312,8 @@ impl<S: ServiceSource> ServiceSnapshot<S> {
                 index: tx_index,
                 inputs,
                 outputs,
+                pq_inputs,
+                pq_outputs,
             });
         }
         let header = &block.header;
@@ -310,12 +356,14 @@ impl<S: ServiceSource> ServiceSnapshot<S> {
                 [SpendStatus::SpentBy {
                     txid,
                     input_index,
+                    list,
                     height,
                 }],
             ) => {
                 return Ok(Some(Spend::Mined(SpentInfo {
                     txid: *txid,
                     index: *input_index,
+                    input_list: *list,
                     height: *height,
                 })))
             }
@@ -332,8 +380,12 @@ impl<S: ServiceSource> ServiceSnapshot<S> {
             Err(_) => return local.map(|_| None).map_err(ServiceError::from),
         };
         if let Some(unspent) = unspent_on_chain {
-            if let Some((txid, index)) = self.mempool_spender(spent)? {
-                return Ok(Some(Spend::Mempool { txid, index }));
+            if let Some((txid, index, input_list)) = self.mempool_spender(spent)? {
+                return Ok(Some(Spend::Mempool {
+                    txid,
+                    index,
+                    input_list,
+                }));
             }
             if unspent {
                 return Ok(None);
@@ -386,7 +438,7 @@ impl<S: ServiceSource> ServiceSnapshot<S> {
     /// (zebrad's `getaddressutxos` with `chainInfo`).
     pub async fn address_utxos(
         &self,
-        addresses: &[TransparentAddress],
+        addresses: &[CoinAddress],
         page: UtxoPage,
     ) -> Result<(Vec<Utxo>, BlockRef)> {
         let utxos = self.chain.address_utxos(addresses, page).await?;
@@ -397,7 +449,7 @@ impl<S: ServiceSource> ServiceSnapshot<S> {
     /// range (`getaddresstxids`): see `height_range`.
     pub async fn address_txids(
         &self,
-        addresses: &[TransparentAddress],
+        addresses: &[CoinAddress],
         start: Option<u32>,
         end: Option<u32>,
     ) -> Result<Vec<TransactionId>> {
@@ -507,6 +559,12 @@ impl<S: ServiceSource> ServiceSnapshot<S> {
         passthrough(self.source.get_tx_out(txid, index, include_mempool).await)
     }
 
+    /// The validator's verbose mempool listing: its mempool, which can be a
+    /// moment ahead of or behind the one Zaino holds.
+    pub async fn mempool_verbose(&self) -> Result<Vec<MempoolEntryVerbose>> {
+        passthrough(self.source.get_mempool_verbose().await)
+    }
+
     /// Submits a transaction, refused here if larger than a block.
     pub async fn send_raw_transaction(&self, transaction: Vec<u8>) -> Result<TransactionId> {
         zaino_consensus::validate_raw_transaction_bytes(&transaction)
@@ -562,7 +620,9 @@ impl<S: ServiceSource> ServiceSnapshot<S> {
     fn difficulty(&self, bits: u32) -> Difficulty {
         let limit = match self.network {
             Network::Mainnet => zaino_consensus::POW_LIMIT_BITS,
-            Network::PubTestnet => zaino_consensus::TESTNET_POW_LIMIT_BITS,
+            Network::PubTestnet | Network::ConfiguredTestnet => {
+                zaino_consensus::TESTNET_POW_LIMIT_BITS
+            }
             Network::Regtest => zaino_consensus::REGTEST_POW_LIMIT_BITS,
         };
         zaino_consensus::difficulty(bits, limit)

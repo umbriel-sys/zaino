@@ -74,16 +74,26 @@ pub struct NetworkUpgradeInfo {
 
 /// The consensus branch in force at `height` under the validator's
 /// `schedule`: the upgrade with the highest activation height at or below
-/// it, ignoring disabled ones. `None` before the first branch-carrying
-/// upgrade (Overwinter). Every historic block gets the branch its own
-/// height was mined under.
+/// it, ignoring disabled ones; of several activating at that height, the
+/// latest upgrade. `None` before the first branch-carrying upgrade
+/// (Overwinter). Every historic block gets the branch its own height was
+/// mined under.
 pub fn branch_at(schedule: &[NetworkUpgradeInfo], height: Height) -> Option<ConsensusBranchId> {
     schedule
         .iter()
         .filter(|upgrade| upgrade.status != NetworkUpgradeStatus::Disabled)
         .filter(|upgrade| upgrade.activation_height <= height)
-        .max_by_key(|upgrade| upgrade.activation_height)
+        .max_by_key(|upgrade| upgrade.activation_order())
         .map(|upgrade| upgrade.branch_id)
+}
+
+impl NetworkUpgradeInfo {
+    /// Where the upgrade comes in its schedule: by activation height, then
+    /// by the upgrades' own order, never by where a validator listed it.
+    pub fn activation_order(&self) -> (Height, usize) {
+        let rank = zaino_consensus::branch_id::rank(u32::from(self.branch_id));
+        (self.activation_height, rank)
+    }
 }
 
 /// The consensus branches in force around the current tip.
@@ -144,6 +154,42 @@ mod tests {
         assert_eq!(at(260), Some(2), "a disabled upgrade never applies");
         assert_eq!(at(300), Some(3));
         assert_eq!(at(400), Some(4), "a pending upgrade applies once reached");
+    }
+
+    /// Upgrades sharing an activation height, as on a regtest: the latest
+    /// upgrade is in force, in whatever order the validator lists them (a
+    /// JSON object's keys arrive sorted by branch id).
+    #[test]
+    fn the_latest_of_upgrades_at_one_height_is_in_force() {
+        use zaino_consensus::branch_id::{
+            BLOSSOM, CANOPY, HEARTWOOD, NU5, NU6, OVERWINTER, SAPLING,
+        };
+        let at_one = [OVERWINTER, SAPLING, BLOSSOM, HEARTWOOD, CANOPY, NU5, NU6];
+        let schedule = |mut branches: Vec<u32>, sorted: bool| -> Vec<NetworkUpgradeInfo> {
+            if sorted {
+                branches.sort_unstable();
+            }
+            branches
+                .into_iter()
+                .map(|branch| NetworkUpgradeInfo {
+                    branch_id: ConsensusBranchId::new(branch),
+                    name: String::new(),
+                    activation_height: Height::try_from(1u32).expect("height"),
+                    status: NetworkUpgradeStatus::Active,
+                })
+                .collect()
+        };
+        let one = Height::try_from(1u32).expect("height");
+        for sorted in [false, true] {
+            let listed = schedule(at_one.to_vec(), sorted);
+            assert_eq!(
+                branch_at(&listed, one).map(u32::from),
+                Some(NU6),
+                "{sorted}"
+            );
+            let reversed: Vec<_> = listed.into_iter().rev().collect();
+            assert_eq!(branch_at(&reversed, one).map(u32::from), Some(NU6));
+        }
     }
 
     #[test]

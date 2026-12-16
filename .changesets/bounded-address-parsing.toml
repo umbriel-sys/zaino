@@ -1,0 +1,31 @@
+consumed_in = "zainod-0-12-0"
+[[changes]]
+crate = "zainod"
+kind = "fix"
+description = """
+Security: a very long address string is refused at once. It was \
+Base58-decoded, in time quadratic in its length, so one request of a few \
+megabytes held a server thread for minutes to hours. It affected every \
+address method of the public gRPC server (`GetTaddressTxids`, \
+`GetTaddressTransactions`, `GetTaddressBalance`, `GetTaddressBalanceStream`, \
+`GetAddressUtxos`, `GetAddressUtxosStream`), and `getaddressbalance`, \
+`getaddresstxids`, `getaddressutxos`, `getaddressdeltas`, `validateaddress` \
+and `z_validateaddress` on JSON-RPC. 0.11.0 is affected: upgrade. zebrad \
+8.0.0 fixes the same fault (GHSA-7vxv-9632-vrcj). A refusal now quotes at \
+most the first 256 characters of an address."""
+
+[[changes]]
+crate = "zaino-primitives"
+kind = "feature"
+description = """
+`types::parse_zcash_address`: `zcash_address`'s parser in linear time. A \
+string longer than `types::MAX_NON_UNIFIED_ADDRESS_LEN` (128) that is not a \
+Unified Address is refused undecoded. `TransparentAddress::try_new` uses it."""
+
+[[changes]]
+crate = "zaino-address"
+kind = "fix"
+description = """
+`validate_address` and `z_validate_address` refuse a very long string at \
+once instead of Base58-decoding it. The crate now depends on \
+`zaino-primitives`."""

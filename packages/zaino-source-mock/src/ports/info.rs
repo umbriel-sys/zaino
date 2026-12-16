@@ -4,8 +4,9 @@
 use zaino_primitives::types::{
     branch_at,
     rpc::{
-        BlockDelta, BlockDeltas, BlockHeaderVerbose, BlockSubsidy, InputDelta, MiningInfo,
-        NetworkEntry, NetworkInfo, NodeInfo, OutputDelta, PeerInfo, StandardFee,
+        BlockDelta, BlockDeltas, BlockHeaderVerbose, BlockSubsidy, InputDelta, LockboxStream,
+        MiningInfo, NetworkEntry, NetworkInfo, NodeInfo, OutputDelta, PeerInfo, PqInputDelta,
+        PqOutputDelta, StandardFee,
     },
     AbsoluteChainWork, BlockConfirmations, BlockHash, BlockTransactions, BlockTreeSizes,
     BlockVerbose, BlockVerbosity, BlockchainInfo, ConsensusBranchId, ConsensusBranchIds,
@@ -21,6 +22,7 @@ use zaino_source::{
 use super::ledger::{address_of, pool_values, Ledger, POOLS};
 use super::{fault, refused};
 use crate::chain::Served;
+use crate::subsidy::{Issuance, SubsidyError};
 use crate::{CallArg, MockBlock, MockChain};
 
 /// The difficulty as zebrad's headers and zcashd's `GetDifficulty` report it,
@@ -28,7 +30,7 @@ use crate::{CallArg, MockBlock, MockChain};
 pub(crate) fn difficulty(bits: u32, network: Network) -> Difficulty {
     let limit = match network {
         Network::Mainnet => zaino_consensus::POW_LIMIT_BITS,
-        Network::PubTestnet => zaino_consensus::TESTNET_POW_LIMIT_BITS,
+        Network::PubTestnet | Network::ConfiguredTestnet => zaino_consensus::TESTNET_POW_LIMIT_BITS,
         Network::Regtest => zaino_consensus::REGTEST_POW_LIMIT_BITS,
     };
     zaino_consensus::difficulty(bits, limit)
@@ -67,56 +69,77 @@ fn pools<E: std::fmt::Debug + std::fmt::Display>(
     served: &Served<'_>,
     through: Height,
     deltas: bool,
-) -> Result<(ValuePoolBalance, Vec<ValuePoolBalance>), QueryError<E>> {
+) -> Result<Pools, QueryError<E>> {
     let (chain, delta) = pool_values(served, through).map_err(fault)?;
-    let zatoshis = |value: i128| {
-        u64::try_from(value)
-            .ok()
-            .and_then(|value| Zatoshis::new(value).ok())
-            .ok_or_else(|| fault(format!("pool value {value} out of range")))
-    };
-    let balances = POOLS
+    let v7 = super::v7_pools::v7_pools(served, through).map_err(fault)?;
+    // PQ coins are transparent value; the deferred lockbox is `lockbox`;
+    // the FDLDF lockbox is a pool of its own, after the others, at every
+    // height as the validators list it
+    let mut values: Vec<(&str, i128, i128)> = POOLS
         .iter()
         .zip(chain)
         .zip(delta)
         .map(|((id, value), change)| {
-            Ok(ValuePoolBalance {
-                id: (*id).to_owned(),
-                chain_value: zatoshis(value)?,
-                monitored: value != 0,
-                value_delta: match deltas {
-                    true => Some(
-                        i64::try_from(change)
-                            .ok()
-                            .and_then(|change| SignedZatoshis::try_new(change).ok())
-                            .ok_or_else(|| fault("pool delta out of range"))?,
-                    ),
-                    false => None,
-                },
-            })
+            let more = match *id {
+                "transparent" => v7.pq,
+                "lockbox" => v7.deferred,
+                _ => Default::default(),
+            };
+            (*id, value + more.chain, change + more.delta)
         })
-        .collect::<Result<Vec<_>, QueryError<E>>>()?;
-    let total: i128 = chain.iter().sum();
-    let supply = ValuePoolBalance {
-        id: String::new(),
-        chain_value: zatoshis(total)?,
-        monitored: total != 0,
-        value_delta: match deltas {
-            true => Some(
-                i64::try_from(delta.iter().sum::<i128>())
-                    .ok()
-                    .and_then(|change| SignedZatoshis::try_new(change).ok())
-                    .ok_or_else(|| fault("supply delta out of range"))?,
-            ),
-            false => None,
-        },
+        .collect();
+    values.push(("fdldf", v7.fdldf.chain, v7.fdldf.delta));
+    let balance = |id: &str, value: i128, change: i128, monitored: bool| {
+        Ok::<_, QueryError<E>>(ValuePoolBalance {
+            id: id.to_owned(),
+            chain_value: u64::try_from(value)
+                .ok()
+                .and_then(|value| Zatoshis::new(value).ok())
+                .ok_or_else(|| fault(format!("pool value {value} out of range")))?,
+            monitored,
+            value_delta: match deltas {
+                true => Some(
+                    i64::try_from(change)
+                        .ok()
+                        .and_then(|change| SignedZatoshis::try_new(change).ok())
+                        .ok_or_else(|| fault("pool delta out of range"))?,
+                ),
+                false => None,
+            },
+        })
     };
-    Ok((supply, balances))
+    let balances = values
+        .iter()
+        .map(|(id, value, change)| balance(id, *value, *change, *value != 0))
+        .collect::<Result<Vec<_>, QueryError<E>>>()?;
+    let total: i128 = values.iter().map(|(_, value, _)| value).sum();
+    let change: i128 = values.iter().map(|(_, _, change)| change).sum();
+    Ok(Pools {
+        supply: balance("", total, change, total != 0)?,
+        balances,
+        // as zebrad: reported at every height, monitored from NU7 - 1
+        nsm: Some(balance(
+            "nsm",
+            v7.nsm.chain,
+            v7.nsm.delta,
+            v7.nsm_monitored,
+        )?),
+    })
+}
+
+/// The value pools after a block: the supply, each pool, and the value
+/// removed from circulation.
+struct Pools {
+    supply: ValuePoolBalance,
+    balances: Vec<ValuePoolBalance>,
+    nsm: Option<ValuePoolBalance>,
 }
 
 pub(super) fn tree_sizes(block: &MockBlock) -> BlockTreeSizes {
+    // as zebrad: an empty tree is left out
     let size = |info: Option<&zaino_primitives::types::TreeRootInfo>| {
-        info.map_or(TreeSize::ZERO, |info| info.size)
+        info.map(|info| info.size)
+            .filter(|size| *size != TreeSize::ZERO)
     };
     BlockTreeSizes {
         sapling: size(block.tree_roots.sapling.as_ref()),
@@ -133,12 +156,12 @@ fn verbose<E: std::fmt::Debug + std::fmt::Display>(
 ) -> Result<BlockVerbose, QueryError<E>> {
     // as zebrad: its block info is the best chain's, so a side-chain block
     // has no supply and no pools
-    let (supply, balances) = match served.is_best(block.hash()) {
+    let (supply, balances, nsm) = match served.is_best(block.hash()) {
         true => {
-            let (supply, balances) = pools(served, block.height(), true)?;
-            (Some(supply), balances)
+            let pools = pools(served, block.height(), true)?;
+            (Some(pools.supply), pools.balances, pools.nsm)
         }
-        false => (None, Vec::new()),
+        false => (None, Vec::new(), None),
     };
     let confirmations = confirmations(served, block);
     let header = &block.block.header;
@@ -156,7 +179,7 @@ fn verbose<E: std::fmt::Debug + std::fmt::Display>(
                 served,
                 block,
                 verbosity,
-                confirmations.to_rpc_i64(),
+                confirmations,
             )?)
         }
     };
@@ -182,6 +205,7 @@ fn verbose<E: std::fmt::Debug + std::fmt::Display>(
         chainwork: chainwork(served, block),
         chain_supply: supply,
         value_pools: balances,
+        nsm_value_balance: nsm,
         tree_sizes: tree_sizes(block),
         previous_block_hash: Some(header.prev_hash),
         next_block_hash: served.next_of(block).map(MockBlock::hash),
@@ -286,6 +310,7 @@ impl zaino_source::OneShotGetBlockDeltas for MockChain {
         };
         let network = served.facts().network;
         let ledger = Ledger::of(&served);
+        let pq = super::pq::PqLedger::of(&served);
         let address = |script: &[u8]| -> Option<TransparentAddress> {
             TransparentAddress::try_new(address_of(script, network)?).ok()
         };
@@ -320,11 +345,45 @@ impl zaino_source::OneShotGetBlockDeltas for MockChain {
                     })
                 })
                 .collect();
+            let lookup = |lock| {
+                super::pq::lookup_address(lock, network)
+                    .ok_or_else(|| fault("a PQ key with no lookup address"))
+            };
+            let mut pq_inputs = Vec::new();
+            for (input_index, input) in (0u32..).zip(&tx.transparent.pq_inputs) {
+                let created = pq
+                    .coins
+                    .get(&(input.prev_txid, input.prev_index))
+                    .ok_or_else(|| {
+                        fault(format!("{} spends a PQ coin the chain lacks", tx.txid))
+                    })?;
+                let value = i64::try_from(u64::from(created.output.value))
+                    .map_err(|_| fault("value past i64"))?;
+                pq_inputs.push(PqInputDelta {
+                    address: lookup(created.output.lock)?,
+                    satoshis: SignedZatoshis::try_new(-value)
+                        .map_err(|why| fault(why.to_string()))?,
+                    index: input_index,
+                    prev_txid: input.prev_txid,
+                    prev_output: input.prev_index,
+                });
+            }
+            let pq_outputs = super::pq::pq_outputs(tx)
+                .map(|(output_index, output)| {
+                    Ok(PqOutputDelta {
+                        address: lookup(output.lock)?,
+                        satoshis: output.value,
+                        index: output_index,
+                    })
+                })
+                .collect::<Result<_, QueryError<GetBlockDeltasError>>>()?;
             deltas.push(BlockDelta {
                 txid: tx.txid,
                 index,
                 inputs,
                 outputs,
+                pq_inputs,
+                pq_outputs,
             });
         }
         let header = &block.block.header;
@@ -358,7 +417,7 @@ fn branch(upgrades: &[NetworkUpgradeInfo], height: Option<Height>) -> ConsensusB
 fn chain_name(network: Network) -> &'static str {
     match network {
         Network::Mainnet => "main",
-        Network::PubTestnet => "test",
+        Network::PubTestnet | Network::ConfiguredTestnet => "test",
         Network::Regtest => "regtest",
     }
 }
@@ -376,7 +435,11 @@ impl zaino_source::OneShotGetBlockchainInfo for MockChain {
         };
         let facts = served.facts();
         let height = tip.height();
-        let (supply, balances) = pools(&served, height, false)?;
+        let Pools {
+            supply,
+            balances,
+            nsm,
+        } = pools(&served, height, false)?;
         let upgrades = facts
             .upgrades
             .iter()
@@ -402,6 +465,11 @@ impl zaino_source::OneShotGetBlockchainInfo for MockChain {
             commitments: 0,
             chain_supply: supply,
             value_pools: balances,
+            nsm_value_balance: nsm,
+            // zebrad has no such field
+            nsm_value_balance_zat: None,
+            // a zebrad with no freeze height set
+            shielded_pool_freezes: None,
             upgrades,
             consensus: ConsensusBranchIds {
                 chain_tip: branch(&facts.upgrades, Some(height)),
@@ -457,6 +525,13 @@ fn solution_rate(served: &Served<'_>, window: SolutionRateWindow, height: Option
     rate_over(&samples)
 }
 
+/// Whether NU7 or a later upgrade is in force at `height`.
+fn from_nu7(served: &Served<'_>, height: Height) -> bool {
+    crate::Activations::of_upgrades(&served.facts().upgrades)
+        .in_force(u32::from(height))
+        .is_some_and(|upgrade| upgrade >= crate::Upgrade::Nu7)
+}
+
 /// The block a solution rate is measured at and how many it averages:
 /// `height` clamped to the tip (the tip when absent), and the window, the
 /// difficulty averaging one being 17 blocks, 102 from NU7. `None` with no tip.
@@ -469,13 +544,10 @@ pub(crate) fn measured_blocks(
     let start = height.map_or(tip, |height| height.min(tip));
     let blocks = match window {
         SolutionRateWindow::Default => 120,
-        SolutionRateWindow::DifficultyAveraging => {
-            let nu7 = ConsensusBranchId::new(crate::Upgrade::Nu7.branch_id());
-            match branch_at(&served.facts().upgrades, start) == Some(nu7) {
-                true => 102,
-                false => 17,
-            }
-        }
+        SolutionRateWindow::DifficultyAveraging => match from_nu7(served, start) {
+            true => 102,
+            false => 17,
+        },
         SolutionRateWindow::Blocks(blocks) => blocks.get(),
     };
     Some((start, blocks))
@@ -618,27 +690,50 @@ impl zaino_source::OneShotPing for MockChain {
 }
 
 impl zaino_source::OneShotGetBlockSubsidy for MockChain {
-    /// The configured subsidy at any height, as zebrad answers one; from
-    /// NU7 (NSM reissuance) only up to the block after the tip, past which
-    /// it is `HeightNotReached`.
+    /// The schedule's subsidy at any height, split as zebrad's
+    /// `getblocksubsidy` splits it; Zakura lists the FDLDF lockbox after the
+    /// deferred one.
     async fn get_block_subsidy(
         &self,
         height: Height,
     ) -> Result<BlockSubsidy, QueryError<GetBlockSubsidyError>> {
+        const DEFERRED: (&str, &str) = ("Lockbox NU6", "https://zips.z.cash/zip-1015");
+        const FDLDF: (&str, &str) = (
+            "Future Dev and Legal Defense Fund Lockbox",
+            "https://zips.z.cash/zip-1018",
+        );
         let served = self
             .enter("get_block_subsidy", CallArg::Height(height))
             .await?;
-        let nu7 = ConsensusBranchId::new(crate::Upgrade::Nu7.branch_id());
-        let reissuing = branch_at(&served.facts().upgrades, height) == Some(nu7);
-        let known_through = served.tip_height().map_or(0, |tip| tip.saturating_add(1));
-        if reissuing && u32::from(height) > known_through {
-            return refused(GetBlockSubsidyError::HeightNotReached(height));
-        }
-        served
-            .facts()
-            .subsidy
-            .clone()
-            .ok_or_else(|| fault("no subsidy configured in NodeFacts"))
+        let schedule = served.facts().schedule();
+        let unstated = |error: SubsidyError| fault(error.to_string());
+        let issuance = Issuance::at(&schedule, u32::from(height), 0).map_err(unstated)?;
+        let zats = |value: u64| Zatoshis::new(value).map_err(|error| fault(error.to_string()));
+        let lockbox_streams = [(DEFERRED, issuance.deferred), (FDLDF, issuance.fdldf)]
+            .into_iter()
+            .filter(|(_, value)| *value > 0)
+            .map(|((recipient, specification), value)| {
+                Ok(LockboxStream {
+                    recipient: recipient.to_owned(),
+                    specification: specification.to_owned(),
+                    value: zats(value)?,
+                })
+            })
+            .collect::<Result<Vec<_>, QueryError<GetBlockSubsidyError>>>()?;
+        let lockbox_total = issuance
+            .deferred
+            .checked_add(issuance.fdldf)
+            .ok_or_else(|| fault("lockbox total out of range"))?;
+        Ok(BlockSubsidy {
+            miner: zats(issuance.miner_subsidy().map_err(unstated)?)?,
+            founders: zats(issuance.founders)?,
+            funding_streams_total: Zatoshis::ZERO,
+            lockbox_total: zats(lockbox_total)?,
+            total_block_subsidy: zats(issuance.subsidy)?,
+            // the mock's schedule has no stream paying an address
+            funding_streams: Vec::new(),
+            lockbox_streams,
+        })
     }
 }
 
@@ -711,7 +806,9 @@ mod tests {
 
         let nu7 = ChainBuilder::with(
             NodeFacts::regtest(),
-            Activations::default().at(Upgrade::Nu7, 10),
+            Activations::default()
+                .at(Upgrade::Nu6_3, 10)
+                .at(Upgrade::Nu7, 10),
         )
         .blocks(20)
         .build();
@@ -728,5 +825,28 @@ mod tests {
         };
         assert_eq!(averaging(20), Some((height(20), 102)));
         assert_eq!(averaging(5), Some((height(5), 17)));
+
+        // "from NU7" holds under every later upgrade
+        let nu8 = ChainBuilder::with(
+            NodeFacts::regtest(),
+            Activations::default()
+                .at(Upgrade::Nu6_3, 5)
+                .at(Upgrade::Nu7, 10)
+                .at(Upgrade::Nu8, 15),
+        )
+        .blocks(20)
+        .build();
+        let served = nu8
+            .enter::<GetNetworkSolPsError>("test", CallArg::None)
+            .await
+            .expect("served");
+        assert_eq!(
+            measured_blocks(
+                &served,
+                SolutionRateWindow::DifficultyAveraging,
+                Some(height(20))
+            ),
+            Some((height(20), 102))
+        );
     }
 }

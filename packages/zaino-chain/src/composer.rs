@@ -46,10 +46,10 @@ use zaino_primitives::types::{
     legacy_tree_from_frontier,
     rpc::{ChainTip, TransactionVerbose, TransactionVerbosity},
     AbsoluteChainWork, AddressBalance, AddressDelta, BlockConfirmations, BlockHash, BlockHeader,
-    BlockRef, ChainStateEpoch, CompactBlock, Height, Outpoint, PoolFrontier, PoolTreestate,
-    PreIndexCompactTx, ShieldedPool, SignedZatoshis, SubtreeIndex, SubtreeRoot, TransactionId,
-    TransactionLocation, TransparentAddress, TransparentAddressKey, TransparentOutput, Treestate,
-    Utxo, Zatoshis, ZatoshisFlowSum,
+    BlockRef, ChainStateEpoch, CoinAddress, CoinKey, CompactBlock, Height, Outpoint, PoolFrontier,
+    PoolTreestate, PreIndexCompactTx, ShieldedPool, SignedZatoshis, SubtreeIndex, SubtreeRoot,
+    TransactionId, TransactionLocation, TransparentCoin, TransparentLock, Treestate, Utxo,
+    Zatoshis, ZatoshisFlowSum,
 };
 
 use zaino_source::{TransactionAnswer, UtxoPage};
@@ -1842,6 +1842,7 @@ where
                 (Some(spender), _) => SpendStatus::SpentBy {
                     txid: spender.txid,
                     input_index: spender.input_index,
+                    list: spender.list,
                     height: spender.block.height,
                 },
                 (None, Some(spender)) => stored_spender(spender),
@@ -1860,7 +1861,7 @@ where
     async fn previous_outputs(
         &self,
         outpoints: &[Outpoint],
-    ) -> Result<Vec<Option<TransparentOutput>>> {
+    ) -> Result<Vec<Option<TransparentCoin>>> {
         if !self.served.contains(ChainCapability::Prevouts) {
             return Err(withheld(ChainCapability::Prevouts));
         }
@@ -1909,7 +1910,7 @@ where
 {
     /// The output `outpoint` names, where a best-chain block of the window
     /// creates it.
-    fn window_output(&self, outpoint: &Outpoint) -> Result<Option<Option<TransparentOutput>>> {
+    fn window_output(&self, outpoint: &Outpoint) -> Result<Option<Option<TransparentCoin>>> {
         let Some(position) = self
             .head
             .transaction_locations(&outpoint.txid)
@@ -1939,9 +1940,7 @@ where
                 ))
             })?
             .transparent
-            .outputs
-            .get(usize::try_from(outpoint.index).unwrap_or(usize::MAX))
-            .cloned();
+            .coin(outpoint.index);
         Ok(Some(output))
     }
 }
@@ -2023,8 +2022,8 @@ where
     // address history with nothing between them, shaped as the validator
     // shapes them; else the validator's answers.
 
-    async fn address_balance(&self, addresses: &[TransparentAddress]) -> Result<AddressBalance> {
-        let Some(effects) = self.local_effects(addresses, None).await? else {
+    async fn address_balance(&self, addresses: &[CoinAddress]) -> Result<AddressBalance> {
+        let Some(span) = self.local_span(addresses, None)? else {
             return self
                 .address_query(
                     self.fetch.source().get_address_balance(encoded(addresses)),
@@ -2032,27 +2031,19 @@ where
                 )
                 .await;
         };
-        let unspent = effects.unspent();
-        Ok(AddressBalance {
-            balance: Zatoshis::sum_balances(unspent.iter().map(|effect| effect.value))
-                .ok_or_else(|| amount_err("unspent outputs past the supply"))?,
-            received: ZatoshisFlowSum::try_accumulate(
-                effects
-                    .all
-                    .iter()
-                    .filter(|effect| effect.credit.is_some())
-                    .map(|effect| effect.value),
-            )
-            .ok_or_else(|| amount_err("received flow overflowed"))?,
-        })
+        // every spend is of an output received at or below it, so the whole
+        // history's net is what is unspent
+        let (received, spent) = self.flow(&span).await?;
+        let balance = received
+            .net(spent)
+            .and_then(|net| u64::try_from(net.as_i64()).ok())
+            .and_then(|net| Zatoshis::new(net).ok())
+            .ok_or_else(|| amount_err("an address spent more than it received"))?;
+        Ok(AddressBalance { balance, received })
     }
 
-    async fn address_utxos(
-        &self,
-        addresses: &[TransparentAddress],
-        page: UtxoPage,
-    ) -> Result<Vec<Utxo>> {
-        let Some(effects) = self.local_effects(addresses, None).await? else {
+    async fn address_utxos(&self, addresses: &[CoinAddress], page: UtxoPage) -> Result<Vec<Utxo>> {
+        let Some(span) = self.local_span(addresses, None)? else {
             return self
                 .address_query(
                     self.fetch
@@ -2062,16 +2053,15 @@ where
                 )
                 .await;
         };
-        let utxos = effects
-            .unspent()
+        let utxos = AddressEffects::ordered(self.unspent(&span, page.start()).await?)
+            .all
             .into_iter()
             .filter_map(|effect| {
-                let script = effect.credit.clone()?;
                 Some(Utxo {
                     address: effect.address.clone(),
                     txid: effect.txid,
                     output_index: effect.index,
-                    script,
+                    lock: effect.credit.clone()?,
                     satoshis: effect.value,
                     height: effect.height,
                 })
@@ -2086,12 +2076,12 @@ where
 
     async fn address_txids(
         &self,
-        addresses: &[TransparentAddress],
+        addresses: &[CoinAddress],
         start: Height,
         end: Height,
     ) -> Result<Vec<TransactionId>> {
         let range = Some((start, end, RangeRule::Clamped));
-        let Some(effects) = self.local_effects(addresses, range).await? else {
+        let Some(span) = self.local_span(addresses, range)? else {
             return self
                 .address_query(
                     self.fetch
@@ -2106,19 +2096,29 @@ where
                 )
                 .await;
         };
-        let txids = effects.transactions();
-        capped(txids.len())?;
-        Ok(txids)
+        // each transaction once, in chain order
+        let limit = self.config.max_address_scan_rows;
+        let mut touched: std::collections::BTreeMap<(Height, u32), TransactionId> =
+            std::collections::BTreeMap::new();
+        self.each_page(&span, |effects| {
+            for effect in effects {
+                touched.insert((effect.height, effect.position), effect.txid);
+            }
+            within(touched.len(), limit, "transactions")?;
+            capped(touched.len())
+        })
+        .await?;
+        Ok(touched.into_values().collect())
     }
 
     async fn address_deltas(
         &self,
-        addresses: &[TransparentAddress],
+        addresses: &[CoinAddress],
         start: Height,
         end: Height,
     ) -> Result<Vec<AddressDelta>> {
         let range = Some((start, end, RangeRule::Ordered));
-        let Some(effects) = self.local_effects(addresses, range).await? else {
+        let Some(span) = self.local_span(addresses, range)? else {
             return self
                 .address_query(
                     self.fetch
@@ -2133,7 +2133,16 @@ where
                 )
                 .await;
         };
-        capped(effects.transactions().len())?;
+        // the answer is the rows, so they are held, and bounded (K-01)
+        let limit = self.config.max_address_scan_rows;
+        let mut rows = Vec::new();
+        self.each_page(&span, |effects| {
+            rows.extend(effects);
+            within(rows.len(), limit, "rows of address history")
+        })
+        .await?;
+        let effects = AddressEffects::ordered(rows);
+        capped(effects.transactions())?;
         effects
             .all
             .iter()
@@ -2159,18 +2168,19 @@ where
     }
 }
 
-/// One effect on a queried address: an output paying it (`credit`, with the
-/// output's script) or an input spending such an output.
+/// One effect on a queried address: an output paying it (`credit`, with what
+/// the output is locked to) or an input spending such an output.
 struct AddressEffect {
-    address: TransparentAddress,
+    address: CoinAddress,
     height: Height,
     position: u32,
     txid: TransactionId,
-    /// The output index for a credit, the input index for a debit.
+    /// A credit's index in the outpoint space both kinds of output share; a
+    /// debit's position in its own input list.
     index: u32,
     value: Zatoshis,
-    /// The output's script for a credit; `None` for a debit.
-    credit: Option<zaino_primitives::types::Script>,
+    /// The output's script or PQ lock for a credit; `None` for a debit.
+    credit: Option<TransparentLock>,
     /// The outpoint created (credit) or spent (debit).
     outpoint: Outpoint,
 }
@@ -2182,30 +2192,66 @@ struct AddressEffects {
 }
 
 impl AddressEffects {
-    /// The credits no debit spends, in order.
-    fn unspent(&self) -> Vec<&AddressEffect> {
-        let spent: std::collections::HashSet<Outpoint> = self
-            .all
-            .iter()
-            .filter(|effect| effect.credit.is_none())
-            .map(|effect| effect.outpoint)
-            .collect();
-        self.all
-            .iter()
-            .filter(|effect| effect.credit.is_some() && !spent.contains(&effect.outpoint))
-            .collect()
+    fn ordered(mut all: Vec<AddressEffect>) -> Self {
+        // at one index a credit leads a debit, and a legacy input a PQ input
+        // (the two input lists are each numbered from zero)
+        all.sort_by_key(|effect| {
+            (
+                effect.height,
+                effect.position,
+                effect.index,
+                effect.credit.is_none(),
+                matches!(effect.address, CoinAddress::Pq(_)),
+            )
+        });
+        Self { all }
     }
 
-    /// Each transaction touching the addresses once, in order.
-    fn transactions(&self) -> Vec<TransactionId> {
-        let mut seen = std::collections::HashSet::new();
-        self.all
-            .iter()
-            .map(|effect| effect.txid)
-            .filter(|txid| seen.insert(*txid))
-            .collect()
+    /// How many transactions touch the addresses.
+    fn transactions(&self) -> usize {
+        let txids = self.all.iter().map(|effect| effect.txid);
+        txids.collect::<std::collections::HashSet<_>>().len()
     }
 }
+
+/// The history one query reads: each address once, by the key it is indexed
+/// under, over heights the chain holds. Empty where `start` is above `end`.
+struct AddressSpan {
+    addresses: HashMap<CoinKey, CoinAddress>,
+    start: Height,
+    end: Height,
+}
+
+/// A share of all outpoints: those whose key starts with `prefix`, `bits` long.
+#[derive(Clone, Copy, Default)]
+struct OutpointShare {
+    bits: u32,
+    prefix: u32,
+}
+
+impl OutpointShare {
+    fn holds(&self, outpoint: &Outpoint) -> bool {
+        // a txid is uniform; the index parts one transaction's outputs
+        let [a, b, c, d, ..] = <[u8; 32]>::from(outpoint.txid);
+        let key =
+            u32::from_le_bytes([a, b, c, d]).wrapping_add(outpoint.index.wrapping_mul(0x9e37_79b9));
+        let unused = u32::BITS.saturating_sub(self.bits);
+        key.checked_shr(unused).unwrap_or(0) == self.prefix
+    }
+
+    /// The share as two; `None` for one outpoint key.
+    fn halves(self) -> Option<(Self, Self)> {
+        let bits = self.bits.checked_add(1).filter(|bits| *bits <= u32::BITS)?;
+        let prefix = self.prefix << 1;
+        let half = |prefix| Self { bits, prefix };
+        Some((half(prefix), half(prefix | 1)))
+    }
+}
+
+/// Rows of history read at a time where each is joined with its transaction,
+/// and where its value alone is read. A request that ends stops at the next.
+const PAGE_ROWS: usize = 25_000;
+const FLOW_PAGE_ROWS: usize = 500_000;
 
 impl<Reader, HeadSnapshot, Source> ComposerSnapshot<Reader, HeadSnapshot, Source>
 where
@@ -2213,16 +2259,15 @@ where
     HeadSnapshot: ChainHeadTransparentHistoryService,
     Source: ChainViewSource,
 {
-    /// Every effect on `addresses` over `range` (`None`: the whole chain):
-    /// the store's to its tip, the head's above it. `None` sends the read to
-    /// the validator: address history not built locally. A withheld
-    /// capability and an address for another network are refused here, as
-    /// the validator refuses them.
-    async fn local_effects(
+    /// The history of `addresses` over `range` (`None`: the whole chain) where
+    /// it is all held here. `None` sends the read to the validator: address
+    /// history not built locally. A withheld capability and an address for
+    /// another network are refused here, as the validator refuses them.
+    fn local_span(
         &self,
-        addresses: &[TransparentAddress],
+        addresses: &[CoinAddress],
         range: Option<(Height, Height, RangeRule)>,
-    ) -> Result<Option<AddressEffects>> {
+    ) -> Result<Option<AddressSpan>> {
         if !self.served.contains(ChainCapability::AddressHistory) {
             return Err(withheld(ChainCapability::AddressHistory));
         }
@@ -2259,125 +2304,201 @@ where
         let network = self.reader.network();
         if let Some(foreign) = addresses.iter().find(|address| !address.is_for(network)) {
             return Err(ChainViewError::Rejected(format!(
-                "an address for another network: {foreign}"
+                "an address for another network: {}",
+                foreign.as_str()
             )));
         }
-        let by_key: HashMap<TransparentAddressKey, TransparentAddress> = addresses
+        let by_key: HashMap<CoinKey, CoinAddress> = addresses
             .iter()
             .map(|address| (address.key(), address.clone()))
             .collect();
-        let keys: Vec<TransparentAddressKey> = by_key.keys().copied().collect();
         let (start, end) = range.unwrap_or((Height::GENESIS, tip));
-        let end = end.min(tip);
-        let mut all = Vec::new();
-        if start > end {
-            return Ok(Some(AddressEffects { all }));
-        }
-        let named = |key: &TransparentAddressKey| {
-            by_key
-                .get(key)
-                .cloned()
-                .ok_or_else(|| ChainViewError::Fatal("an effect for an unasked address".to_owned()))
+        Ok(Some(AddressSpan {
+            addresses: by_key,
+            start,
+            end: end.min(tip),
+        }))
+    }
+
+    /// The part of `span` the store answers, to its tip.
+    fn stored(&self, span: &AddressSpan) -> Option<(Height, Height)> {
+        let end = span.end.min(self.coverage.store_top?);
+        (span.start <= end).then_some((span.start, end))
+    }
+
+    /// The part of `span` the head answers, above the store's tip.
+    fn recent(&self, span: &AddressSpan) -> Option<(Height, Height)> {
+        let above = match self.coverage.store_top {
+            Some(top) => top.checked_add(1)?,
+            None => Height::GENESIS,
         };
+        let start = span.start.max(above);
+        (start <= span.end).then_some((start, span.end))
+    }
 
-        // the store to its tip
-        if let Some(store_top) = self.coverage.store_top.filter(|top| *top >= start) {
-            let stored = self
-                .reader
-                .address_effects(&zaino_chain_store::TransparentHistoryQuery {
-                    addresses: keys.clone(),
-                    start,
-                    end: end.min(store_top),
-                    limit: self.config.max_address_scan_rows,
-                })
-                .await
-                .map_err(store_err)?;
-            for output in stored.outputs {
-                all.push(AddressEffect {
-                    address: named(&output.address)?,
-                    height: output.position.height,
-                    position: output.position.tx_index,
-                    txid: output.txid,
-                    index: output.outpoint.index,
-                    value: output.output.value,
-                    credit: Some(output.output.script),
-                    outpoint: output.outpoint,
-                });
+    /// `most` rows a page, within the query bound.
+    fn page_rows(&self, most: usize) -> usize {
+        most.min(self.config.max_address_scan_rows)
+    }
+
+    /// A page of what the window did for `key`, read on the blocking pool.
+    async fn head_page(
+        &self,
+        key: CoinKey,
+        (start, end): (Height, Height),
+    ) -> Result<(
+        zaino_chain_head::transparent::ChainHeadAddressEffects,
+        Option<Height>,
+    )> {
+        let head = self.head.clone();
+        let rows = self.page_rows(PAGE_ROWS);
+        tokio::task::spawn_blocking(move || head.address_page(key, start, end, rows))
+            .await
+            .map_err(|error| {
+                ChainViewError::Fatal(format!("an address read did not finish: {error}"))
+            })?
+            .map_err(head_err)
+    }
+
+    /// What `span`'s addresses received and spent in all.
+    async fn flow(&self, span: &AddressSpan) -> Result<(ZatoshisFlowSum, ZatoshisFlowSum)> {
+        let overflowed = || amount_err("an address's flow overflowed");
+        let sum = |values: &mut dyn Iterator<Item = Zatoshis>| {
+            ZatoshisFlowSum::try_accumulate(values).ok_or_else(overflowed)
+        };
+        let join = |total: ZatoshisFlowSum, more| total.try_join(more).ok_or_else(overflowed);
+        let mut received = ZatoshisFlowSum::from_summed(0);
+        let mut spent = ZatoshisFlowSum::from_summed(0);
+        for key in span.addresses.keys().copied() {
+            let mut rest = self.stored(span);
+            while let Some((start, end)) = rest {
+                let page = self
+                    .reader
+                    .address_flow(key, start, end, self.page_rows(FLOW_PAGE_ROWS))
+                    .await
+                    .map_err(store_err)?;
+                received = join(received, page.received)?;
+                spent = join(spent, page.spent)?;
+                rest = page.next.map(|next| (next, end));
             }
-            for spend in stored.spends {
-                all.push(AddressEffect {
-                    address: named(&spend.address)?,
-                    height: spend.position.height,
-                    position: spend.position.tx_index,
-                    txid: spend.txid,
-                    index: spend.input_index,
-                    value: spend.value,
-                    credit: None,
-                    outpoint: spend.outpoint,
-                });
+            let mut rest = self.recent(span);
+            while let Some((start, end)) = rest {
+                let (page, next) = self.head_page(key, (start, end)).await?;
+                received = join(received, sum(&mut page.outputs.iter().map(|o| o.value))?)?;
+                spent = join(spent, sum(&mut page.spends.iter().map(|s| s.value))?)?;
+                rest = next.map(|next| (next, end));
             }
         }
+        Ok((received, spent))
+    }
 
-        // the head above it
-        let above = self
-            .coverage
-            .store_top
-            .and_then(|top| top.checked_add(1))
-            .unwrap_or(Height::GENESIS)
-            .max(start);
-        if above <= end {
-            let recent = self
-                .head
-                .address_effects(&zaino_chain_head::transparent::TransparentHistoryQuery {
-                    addresses: keys,
-                    start: above,
-                    end,
-                    // what the store's rows left of the query's bound
-                    limit: self.config.max_address_scan_rows.saturating_sub(all.len()),
-                })
-                .map_err(head_err)?;
-            for output in recent
-                .outputs
-                .into_iter()
-                .filter(|o| o.block.height >= above)
-            {
-                all.push(AddressEffect {
-                    address: named(&output.address)?,
-                    height: output.block.height,
-                    position: output.tx_index,
-                    txid: output.outpoint.txid,
-                    index: output.outpoint.index,
-                    value: output.value,
-                    credit: Some(output.script),
-                    outpoint: output.outpoint,
+    /// The credits of `span` at or above `from` that nothing in it spends.
+    ///
+    /// Coins spent later in the history are held until their spend is read.
+    /// Where they pass the bound, half the outpoints are set down for a pass
+    /// of their own, so a long history costs passes, not memory, and only
+    /// what is unspent at the end is refused for being too much.
+    async fn unspent(&self, span: &AddressSpan, from: Height) -> Result<Vec<AddressEffect>> {
+        let limit = self.config.max_address_scan_rows;
+        let mut unspent = Vec::new();
+        let mut shares = vec![OutpointShare::default()];
+        while let Some(mut share) = shares.pop() {
+            let mut open: HashMap<Outpoint, AddressEffect> = HashMap::new();
+            self.each_page(span, |effects| {
+                for effect in effects {
+                    match effect.credit {
+                        Some(_) if effect.height < from || !share.holds(&effect.outpoint) => {}
+                        Some(_) => {
+                            open.insert(effect.outpoint, effect);
+                        }
+                        None => {
+                            open.remove(&effect.outpoint);
+                        }
+                    }
+                }
+                while open.len() > limit {
+                    let Some((kept, later)) = share.halves() else {
+                        return within(open.len(), limit, "unspent outputs");
+                    };
+                    open.retain(|outpoint, _| kept.holds(outpoint));
+                    shares.push(later);
+                    share = kept;
+                }
+                Ok(())
+            })
+            .await?;
+            unspent.extend(open.into_values());
+            within(unspent.len(), limit, "unspent outputs")?;
+        }
+        Ok(unspent)
+    }
+
+    /// Gives `each` every effect in `span` a page at a time: one address after
+    /// another, each in chain order, a page's credits before its debits.
+    async fn each_page(
+        &self,
+        span: &AddressSpan,
+        mut each: impl FnMut(Vec<AddressEffect>) -> Result<()> + Send,
+    ) -> Result<()> {
+        for (key, address) in &span.addresses {
+            let mut rest = self.stored(span);
+            while let Some((start, end)) = rest {
+                let page = self
+                    .reader
+                    .address_page(*key, start, end, self.page_rows(PAGE_ROWS))
+                    .await
+                    .map_err(store_err)?;
+                let credits = page.effects.outputs.into_iter().map(|o| AddressEffect {
+                    address: address.clone(),
+                    height: o.position.height,
+                    position: o.position.tx_index,
+                    txid: o.txid,
+                    index: o.outpoint.index,
+                    value: o.output.value(),
+                    credit: Some(o.output.lock()),
+                    outpoint: o.outpoint,
                 });
-            }
-            for spend in recent
-                .spends
-                .into_iter()
-                .filter(|s| s.block.height >= above)
-            {
-                all.push(AddressEffect {
-                    address: named(&spend.address)?,
-                    height: spend.block.height,
-                    position: spend.tx_index,
-                    txid: spend.txid,
-                    index: spend.input_index,
-                    value: spend.value,
+                let debits = page.effects.spends.into_iter().map(|s| AddressEffect {
+                    address: address.clone(),
+                    height: s.position.height,
+                    position: s.position.tx_index,
+                    txid: s.txid,
+                    index: s.input_index,
+                    value: s.value,
                     credit: None,
-                    outpoint: spend.outpoint,
+                    outpoint: s.outpoint,
                 });
+                each(credits.chain(debits).collect())?;
+                rest = page.next.map(|next| (next, end));
+            }
+            let mut rest = self.recent(span);
+            while let Some((start, end)) = rest {
+                let (page, next) = self.head_page(*key, (start, end)).await?;
+                let credits = page.outputs.into_iter().map(|o| AddressEffect {
+                    address: address.clone(),
+                    height: o.block.height,
+                    position: o.tx_index,
+                    txid: o.outpoint.txid,
+                    index: o.outpoint.index,
+                    value: o.value,
+                    credit: Some(o.lock),
+                    outpoint: o.outpoint,
+                });
+                let debits = page.spends.into_iter().map(|s| AddressEffect {
+                    address: address.clone(),
+                    height: s.block.height,
+                    position: s.tx_index,
+                    txid: s.txid,
+                    index: s.input_index,
+                    value: s.value,
+                    credit: None,
+                    outpoint: s.outpoint,
+                });
+                each(credits.chain(debits).collect())?;
+                rest = next.map(|next| (next, end));
             }
         }
-        all.sort_by_key(|effect| {
-            (
-                effect.height,
-                effect.position,
-                effect.index,
-                effect.credit.is_none(),
-            )
-        });
-        Ok(Some(AddressEffects { all }))
+        Ok(())
     }
 }
 
@@ -2515,6 +2636,7 @@ fn stored_spender(spender: zaino_chain_store::SpenderRef) -> SpendStatus {
     SpendStatus::SpentBy {
         txid: spender.txid,
         input_index: spender.input_index,
+        list: spender.list,
         height: spender.position.height,
     }
 }
@@ -2531,10 +2653,14 @@ enum RangeRule {
 
 /// An answer over the validator's result limit is refused, as it refuses it.
 fn capped(rows: usize) -> Result<()> {
-    match rows > zaino_source::MAX_ADDRESS_QUERY_RESULTS {
+    within(rows, zaino_source::MAX_ADDRESS_QUERY_RESULTS, "results")
+}
+
+/// Refuses a query that holds more than `limit` of `what`.
+fn within(held: usize, limit: usize, what: &str) -> Result<()> {
+    match held > limit {
         true => Err(ChainViewError::Rejected(format!(
-            "more than {} results",
-            zaino_source::MAX_ADDRESS_QUERY_RESULTS
+            "more than {limit} {what}"
         ))),
         false => Ok(()),
     }
@@ -2555,7 +2681,7 @@ fn amount_err(what: &str) -> ChainViewError {
 /// The ports take encoded strings because that is what the validator's RPC
 /// takes; this crate's surface takes the domain type, so the encoding happens
 /// once here rather than at every call site.
-fn encoded(addresses: &[TransparentAddress]) -> Vec<String> {
+fn encoded(addresses: &[CoinAddress]) -> Vec<String> {
     addresses
         .iter()
         .map(|address| address.as_str().to_owned())
@@ -2565,6 +2691,28 @@ fn encoded(addresses: &[TransparentAddress]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Halving a share down to one key always leaves an outpoint in exactly
+    /// one of the shares.
+    #[test]
+    fn an_outpoint_is_in_one_share_at_every_depth() {
+        for seed in 0..64u8 {
+            let outpoint = Outpoint {
+                txid: TransactionId::from([seed.wrapping_mul(37); 32]),
+                index: u32::from(seed),
+            };
+            let mut share = OutpointShare::default();
+            assert!(share.holds(&outpoint), "the whole holds every outpoint");
+            while let Some((left, right)) = share.halves() {
+                assert_ne!(left.holds(&outpoint), right.holds(&outpoint));
+                share = match left.holds(&outpoint) {
+                    true => left,
+                    false => right,
+                };
+            }
+            assert_eq!(share.bits, u32::BITS);
+        }
+    }
 
     /// A capability the head does not build is not built; a failed extension
     /// or a built one that fails to read is a fault, never a reason to fall
@@ -2624,11 +2772,13 @@ mod tests {
         let snapshot = view.snapshot();
         let reference = rig(chain()).store_to(store_top).build().await;
         let expected = reference.view().snapshot();
-        let miner = vec![TransparentAddress::try_new(
-            zaino_source_mock::address_of(&zaino_source_mock::MINER_SCRIPT, Network::Regtest)
-                .expect("standard"),
-        )
-        .expect("valid")];
+        let miner = vec![CoinAddress::Legacy(
+            zaino_primitives::types::TransparentAddress::try_new(
+                zaino_source_mock::address_of(&zaino_source_mock::MINER_SCRIPT, Network::Regtest)
+                    .expect("standard"),
+            )
+            .expect("valid"),
+        )];
         let (start, end) = (height(0), height(TIP));
         assert_eq!(
             snapshot

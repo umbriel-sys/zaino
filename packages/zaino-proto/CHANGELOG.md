@@ -13,6 +13,16 @@ and this library adheres to Rust's notion of
 ### Removed
 ### Fixed
 
+## [0.8.0] - 2026-12-16
+### Changed
+- `PoolTypeFilter` reads a repeated pool once; `PoolTypeError::DuplicatePoolType` is gone. `service` uses `compact_formats`' `CompactTxIn`, `TxOut` and `CompactPqTxOut` instead of its own unused copies.
+  _Migration:_ Drop the `DuplicatePoolType` arm, and name the three types from `compact_formats`.
+- The vendored protocol is lightwallet-protocol v0.7.0: `CompactTx.pq_vin` / `pq_vout`, `CompactPqTxOut`, `PoolType::PqTransparent`, `PqOutputData`, `GetAddressUtxosReply.pq` and `LightdInfo.pq_transparent_support` / `pq_compact_support`. `PoolTypeFilter` knows the fifth pool (`includes_pq_transparent`), which the default filter leaves out; `compact` writes PQ lists (`pq_output_to_wire`) and maps the pool to the domain filter.
+  _Migration:_ Set the new fields where a generated message is built by hand: empty PQ lists, `pq: None`, and the two support flags.
+- dependency `zaino-primitives` 0.5.0→0.6.0 crossed the requirement `^0.5.0`
+### Internal
+- Test fixtures construct the compact transaction's PQ lists.
+
 ## [0.7.0] - 2026-12-04
 ### Added
 - Feature `zaino-primitives`: `compact::{compact_block_to_wire, compact_tx_to_wire, pool_filter_from_wire}`, and `write_compact_block` / `compact_block_len`, a direct writer byte-equal to prost's encoding. Fees are served (saturated to `u32`, unset where unknown); tree sizes are zero only for nullifiers-only reads.

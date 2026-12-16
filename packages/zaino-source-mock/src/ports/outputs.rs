@@ -2,7 +2,7 @@
 
 use zaino_primitives::types::{
     rpc::{ScriptPubKey, SpentInfo, SpentOutpoint, TxOut},
-    BlockConfirmations, OutputIndex, TransactionId, TxConfirmations,
+    BlockConfirmations, InputList, OutputIndex, TransactionId, TxConfirmations,
 };
 use zaino_source::{GetSpentInfoError, GetTxOutError, QueryError, SendRawTransactionError};
 
@@ -10,22 +10,13 @@ use super::fault;
 use super::ledger::Ledger;
 use crate::{CallArg, MockChain};
 
-/// zebrad's `scriptPubKey` for a script: rendered by zebra-rpc's own
-/// builder (the disassembly always, zebrad's script types) and read by the
-/// zcash RPC adapter's parser.
+/// zebrad's `scriptPubKey` for a script (the disassembly always, zebrad's
+/// script types), from `zaino-encoding`'s renderer.
 fn script_pub_key(
     script: &zaino_primitives::types::Script,
-    network: &zebra_chain::parameters::Network,
-) -> Result<ScriptPubKey, QueryError<GetTxOutError>> {
-    let output = zebra_chain::transparent::Output {
-        value: zebra_chain::amount::Amount::zero(),
-        lock_script: zebra_chain::transparent::Script::new(script.as_bytes()),
-    };
-    let object = zebra_rpc::client::ScriptPubKey::from_output(&output, network);
-    let json =
-        serde_json::to_value(&object).map_err(|error| fault(format!("scriptPubKey: {error}")))?;
-    zaino_source_zcash_rpc::parse_script_pub_key_object(&json)
-        .map_err(|error| fault(format!("scriptPubKey: {error}")))
+    network: zaino_primitives::types::Network,
+) -> ScriptPubKey {
+    zaino_encoding::script_pub_key(script.as_bytes(), network)
 }
 
 /// A transaction's version from its consensus bytes: the header word less
@@ -61,7 +52,7 @@ impl zaino_source::OneShotGetTxOut for MockChain {
             return Ok(None);
         };
         let (best_block, tip_height) = (tip.hash(), tip.height());
-        let network = super::tx_objects::zebra_network(&served)?;
+        let network = served.facts().network;
         let ledger = Ledger::of(&served);
         let mempool = served.mempool();
         let spent_in_mempool = include_mempool
@@ -94,7 +85,7 @@ impl zaino_source::OneShotGetTxOut for MockChain {
                     tip_height,
                 )),
                 value: created.output.value,
-                script_pub_key: script_pub_key(&created.output.script, &network)?,
+                script_pub_key: script_pub_key(&created.output.script, network),
                 coinbase: created.coinbase,
                 version: version_of(bytes)?,
             }));
@@ -117,7 +108,7 @@ impl zaino_source::OneShotGetTxOut for MockChain {
             best_block,
             confirmations: TxConfirmations::Mempool,
             value: output.value,
-            script_pub_key: script_pub_key(&output.script, &network)?,
+            script_pub_key: script_pub_key(&output.script, network),
             coinbase: false,
             version: version_of(bytes.as_ref())?,
         }))
@@ -134,10 +125,16 @@ impl zaino_source::OneShotGetSpentInfo for MockChain {
             .enter("get_spent_info", CallArg::Outpoint(outpoint))
             .await?;
         let ledger = Ledger::of(&served);
-        match ledger.spenders.get(&(outpoint.txid, outpoint.index)) {
-            Some(spender) => Ok(SpentInfo {
+        let pq = super::pq::PqLedger::of(&served);
+        let key = (outpoint.txid, outpoint.index);
+        // an outpoint names one coin, spent by an input of its own kind
+        let legacy = ledger.spenders.get(&key).map(|by| (by, InputList::Legacy));
+        let spender = legacy.or_else(|| pq.spenders.get(&key).map(|by| (by, InputList::Pq)));
+        match spender {
+            Some((spender, input_list)) => Ok(SpentInfo {
                 txid: spender.txid,
                 index: spender.input,
+                input_list,
                 height: spender.height,
             }),
             None => Err(QueryError::Domain(GetSpentInfoError::NotSpent)),

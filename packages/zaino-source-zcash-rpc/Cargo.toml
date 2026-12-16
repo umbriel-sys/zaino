@@ -1,6 +1,6 @@
 [package]
 name = "zaino-source-zcash-rpc"
-version = "0.1.0"
+version = "0.2.0"
 edition.workspace = true
 authors.workspace = true
 repository.workspace = true
@@ -32,9 +32,12 @@ zaino-encoding.workspace = true
 tracing = ["dep:tracing"]
 
 [dev-dependencies]
+proptest.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "net", "io-util"] }
 zcash_primitives = { workspace = true, features = ["test-dependencies"] }
+zcash_protocol.workspace = true
 zebra-chain = { workspace = true, features = ["proptest-impl"] }
+zebra-rpc.workspace = true
 zebra-test.workspace = true
 
 [lints.rust]

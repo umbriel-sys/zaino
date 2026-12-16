@@ -7,6 +7,21 @@ and this library adheres to Rust's notion of
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-16
+### Added
+- The reader answers `address_page` and `address_flow`, on the blocking pool.
+- The store folds v7 blocks: prevouts resolve for both input lists, and the transparent reads answer PQ coins, their spenders and their history.
+- A `ConfiguredTestnet` store lives under `configured-testnet`.
+### Changed
+- dependency `zaino-chain-store` 0.3.0→0.4.0 crossed the requirement `^0.3.0`
+- dependency `zaino-indexes` 0.1.0→0.2.0 crossed the requirement `^0.1.0`
+- dependency `zaino-persistence` 0.1.0→0.2.0 crossed the requirement `^0.1.0`
+- dependency `zaino-primitives` 0.5.0→0.6.0 crossed the requirement `^0.5.0`
+- dependency `zaino-source` 0.4.0→0.5.0 crossed the requirement `^0.4.0`
+### Fixed
+- `remaining_outputs` names the block its counts are after. It answered the index's newest counts as the watermark's. `txout_set_at` reads the set's totals at a height.
+- A compact read naming PQ transparent without transparent reads the transparent index: it answered empty PQ lists.
+
 ## [0.1.0] - 2026-12-04
 ### Added
 - `headers_chunk` answers each block's size from I-01.

@@ -23,8 +23,8 @@ use zaino_chain_head::ChainHeadBlockService as _;
 use zaino_chain_store::PoolFilter;
 use zaino_primitives::types::rpc::TransactionVerbosity;
 use zaino_primitives::types::{
-    BlockRef, CompactBlock, PreIndexCompactTx, ShieldedPool, TransactionId, TransactionLocation,
-    TransparentAddress,
+    BlockRef, CoinAddress, CompactBlock, PreIndexCompactTx, ShieldedPool, TransactionId,
+    TransactionLocation, TransparentAddress, TransparentCoin,
 };
 use zaino_source::{OneShotGetTransaction as _, TransactionAnswer};
 use zaino_source_mock::{address_of, CallArg, Mempool, NodeFacts, MINER_SCRIPT};
@@ -791,7 +791,7 @@ async fn an_invalid_request_is_rejected() {
             .expect("a standard script has an address"),
     )
     .expect("a valid mainnet address");
-    let addresses = [foreign];
+    let addresses = [CoinAddress::Legacy(foreign)];
 
     assert!(matches!(
         snapshot.address_balance(&addresses).await,
@@ -828,11 +828,13 @@ async fn an_invalid_request_is_rejected() {
 async fn validator_answers_pass_through() {
     let rig = caught_up().await;
     let snapshot = rig.view().snapshot();
-    let miner = TransparentAddress::try_new(
-        address_of(&MINER_SCRIPT, zaino_primitives::types::Network::Regtest)
-            .expect("a standard script has an address"),
-    )
-    .expect("a valid regtest address");
+    let miner = CoinAddress::Legacy(
+        TransparentAddress::try_new(
+            address_of(&MINER_SCRIPT, zaino_primitives::types::Network::Regtest)
+                .expect("a standard script has an address"),
+        )
+        .expect("a valid regtest address"),
+    );
 
     let balance = snapshot
         .address_balance(std::slice::from_ref(&miner))
@@ -1285,7 +1287,7 @@ async fn previous_outputs_merge_the_store_and_the_window() {
 
     let mut expected: Vec<_> = outpoints
         .iter()
-        .map(|outpoint| Some(output_of(&rig.chain, *outpoint)))
+        .map(|outpoint| Some(TransparentCoin::Legacy(output_of(&rig.chain, *outpoint))))
         .collect();
     expected.extend([None, None]);
     assert_eq!(
@@ -1452,6 +1454,7 @@ fn spent_by(
                     return SpendStatus::SpentBy {
                         txid: tx.txid,
                         input_index,
+                        list: zaino_primitives::types::InputList::Legacy,
                         height: height(h),
                     };
                 }

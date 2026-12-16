@@ -1,5 +1,6 @@
 //! Block and block header.
 
+use super::script::Script;
 use super::transaction::Transaction;
 use super::{
     BlockCommitments, BlockHash, BlockTime, CompactDifficulty, EquihashNonce, EquihashSolution,
@@ -81,12 +82,18 @@ impl Block {
     /// bytes the block was parsed from.
     pub fn try_new(
         header: BlockHeader,
-        transactions: Vec<Transaction>,
+        mut transactions: Vec<Transaction>,
         size: u32,
     ) -> Result<Self, BlockError> {
         if transactions.is_empty() {
             return Err(BlockError::NoTransactions);
         }
+        // a block is held as long as the window is deep, so its thousands of
+        // scripts are one allocation, not one each
+        let outputs = transactions
+            .iter_mut()
+            .flat_map(|tx| &mut tx.transparent.outputs);
+        Script::pack(outputs.map(|output| &mut output.script));
         Ok(Self {
             header,
             transactions,
@@ -139,10 +146,12 @@ pub struct ChainMetadata {
 
 impl From<super::BlockTreeSizes> for ChainMetadata {
     fn from(sizes: super::BlockTreeSizes) -> Self {
+        // a pool the validator left out holds no notes
+        let size = |listed: Option<TreeSize>| listed.unwrap_or(TreeSize::ZERO);
         Self {
-            sapling_tree_size: sizes.sapling,
-            orchard_tree_size: sizes.orchard,
-            ironwood_tree_size: sizes.ironwood,
+            sapling_tree_size: size(sizes.sapling),
+            orchard_tree_size: size(sizes.orchard),
+            ironwood_tree_size: size(sizes.ironwood),
         }
     }
 }
@@ -198,6 +207,37 @@ mod tests {
             sapling: Default::default(),
             orchard: Default::default(),
             ironwood: Default::default(),
+            v7: None,
+        }
+    }
+
+    /// Every output keeps its script, and the block's are in one allocation.
+    #[test]
+    fn a_blocks_scripts_share_one_allocation() {
+        let scripts: Vec<Vec<u8>> = vec![vec![1; 25], Vec::new(), vec![2; 23], vec![3; 9_000]];
+        let output = |script: &Vec<u8>| crate::types::TransparentOutput {
+            value: crate::types::Zatoshis::ZERO,
+            script: Script::new(script.clone()),
+        };
+        let mut transactions = vec![tx(1), tx(2), tx(3)];
+        transactions[0].transparent.outputs = scripts[..1].iter().map(output).collect();
+        transactions[2].transparent.outputs = scripts[1..].iter().map(output).collect();
+        let block = Block::try_new(header(), transactions, 1_487).expect("a block");
+        let packed: Vec<&Script> = block
+            .transactions()
+            .iter()
+            .flat_map(|tx| &tx.transparent.outputs)
+            .map(|output| &output.script)
+            .collect();
+        let bytes: Vec<Vec<u8>> = packed.iter().map(|s| s.as_bytes().to_vec()).collect();
+        assert_eq!(bytes, scripts);
+        let filled: Vec<_> = packed
+            .iter()
+            .map(|script| script.as_bytes())
+            .filter(|bytes| !bytes.is_empty())
+            .collect();
+        for pair in filled.windows(2) {
+            assert_eq!(pair[0].as_ptr_range().end, pair[1].as_ptr(), "adjacent");
         }
     }
 

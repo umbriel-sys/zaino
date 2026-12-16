@@ -46,6 +46,30 @@ pub(crate) mod txout_set;
 /// Blocks the root may lag the store watermark before the views are rebased.
 pub(crate) const REBASE_EVERY: u32 = 32;
 
+/// Blocks the window's floor may be above a root while the store is behind:
+/// the trimmed blocks' rows stay until a rebase, so a store that has stopped
+/// must not let them grow without end.
+#[cfg(any(
+    feature = "txout_set",
+    feature = "address_history",
+    feature = "compact_blocks",
+    feature = "tree_state",
+    feature = "history_tree"
+))]
+const MAX_LAG: u32 = 1_000;
+
+/// `built` as it was, where its rebase could not be seeded: it goes on over
+/// its old root, and the next tick tries again.
+#[cfg(any(
+    feature = "txout_set",
+    feature = "tree_state",
+    feature = "history_tree"
+))]
+pub(crate) fn kept<T: Clone>(extension: &'static str, failure: &Failure, built: &T) -> T {
+    tracing::warn!(extension, %failure, "chain head rebase not seeded: keeping the views and trying again");
+    built.clone()
+}
+
 /// Why an extension stopped: its slot carries the reason until it is rebuilt.
 #[derive(Debug, Clone, thiserror::Error)]
 #[error("{0}")]
@@ -357,8 +381,8 @@ fn store_behind(
     )))
 }
 
-/// The wait as a slot, where `previous` has nothing built to keep: a built
-/// extension goes on from its own views and is not darkened.
+/// What one advance found of the store, which says where each extension
+/// seeded from it sits and what its failure means.
 #[cfg(any(
     feature = "txout_set",
     feature = "address_history",
@@ -366,10 +390,61 @@ fn store_behind(
     feature = "tree_state",
     feature = "history_tree"
 ))]
-fn held<T>(waiting: Option<&Failure>, previous: Option<&Slot<T>>) -> Option<Slot<T>> {
-    match (waiting, previous) {
-        (None, _) | (Some(_), Some(Slot::Built(_))) => None,
-        (Some(waiting), _) => Some(Slot::Failed(waiting.clone())),
+struct Store<'a> {
+    enabled: &'a Enabled,
+    graph: &'a PersistentSnapshot,
+    /// The store's tip when the advance started.
+    tip: Option<BlockRef>,
+    root: Result<BlockRef, Failure>,
+    /// The store is behind the window.
+    waiting: Option<Failure>,
+}
+
+#[cfg(any(
+    feature = "txout_set",
+    feature = "address_history",
+    feature = "compact_blocks",
+    feature = "tree_state",
+    feature = "history_tree"
+))]
+impl Store<'_> {
+    /// The root for an extension whose views are `built`. While the store is
+    /// behind the window it can seed nothing there, so views still under the
+    /// trunk keep their own root, and an extension without any waits.
+    fn root<I: zaino_indexes::Index>(
+        &self,
+        built: Option<&folded::Folded<I>>,
+    ) -> Result<BlockRef, Failure> {
+        let near = |root: BlockRef| {
+            let floor = u32::from(self.graph.lowest_retained_height());
+            floor.saturating_sub(u32::from(root.height)) <= MAX_LAG
+        };
+        match (&self.waiting, built) {
+            (None, _) => self.root.clone(),
+            (Some(_), Some(built)) if built.under_trunk(self.graph) && near(built.root()) => {
+                Ok(built.root())
+            }
+            (Some(waiting), _) => Err(waiting.clone()),
+        }
+    }
+
+    /// The slot after an advance. A store behind the window, or one that
+    /// moved under the advance, could not answer yet: that is a wait, and the
+    /// next tick asks again. Any other failure is a fault.
+    fn slot<T>(&self, extension: &'static str, advanced: Result<T, Failure>) -> Slot<T> {
+        let failure = match advanced {
+            Ok(built) => return Slot::Built(built),
+            Err(failure) => failure,
+        };
+        if let Some(waiting) = &self.waiting {
+            tracing::debug!(extension, %failure, "the store is behind the window");
+            return Slot::Failed(waiting.clone());
+        }
+        if self.enabled.store_tip() != self.tip {
+            tracing::info!(extension, %failure, "the store moved during the chain head's advance: building the extension again");
+            return Slot::Failed(failure);
+        }
+        failed(extension, failure)
     }
 }
 
@@ -438,96 +513,80 @@ pub(crate) async fn advance(
         feature = "tree_state",
         feature = "history_tree"
     ))]
-    let waiting = store_behind(enabled, graph, watermark);
+    let store = Store {
+        enabled,
+        graph,
+        tip: watermark,
+        root: root.clone(),
+        waiting: store_behind(enabled, graph, watermark),
+    };
 
+    // needs nothing of the store: its failure is always a fault
     #[cfg(feature = "transactions")]
     if enabled.transactions {
-        next.transactions = Some(
-            transactions::advance(enabled, previous.transactions.as_ref(), graph, &root).await,
-        );
+        let built = previous.transactions.as_ref().and_then(Slot::built);
+        let advanced = match root {
+            Ok(root) => transactions::advance(enabled, built, graph, root).await,
+            Err(failure) => Err(failure),
+        };
+        next.transactions = Some(match advanced {
+            Ok(built) => Slot::Built(built),
+            Err(failure) => failed(transactions::NAME, failure),
+        });
     }
     #[cfg(feature = "txout_set")]
     if let Some(ports) = &enabled.txout_set {
-        next.txout_set = Some(match held(waiting.as_ref(), previous.txout_set.as_ref()) {
-            Some(waiting) => waiting,
-            None => {
-                txout_set::advance(
-                    enabled,
-                    ports,
-                    previous.txout_set.as_ref(),
-                    graph,
-                    &root,
-                    next.transactions.as_ref().and_then(Slot::built),
-                )
-                .await
-            }
-        });
+        let built = previous.txout_set.as_ref().and_then(Slot::built);
+        let transactions = next.transactions.as_ref().and_then(Slot::built);
+        let advanced = match store.root(built.map(|built| &built.folded)) {
+            Ok(root) => txout_set::advance(enabled, ports, built, graph, root, transactions).await,
+            Err(failure) => Err(failure),
+        };
+        next.txout_set = Some(store.slot(txout_set::NAME, advanced));
     }
     #[cfg(feature = "address_history")]
     if let Some(prevouts) = &enabled.address_history {
-        next.address_history = Some(
-            match held(waiting.as_ref(), previous.address_history.as_ref()) {
-                Some(waiting) => waiting,
-                None => {
-                    address_history::advance(
-                        enabled,
-                        prevouts.as_ref(),
-                        previous.address_history.as_ref(),
-                        graph,
-                        &root,
-                        next.transactions.as_ref().and_then(Slot::built),
-                    )
-                    .await
-                }
-            },
-        );
+        let built = previous.address_history.as_ref().and_then(Slot::built);
+        let transactions = next.transactions.as_ref().and_then(Slot::built);
+        let prevouts = prevouts.as_ref();
+        let advanced = match store.root(built.map(|built| &built.folded)) {
+            Ok(root) => {
+                address_history::advance(enabled, prevouts, built, graph, root, transactions).await
+            }
+            Err(failure) => Err(failure),
+        };
+        next.address_history = Some(store.slot(address_history::NAME, advanced));
     }
     #[cfg(feature = "compact_blocks")]
     if let Some(prevouts) = &enabled.compact_blocks {
-        next.compact_blocks = Some(
-            match held(waiting.as_ref(), previous.compact_blocks.as_ref()) {
-                Some(waiting) => waiting,
-                None => {
-                    compact_blocks::advance(
-                        enabled,
-                        prevouts.as_ref(),
-                        previous.compact_blocks.as_ref(),
-                        graph,
-                        &root,
-                        next.transactions.as_ref().and_then(Slot::built),
-                    )
-                    .await
-                }
-            },
-        );
+        let built = previous.compact_blocks.as_ref().and_then(Slot::built);
+        let transactions = next.transactions.as_ref().and_then(Slot::built);
+        let prevouts = prevouts.as_ref();
+        let advanced = match store.root(built.map(|built| &built.folded)) {
+            Ok(root) => {
+                compact_blocks::advance(enabled, prevouts, built, graph, root, transactions).await
+            }
+            Err(failure) => Err(failure),
+        };
+        next.compact_blocks = Some(store.slot(compact_blocks::NAME, advanced));
     }
     #[cfg(feature = "tree_state")]
     if let Some(ports) = &enabled.tree_state {
-        next.tree_state = Some(match held(waiting.as_ref(), previous.tree_state.as_ref()) {
-            Some(waiting) => waiting,
-            None => {
-                tree_state::advance(enabled, ports, previous.tree_state.as_ref(), graph, &root)
-                    .await
-            }
-        });
+        let built = previous.tree_state.as_ref().and_then(Slot::built);
+        let advanced = match store.root(built.map(|built| &built.folded)) {
+            Ok(root) => tree_state::advance(enabled, ports, built, graph, root).await,
+            Err(failure) => Err(failure),
+        };
+        next.tree_state = Some(store.slot(tree_state::NAME, advanced));
     }
     #[cfg(feature = "history_tree")]
     if let Some(seed) = &enabled.history_tree {
-        next.history_tree = Some(
-            match held(waiting.as_ref(), previous.history_tree.as_ref()) {
-                Some(waiting) => waiting,
-                None => {
-                    history_tree::advance(
-                        enabled,
-                        seed.as_ref(),
-                        previous.history_tree.as_ref(),
-                        graph,
-                        &root,
-                    )
-                    .await
-                }
-            },
-        );
+        let built = previous.history_tree.as_ref().and_then(Slot::built);
+        let advanced = match store.root(built.map(|built| &built.folded)) {
+            Ok(root) => history_tree::advance(enabled, seed.as_ref(), built, graph, root).await,
+            Err(failure) => Err(failure),
+        };
+        next.history_tree = Some(store.slot(history_tree::NAME, advanced));
     }
     #[cfg(any(
         feature = "txout_set",
@@ -536,7 +595,7 @@ pub(crate) async fn advance(
         feature = "tree_state",
         feature = "history_tree"
     ))]
-    announce_wait(enabled, waiting.as_ref(), &next);
+    announce_wait(enabled, store.waiting.as_ref(), &next);
     next
 }
 

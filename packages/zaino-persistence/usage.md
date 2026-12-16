@@ -171,7 +171,13 @@ on another thread.
 [`Overlay`] holds the commits above a durable root (`None` = genesis) in memory
 and reads them through `BackendReader`. `with(block, ops)` checks the commit and
 returns a new overlay that shares all unchanged data with its parent, which
-keeps its own version; `rebase(root)` drops the blocks at or below a new root.
+keeps its own version. `last_rows` is what the last block wrote, in one
+allocation shared with every version that holds it. `replay` applies a block's
+rows to another overlay, `rebased(root, covered)` drops those of the blocks a
+new root covers, and `undone` steps back over the last block, unless it
+deleted a row. A version still costs a map node per row it adds, so keep one
+where you read (a chain's tip) and the rows of the blocks below it, not a
+version per block.
 `tip` is the last block applied, `durable_tip` the root.
 
 Over genesis it is a complete store and enforces every commit rule. Above a

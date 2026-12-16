@@ -164,6 +164,9 @@ fn the_generated_default_documents_every_setting() {
             metadata_min_interval_ms: Some(1),
             max_exclude_count: Some(1),
         },
+        chain_head: ChainHeadSettings {
+            poll_interval_ms: Some(1),
+        },
         serve: ServeConfig {
             grpc: GrpcServerConfig {
                 tls: Some(crate::serve::config::GrpcTls {
@@ -444,6 +447,24 @@ fn the_validator_settings_must_agree() {
     load("[validator]\nkind = \"zcash_rpc\"", "ZAINOTEST_NONE").expect("needs no read state");
 }
 
+/// A configured testnet is served over JSON-RPC only: zebra's state cannot
+/// be read for one.
+#[test]
+fn a_configured_testnet_needs_the_generic_source() {
+    let configured = "network = \"ConfiguredTestnet\"\n[validator]\n";
+    assert!(refused(&format!(
+        "{configured}kind = \"zebra\"\n[validator.read_state]\nstate_path = \"/zebra\"\n\
+         grpc_address = \"127.0.0.1:8230\""
+    ))
+    .contains("zcash_rpc"));
+    let config = load(
+        &format!("{configured}kind = \"zcash_rpc\""),
+        "ZAINOTEST_NONE",
+    )
+    .expect("a configured testnet over JSON-RPC");
+    assert_eq!(config.network, Network::ConfiguredTestnet);
+}
+
 /// The servers' addresses are checked before anything binds.
 #[test]
 fn the_server_settings_are_checked() {
@@ -494,6 +515,25 @@ fn the_mempool_and_donation_address_are_checked() {
     assert!(refused("[mempool]\nmax_cost_bytes = 1").contains("ZIP-401"));
     assert!(refused("[mempool]\npoll_interval_ms = 0").contains("greater than zero"));
     assert!(refused("donation_address = \"not an address\"").contains("donation_address"));
+}
+
+/// A head that would poll never is refused; a set interval reaches the head.
+#[test]
+fn the_chain_head_poll_interval_is_checked_and_applied() {
+    assert!(refused("[chain_head]\npoll_interval_ms = 0").contains("chain_head.poll_interval_ms"));
+
+    let default = ZainodConfig::default().service_config().chain_head;
+    assert_eq!(default.poll_interval(), Duration::from_secs(1));
+    let set = ZainodConfig {
+        chain_head: ChainHeadSettings {
+            poll_interval_ms: Some(50),
+        },
+        ..ZainodConfig::default()
+    };
+    assert_eq!(
+        set.service_config().chain_head.poll_interval(),
+        Duration::from_millis(50)
+    );
 }
 
 /// The environment overrides the file; a secret may not come from it.

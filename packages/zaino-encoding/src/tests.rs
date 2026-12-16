@@ -15,6 +15,10 @@ use zebra_test::vectors::{MAINNET_BLOCKS, TESTNET_BLOCKS};
 use super::*;
 
 const MAX_HEIGHT: u32 = (1 << 31) - 1;
+/// JoinSplit after its two values, less the proof.
+const JOINSPLIT_REST_LEN: usize = 1490;
+/// `joinSplitPubKey` and `joinSplitSig`.
+const JOINSPLIT_AUTH_LEN: usize = 96;
 /// Version, three hashes, time, nBits, nonce, CompactSize(1344), solution.
 const HEADER_LEN: usize = 4 + 32 * 3 + 4 + 4 + 32 + 3 + 1344;
 
@@ -212,6 +216,7 @@ fn arbitrary_transactions_match_the_oracle() {
     use zcash_protocol::consensus::BranchId;
     let mut runner = proptest::test_runner::TestRunner::deterministic();
     let (mut sapling, mut orchard, mut ironwood) = (0, 0, 0);
+    let mut auth_digests = 0;
     for branch in [
         BranchId::Sprout,
         BranchId::Overwinter,
@@ -258,6 +263,15 @@ fn arbitrary_transactions_match_the_oracle() {
                 format!("{expected:?}"),
                 "{branch:?} case {case}"
             );
+            let raw = raw::RawTransaction::parse(&bytes).expect("parsed above");
+            if raw.branch_id.is_some() {
+                assert_eq!(
+                    raw.auth_digest().expect("digests"),
+                    reread.auth_commitment(&()).expect("digests").as_bytes(),
+                    "{branch:?} case {case}: authorizing digest"
+                );
+                auth_digests += 1;
+            }
             sapling += parsed.sapling.spends.len() + parsed.sapling.outputs.len();
             orchard += parsed.orchard.actions.len();
             ironwood += parsed.ironwood.actions.len();
@@ -272,6 +286,7 @@ fn arbitrary_transactions_match_the_oracle() {
         sapling > 0 && orchard > 0 && ironwood > 0,
         "pools unexercised: {sapling} {orchard} {ironwood}"
     );
+    assert!(auth_digests > 0, "no v5 or v6 authorizing digest compared");
 }
 
 // Hand-built inputs, one per rule.
@@ -480,7 +495,10 @@ fn coinbase_height_edges() {
 
 #[test]
 fn branch_ids() {
-    use zaino_consensus::branch_id::{CANOPY, NU5, NU6_2, NU6_3, NU7};
+    use zaino_consensus::branch_id::{CANOPY, NU5, NU6_2, NU6_3, NU7, NU8};
+    // v5 and v6 stay valid under NU8 (ZIP 280)
+    assert!(read_tx(&shielded_tx(5, NU8, Some(3), None)).is_ok());
+    assert!(read_tx(&shielded_tx(6, NU8, Some(3), Some(7))).is_ok());
     assert!(read_tx(&shielded_tx(5, SPROUT_BRANCH_ID, None, None)).is_ok());
     assert!(matches!(
         read_tx(&shielded_tx(5, 0x1234_5678, None, None)),
@@ -709,6 +727,33 @@ fn a_transaction_alone_decodes_as_in_its_block() {
             );
         }
     }
+}
+
+/// The raw layer's txid and authorizing-data digest are zebra's for every
+/// vector transaction, and each transaction's fields cover its bytes.
+#[test]
+fn raw_digests_match_the_oracle() {
+    let (mut pre_v5, mut v5) = (0, 0);
+    for (network, height, bytes) in vectors() {
+        let zebra: ZebraBlock = bytes.zcash_deserialize_into().expect("vector");
+        for tx in &zebra.transactions {
+            let bytes = tx.zcash_serialize_to_vec().expect("serializes");
+            let raw = raw::RawTransaction::parse(&bytes).expect("parses");
+            assert_eq!(raw.bytes, bytes, "{network} {height}");
+            assert_eq!(raw.txid(), Ok(tx.hash().0), "{network} {height}");
+            match tx.auth_digest() {
+                Some(digest) => {
+                    assert_eq!(raw.auth_digest(), Ok(digest.0), "{network} {height}");
+                    v5 += 1;
+                }
+                None => {
+                    assert_eq!(raw.auth_digest(), Ok([0xff; 32]), "{network} {height}");
+                    pre_v5 += 1;
+                }
+            }
+        }
+    }
+    assert!(pre_v5 > 0 && v5 > 0, "{pre_v5} pre-v5, {v5} v5");
 }
 
 /// Field offsets in the hand-built transactions.

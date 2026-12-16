@@ -122,7 +122,8 @@ throughout). Read it through its accessors: `by_txid()` (lookup),
 `entries_in_order()`, `tx_count()`, `raw_bytes()`, `cost_bytes()`,
 `memory_bytes()`, `completeness()`, `unadmitted()`, `source_tip()`,
 `is_ready()`, and `spender(&outpoint)` (the transaction in the set spending a
-transparent output, and which of its inputs does). `cost_bytes()` is the
+transparent output, the input's position in its list, and the list: a PQ coin
+is spent by a PQ input). `cost_bytes()` is the
 ZIP-401 total the capacity bound is enforced against; `memory_bytes()` is what
 the set actually occupies (each entry's allocation, serialized bytes and
 compact form, and the tables indexing them), the `usage` of `getmempoolinfo`.

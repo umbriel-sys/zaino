@@ -7,10 +7,11 @@
 //!
 //! # Addresses are keyed, not encoded
 //!
-//! Every address here is a
-//! [`TransparentAddressKey`]:
+//! Every address here is a [`CoinKey`]: for a legacy coin a
+//! [`TransparentAddressKey`](zaino_primitives::types::TransparentAddressKey),
 //! a 20-byte hash and the script form it came from, which is what
-//! [`classify_script`](zaino_primitives::types::classify_script) produces.
+//! [`classify_script`](zaino_primitives::types::classify_script) produces;
+//! for a PQ coin its scheme and commitment.
 //!
 //! Not the wallet-facing string, for two reasons. A window contains outputs
 //! with no address at all, and an index that could not name them would report
@@ -25,7 +26,7 @@
 //! they are describing.
 
 use zaino_primitives::types::{
-    BlockRef, Height, Outpoint, Script, TransactionId, TransparentAddressKey, TxIndex, Zatoshis,
+    BlockRef, CoinKey, Height, Outpoint, TransactionId, TransparentLock, TxIndex, Zatoshis,
 };
 
 /// Which addresses to report effects for, over which part of the window.
@@ -36,7 +37,7 @@ use zaino_primitives::types::{
 pub struct TransparentHistoryQuery {
     /// The addresses to report on, as an index keys them.
     ///
-    /// [`TransparentAddressKey`] rather than the wallet-facing string, for the
+    /// A [`CoinKey`] rather than the wallet-facing string, for the
     /// two reasons that type exists. A window contains outputs with no address
     /// at all, and naming them is the only way to report on them. And the
     /// string form is network-specific, so producing one needs a network the
@@ -44,7 +45,7 @@ pub struct TransparentHistoryQuery {
     ///
     /// It is also the key the finalised store indexes by, which is what makes
     /// the two halves of an address's history joinable without translating.
-    pub addresses: Vec<TransparentAddressKey>,
+    pub addresses: Vec<CoinKey>,
     /// Lowest height to consider, inclusive.
     pub start: Height,
     /// Highest height to consider, inclusive.
@@ -58,13 +59,13 @@ pub struct TransparentHistoryQuery {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocatedTransparentOutput {
     /// The address the output pays, as an index keys it.
-    pub address: TransparentAddressKey,
+    pub address: CoinKey,
     /// The output itself.
     pub outpoint: Outpoint,
     /// Value in zatoshis.
     pub value: Zatoshis,
-    /// The output script.
-    pub script: Script,
+    /// What it is locked to: a legacy output's script, a PQ output's lock.
+    pub lock: TransparentLock,
     /// The block that created it.
     pub block: BlockRef,
     /// The creating transaction's index within that block.
@@ -77,7 +78,7 @@ pub struct LocatedTransparentOutput {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocatedTransparentSpend {
     /// The address whose output was spent, as an index keys it.
-    pub address: TransparentAddressKey,
+    pub address: CoinKey,
     /// The output that was spent.
     pub outpoint: Outpoint,
     /// Value in zatoshis.
@@ -88,7 +89,8 @@ pub struct LocatedTransparentSpend {
     pub txid: TransactionId,
     /// The spending transaction's index within that block.
     pub tx_index: TxIndex,
-    /// The spending input's index within that transaction.
+    /// The spending input's position in its list: the legacy inputs for an
+    /// address, the PQ inputs for a PQ key.
     pub input_index: u32,
 }
 

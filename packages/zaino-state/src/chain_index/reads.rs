@@ -43,7 +43,7 @@ impl<V: ChainIndexSourcePorts + ServiceSource> NodeBackedChainIndexSubscriber<V>
         snapshot: &ChainIndexSnapshot<V>,
         address_strings: GetAddressBalanceRequest,
     ) -> Result<zaino_primitives::types::AddressBalance, ChainIndexError> {
-        let addresses = checked_addresses(&address_strings)?;
+        let addresses = checked_addresses(&address_strings, &self.network)?;
         Ok(snapshot.address_balance(&addresses).await?)
     }
 
@@ -52,7 +52,7 @@ impl<V: ChainIndexSourcePorts + ServiceSource> NodeBackedChainIndexSubscriber<V>
         snapshot: &ChainIndexSnapshot<V>,
         request: GetAddressTxIdsRequest,
     ) -> Result<Vec<types::TransactionHash>, ChainIndexError> {
-        let addresses = checked_addresses(&request)?;
+        let addresses = checked_addresses(&request, &self.network)?;
         // an absent bound is 0, which zebrad's range rule reads the same way
         let (_, start, end) = request.into_parts();
         Ok(self
@@ -70,7 +70,7 @@ impl<V: ChainIndexSourcePorts + ServiceSource> NodeBackedChainIndexSubscriber<V>
         address_strings: GetAddressBalanceRequest,
         page: zaino_source::UtxoPage,
     ) -> Result<Vec<zaino_primitives::types::Utxo>, ChainIndexError> {
-        let addresses = checked_addresses(&address_strings)?;
+        let addresses = checked_addresses(&address_strings, &self.network)?;
         Ok(snapshot.address_utxos(&addresses, page).await?)
     }
 }

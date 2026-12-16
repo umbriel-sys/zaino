@@ -147,9 +147,7 @@ async fn getblockchaininfo_reports_the_configured_schedule() -> Result<()> {
         .and_then(Value::as_object)
         .context("getblockchaininfo must carry an upgrades object")?;
 
-    // zebra emits `upgrades` in activation order (keyed by consensus branch id) and
-    // serde_json's `preserve_order` keeps it after parsing, so comparing ordered `Vec`s
-    // pins the upgrade set, their heights, and their order.
+    // the upgrade set and heights; the object's key order carries nothing
     let mut reported: Vec<(String, u64)> = Vec::new();
     for entry in upgrades.values() {
         let name = entry
@@ -164,7 +162,9 @@ async fn getblockchaininfo_reports_the_configured_schedule() -> Result<()> {
         reported.push((name, height));
     }
 
-    let expected: Vec<(String, u64)> = [
+    reported.sort();
+
+    let mut expected: Vec<(String, u64)> = [
         ("Overwinter", 1),
         ("Sapling", 1),
         ("Blossom", 1),
@@ -179,10 +179,11 @@ async fn getblockchaininfo_reports_the_configured_schedule() -> Result<()> {
     .into_iter()
     .map(|(name, height)| (name.to_string(), height))
     .collect();
+    expected.sort();
 
     assert_eq!(
         reported, expected,
-        "reported upgrade schedule must match the pinned transition set, order, and heights"
+        "reported upgrade schedule must match the pinned transition set and heights"
     );
 
     Ok(())

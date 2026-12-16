@@ -1,0 +1,33 @@
+consumed_in = "zainod-0-12-0"
+[[changes]]
+crate = "zaino-source-zebra"
+kind = "feature"
+description = """
+A connected zebra source pushes new blocks: `subscribe_to_blocks_received` \
+wakes on each tip change of the read-state syncer, so the chain head, and the \
+mempool through it, follow a block within milliseconds instead of on the head's \
+1-second poll."""
+
+[[changes]]
+crate = "zaino-source-zcash-rpc"
+kind = "fix"
+description = """
+`get_chain_tip` reads the hash and the height from one reply \
+(`getbestblockheightandhash`; `getblockchaininfo` on a node answering it \
+`-32601`). The two separate calls it made could pair one block's hash with \
+the next block's height, and cost two requests a poll."""
+
+[[changes]]
+crate = "zaino-source"
+kind = "internal"
+description = """
+The `OneShotGetChainTip` documentation names the reads it maps to."""
+
+[[changes]]
+crate = "zainod"
+kind = "feature"
+description = """
+`[chain_head] poll_interval_ms` sets how often the validator's tip is polled \
+(default 1000, zero refused). The `zebra` kind now pushes each block as it \
+arrives, and the poll stays as a backup; `zcash_rpc` follows by the poll \
+alone."""

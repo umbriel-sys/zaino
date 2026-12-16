@@ -34,13 +34,11 @@ pub fn schedule_at(upgrades: &[NetworkUpgradeInfo], tip: Height) -> ScheduleAt<'
         sapling_activation: scheduled()
             .find(|upgrade| u32::from(upgrade.branch_id) == zaino_consensus::branch_id::SAPLING)
             .map(|upgrade| upgrade.activation_height),
-        branch_in_force: scheduled()
-            .filter(|upgrade| upgrade.activation_height <= tip)
-            .max_by_key(|upgrade| upgrade.activation_height)
-            .map(|upgrade| upgrade.branch_id),
+        branch_in_force: zaino_primitives::types::branch_at(upgrades, tip),
+        // of several pending at one height, the earliest upgrade
         next_upgrade: scheduled()
             .filter(|upgrade| upgrade.activation_height > tip)
-            .min_by_key(|upgrade| upgrade.activation_height),
+            .min_by_key(|upgrade| upgrade.activation_order()),
     }
 }
 
@@ -85,6 +83,33 @@ mod tests {
             schedule.next_upgrade.map(|upgrade| upgrade.branch_id),
             Some(ConsensusBranchId::new(NU6))
         );
+    }
+
+    /// Upgrades sharing a height, listed in any order: the latest of those
+    /// reached is in force, and the earliest of those pending is next.
+    #[test]
+    fn upgrades_at_one_height_keep_their_own_order() {
+        for reversed in [false, true] {
+            let mut upgrades = vec![
+                upgrade(SAPLING, 1, NetworkUpgradeStatus::Active),
+                upgrade(NU5, 1, NetworkUpgradeStatus::Active),
+                upgrade(NU6, 7, NetworkUpgradeStatus::Pending),
+                upgrade(
+                    zaino_consensus::branch_id::NU7,
+                    7,
+                    NetworkUpgradeStatus::Pending,
+                ),
+            ];
+            if reversed {
+                upgrades.reverse();
+            }
+            let schedule = schedule_at(&upgrades, h(3));
+            assert_eq!(schedule.branch_in_force, Some(ConsensusBranchId::new(NU5)));
+            assert_eq!(
+                schedule.next_upgrade.map(|upgrade| upgrade.branch_id),
+                Some(ConsensusBranchId::new(NU6))
+            );
+        }
     }
 
     /// An upgrade is in force from its activation height itself.

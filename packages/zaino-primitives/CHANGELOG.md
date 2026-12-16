@@ -13,6 +13,38 @@ and this library adheres to Rust's notion of
 ### Removed
 ### Fixed
 
+## [0.6.0] - 2026-12-16
+### Added
+- `ZatoshisFlowSum::try_join` adds two flows, checked.
+- `types::parse_zcash_address`: `zcash_address`'s parser in linear time. A string longer than `types::MAX_NON_UNIFIED_ADDRESS_LEN` (128) that is not a Unified Address is refused undecoded. `TransparentAddress::try_new` uses it.
+- `txout_commitment::RemainingCounts`: transactions' unspent output counts and the block they are after.
+- `types::rpc::MempoolEntryVerbose`: one entry of the verbose `getrawmempool`.
+- PQ transparent types (ZIP 273 draft): `PqLock`, `PqOutput`, `PqKey`, `TransparentLock`, `TransparentCoin`, `CoinKey`, `CoinAddress`, `InputList`, and `PqLookupAddress`, which parses and writes the Revision 2 lookup strings (`tu`, `tutest`, `turegtest`) and is tested against the 74 shared vectors.
+- `PoolFilter` gains the PQ transparent selection (`with_pq_transparent`, `includes_pq_transparent`), separate from the legacy transparent one; `PoolFilter::all` includes it.
+- The output-set commitment has a PQ entry: 78 bytes under `TXOUT_SET_PQ_DOMAIN_TAG` (`canonical_pq_entry`, `pq_entry_digest`, `TxOutSetAccumulator::apply_added_pq_output` / `apply_removed_pq_output`). `TransparentData::coin`, `coins` and `pq_coins` name coins by outpoint index; `CoinAddress::is_for` and `PqLookupAddress::is_for` check a network.
+### Changed
+- v7 data on existing types. `Transaction` gains `v7` (`V7Data`: the value pool deltas and the coinbase bundle); `TransparentData` and `PreIndexCompactTx` gain `pq_inputs` and `pq_outputs`; `TransactionVerbose` gains `pq_inputs`, `pq_outputs`, `value_pool_deltas` and `coinbase`; `BlockDelta` gains `pq_inputs` and `pq_outputs`. `Utxo.script` is replaced by `Utxo.lock` (`TransparentLock`), and `Utxo.address` and `AddressDelta.address` are a `CoinAddress`.
+  _Migration:_ Construct the new fields: empty lists and `None` for a transaction before v7. Read a UTXO's script with `utxo.lock.script()`, which is `None` for a PQ coin, and wrap a legacy address with `CoinAddress::Legacy` or `.into()`.
+- `SpentInfo` gains `input_list`, and `AddressDeltasRequest` holds `CoinAddress`es.
+  _Migration:_ Set `input_list: InputList::Legacy` for a legacy spender, and wrap a legacy address with `CoinAddress::Legacy` or `.into()`.
+- `BlockchainInfo::shielded_pool_freezes` and `ShieldedPoolFreeze`: the shielded pools the validator freezes.
+  _Migration:_ Set `shielded_pool_freezes: None` where a `BlockchainInfo` is built by hand.
+- `Network` gains `ConfiguredTestnet`. `Network::from_zebra` answers it for a zebra testnet that is neither the default one nor a regtest, where it answered `PubTestnet`.
+  _Migration:_ Handle `Network::ConfiguredTestnet` in exhaustive matches: Testnet address encoding and parameters, no compiled schedule.
+- `BlockTreeSizes`' fields are `Option<TreeSize>`: `None` is a pool the validator left out of `trees`. `NetworkUpgradeInfo::activation_order` is new, and the crate now depends on `zaino-consensus`.
+  _Migration:_ Wrap a listed size in `Some`; read a missing one as no notes.
+- `BlockchainInfo::nsm_value_balance_zat` (Zakura's signed NSM counter) and `PqInputVerbose::prevout` (`PqPrevoutVerbose`, verbosity 3) are new fields.
+  _Migration:_ Set both where the types are built: `None` for a validator that reports neither.
+- `ActivationHeights` gains `nu8` (serialized as `NU8`), mirroring zebra-chain's configured heights.
+  _Migration:_ Add `nu8` to exhaustive `ActivationHeights` literals.
+- `BlockchainInfo` and `BlockVerbose` gain `nsm_value_balance`, the validator's NSM value balance entry.
+  _Migration:_ Add `nsm_value_balance` to exhaustive literals of both types.
+- Built on zebra-chain 20 and `orchard` 0.17 (feature `zebra`). `zebra::transaction_from_zebra` and `zebra::block_from_zebra` convert a v7 transaction with its value pool deltas, coinbase bundle and PQ lists, and refuse a later version with `ConvertError::UnconvertedVersion`.
+  _Migration:_ Handle `ConvertError::UnconvertedVersion`.
+### Fixed
+- A `Block`'s output scripts share one allocation, and cloning a `Script` shares its bytes.
+- `branch_at` picks the latest upgrade where several activate at one height, whatever order the validator lists them in. It picked the last one listed, so a regtest activating several upgrades at one height could be read under an earlier branch (and its history tree refused).
+
 ## [0.5.0] - 2026-12-04
 ### Added
 - `TransparentAddress::is_for(network)`: whether a node on that network accepts the address (testnet and regtest share an encoding).

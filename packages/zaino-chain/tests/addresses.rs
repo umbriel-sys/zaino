@@ -6,16 +6,17 @@ mod common;
 
 use common::{chain, height, rig, TIP};
 use zaino_chain::{AddressRead as _, ChainView as _, ChainViewConfig, ChainViewError};
-use zaino_primitives::types::{Height, Network, TransparentAddress};
+use zaino_primitives::types::{CoinAddress, Height, Network, TransparentAddress};
 use zaino_source::UtxoPage;
 use zaino_source_mock::{address_of, MockChain, MINER_SCRIPT, RECIPIENT_SCRIPT};
 
 /// The store's tip: below it the store answers, above it the head.
 const STORE_TOP: u32 = TIP - 50;
 
-fn address(script: &[u8], network: Network) -> TransparentAddress {
+fn address(script: &[u8], network: Network) -> CoinAddress {
     TransparentAddress::try_new(address_of(script, network).expect("a standard script"))
         .expect("a valid address")
+        .into()
 }
 
 const ADDRESS_PORTS: [&str; 4] = [
@@ -286,41 +287,130 @@ fn history_rows(chain: &MockChain, script: &[u8], through: u32) -> usize {
     receives + spends
 }
 
-/// One row budget covers the store and the window together: the store's rows
-/// leave the window only the rest, and a query past the budget is refused,
-/// not truncated and not sent to the validator (K-01).
+/// Each limit counts what its answer holds, not the history read for it: a
+/// balance has none, UTXOs count the unspent outputs, txids the transactions
+/// and deltas the rows. At the limit the answer is the validator's, read in
+/// pages no larger than the limit; one past it is refused, not truncated and
+/// not sent to the validator (K-01).
 #[tokio::test]
-async fn a_query_past_the_row_budget_is_refused() {
+async fn each_address_limit_counts_what_is_answered() {
     let local = rig(chain())
         .store_to(STORE_TOP)
         .extended_head()
         .build()
         .await;
-    let rows = history_rows(&local.chain, &MINER_SCRIPT, TIP);
-    let stored = history_rows(&local.chain, &MINER_SCRIPT, STORE_TOP);
-    // the store alone fits; only the window's share overruns
-    assert!(stored < rows - 1, "{stored} of {rows}");
-    let miner = vec![address(&MINER_SCRIPT, Network::Regtest)];
-
+    let reference = rig(chain()).store_to(STORE_TOP).build().await;
+    let expected = reference.view().snapshot();
     let source = chain();
-    let within = local
-        .view_over(
-            source.clone(),
-            ChainViewConfig::default().with_max_address_scan_rows(rows),
-        )
-        .snapshot()
-        .address_utxos(&miner, UtxoPage::default())
-        .await;
-    assert!(within.is_ok(), "{within:?}");
+    let limited = |rows| {
+        local
+            .view_over(
+                source.clone(),
+                ChainViewConfig::default().with_max_address_scan_rows(rows),
+            )
+            .snapshot()
+    };
+    let (from, to) = (height(1), height(TIP));
+    let miner = address(&MINER_SCRIPT, Network::Regtest);
+    let recipient = address(&RECIPIENT_SCRIPT, Network::Regtest);
 
-    let past = local
+    for (addresses, scripts) in [
+        (vec![miner.clone()], vec![&MINER_SCRIPT[..]]),
+        (vec![recipient.clone()], vec![&RECIPIENT_SCRIPT[..]]),
+        (
+            vec![miner, recipient],
+            vec![&MINER_SCRIPT[..], &RECIPIENT_SCRIPT[..]],
+        ),
+    ] {
+        let rows: usize = scripts
+            .iter()
+            .map(|script| history_rows(&local.chain, script, TIP))
+            .sum();
+        for pages in [1, 2, 7, rows] {
+            assert_eq!(
+                limited(pages)
+                    .address_balance(&addresses)
+                    .await
+                    .expect("no limit"),
+                expected
+                    .address_balance(&addresses)
+                    .await
+                    .expect("answered"),
+                "balance in pages of {pages}"
+            );
+        }
+
+        let utxos = expected
+            .address_utxos(&addresses, UtxoPage::default())
+            .await
+            .expect("answered");
+        // coins spent later in the history do not count, however many
+        let within = limited(utxos.len())
+            .address_utxos(&addresses, UtxoPage::default())
+            .await;
+        assert_eq!(within.expect("at the limit"), utxos);
+        let past = limited(utxos.len() - 1)
+            .address_utxos(&addresses, UtxoPage::default())
+            .await;
+        assert!(rejected(&past), "{past:?}");
+
+        let txids = expected
+            .address_txids(&addresses, from, to)
+            .await
+            .expect("answered");
+        let within = limited(txids.len())
+            .address_txids(&addresses, from, to)
+            .await;
+        assert_eq!(within.expect("at the limit"), txids);
+        let past = limited(txids.len() - 1)
+            .address_txids(&addresses, from, to)
+            .await;
+        assert!(rejected(&past), "{past:?}");
+
+        let deltas = expected
+            .address_deltas(&addresses, from, to)
+            .await
+            .expect("answered");
+        assert_eq!(deltas.len(), rows);
+        let within = limited(rows).address_deltas(&addresses, from, to).await;
+        assert_eq!(within.expect("at the limit"), deltas);
+        let past = limited(rows - 1).address_deltas(&addresses, from, to).await;
+        assert!(rejected(&past), "{past:?}");
+    }
+    assert!(!asked(&source), "the validator is never asked");
+}
+
+/// An address whose history is longer than the limit is still served where
+/// what it holds is not.
+#[tokio::test]
+async fn a_long_history_with_few_unspent_outputs_is_answered() {
+    let local = rig(chain())
+        .store_to(STORE_TOP)
+        .extended_head()
+        .build()
+        .await;
+    let reference = rig(chain()).store_to(STORE_TOP).build().await;
+    let source = chain();
+    let miner = vec![address(&MINER_SCRIPT, Network::Regtest)];
+    let rows = history_rows(&local.chain, &MINER_SCRIPT, TIP);
+    let answered = local
         .view_over(
             source.clone(),
             ChainViewConfig::default().with_max_address_scan_rows(rows - 1),
         )
         .snapshot()
         .address_utxos(&miner, UtxoPage::default())
-        .await;
-    assert!(rejected(&past), "{past:?}");
+        .await
+        .expect("fewer are unspent than the history has rows");
+    assert_eq!(
+        answered,
+        reference
+            .view()
+            .snapshot()
+            .address_utxos(&miner, UtxoPage::default())
+            .await
+            .expect("answered")
+    );
+    assert!(answered.len() < rows);
     assert!(!asked(&source), "the validator is never asked");
 }

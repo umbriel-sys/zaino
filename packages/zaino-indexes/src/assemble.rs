@@ -216,6 +216,7 @@ mod tests {
             },
             orchard: Default::default(),
             ironwood: Default::default(),
+            v7: None,
         };
         assert!(changed_pools(&[tx], &roots(10)).is_empty());
     }

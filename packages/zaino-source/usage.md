@@ -30,7 +30,9 @@ compares it against the block it holds before combining the two.
 
 A port returns what the validator returns and composes nothing: the getblock
 ports (`get_block_verbose`, `get_block_verbose_by_hash`) take the
-`BlockVerbosity` and answer the validator's whole `getblock`.
+`BlockVerbosity` and answer the validator's whole `getblock`. A validator
+that does not serve the verbosity asked (Zakura has no verbosity 3) answers
+`GetBlockVerboseError::VerbosityRefused`, not a missing block.
 
 `get_compact_block(height, pools)` answers the complete compact block: the
 block's compact data and its cumulative tree sizes, as one answer about one
@@ -192,6 +194,11 @@ that already exist. They cannot, and each split is load-bearing:
   listing is cheap and the verbose listing is a whole-mempool walk. A consumer
   polls the first every tick and reaches for the second only when the diff shows
   additions. Folding them would make every poll pay the walk.
+- **`GetMempoolVerbose` is the same call read whole**
+  (`rpc::MempoolEntryVerbose`: size, fees, entry time and height, dependency
+  and descendant figures), for serving `getrawmempool true` to a client. The
+  mempool itself does not use it: it needs two fields, and parsing the rest
+  on every refresh would bind it to their shape.
 - **`GetRawMempoolTransaction` is separate from `GetTransaction`** because
   `GetTransaction` may be routed to a state database that has no mempool. Bytes
   assembled from one source against a listing from another are not a mempool.

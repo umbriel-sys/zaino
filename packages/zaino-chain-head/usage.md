@@ -167,8 +167,9 @@ An extension (D-50) folds one `zaino-indexes` index over the window, starting
 from the store's tip (its root, `StoreTip`); it reads nothing below the root
 except through one of five ports in `extension`, each a single question:
 `PrevoutSource` (the outputs the window's inputs spend from below the root),
-`RemainingOutputs` (how many counted outputs a transaction still had there,
-for the UTXO set's transaction count), `TxOutSetSeed` (the accumulator at the
+`RemainingOutputs` (how many counted outputs a transaction still has, for the
+UTXO set's transaction count, and the block that count is after: the root or
+a later one), `TxOutSetSeed` (the accumulator at the
 root), `TreeStateSeed` (each pool's frontier at the root) and
 `HistoryTreeSeed` (the history tree's epoch at the root). `zaino-chain`
 implements them over the finalised store; the head names neither the store
@@ -186,7 +187,16 @@ and a consumer tells "not built" (fall back) from "nothing in the window"
 (an empty or `None` answer). An extension that failed and is not yet rebuilt
 answers `ChainHeadError::Failed` with the reason. `ChainHeadSnapshot::capabilities` lists what a
 snapshot builds. `address_effects` reads at most the query's `limit` rows
-(receives and spends) and past it refuses with `ChainHeadError::TooManyRows`.
+(receives and spends) and past it refuses with `ChainHeadError::TooManyRows`;
+`address_page` reads one address's in pages of whole blocks, with the height
+the next page starts at.
+
+The transparent ports cover both kinds of coin (ZIP 273). A query names
+`CoinKey`s: an address's key, or a PQ coin's scheme and commitment. A located
+output carries its `TransparentLock` (a script, or a PQ lock); a PQ spend's
+`input_index` is its place among the transaction's PQ inputs.
+`PrevoutSource::previous_outputs` answers a `TransparentCoin`, and
+`SpenderLocation::list` says which input list spent an outpoint.
 
 ## What the chain head is not
 

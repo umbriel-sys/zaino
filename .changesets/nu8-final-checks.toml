@@ -1,0 +1,12 @@
+consumed_in = "zainod-0-12-0"
+[[changes]]
+crate = "zainod"
+kind = "internal"
+description = """
+The NU8 live tests compare address validation with the validator for an \
+all-uppercase Sapling and Unified Address and a Revision 0 Unified Address \
+holding a PQ receiver; a Zakura test mines a coinbase paying a PQ receiver, \
+serves the coin and spends it once mature. The live harness refuses a \
+zebrad older than 8.0.0, its release candidates included. \
+`docs/rpc_api.md` states where Zakura reads addresses differently from \
+zebrad, which Zaino follows."""

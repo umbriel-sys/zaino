@@ -127,8 +127,6 @@ async fn lightwallet_over(chain: &MockChain, store: Store) -> Lightwallet<MockCh
         info: Arc::new(ServeInfo {
             network: Network::Regtest,
             build: BuildInfo::current(),
-            validator_build: "test-build".to_owned(),
-            validator_subversion: "/Test:1.0/".to_owned(),
             donation_address: Some("donate-here".to_owned()),
             stream_timeout: Duration::from_secs(30),
             stream_channel_size: 4,
@@ -186,14 +184,45 @@ async fn the_tip_and_the_daemons_facts_are_served() {
         "build_date is seconds since the epoch: {}",
         info.build_date
     );
-    assert_eq!(info.zcashd_build, "test-build");
-    assert_eq!(info.zcashd_subversion, "/Test:1.0/");
+    assert_eq!(info.zcashd_build, NodeFacts::regtest().build);
+    assert_eq!(info.zcashd_subversion, NodeFacts::regtest().subversion);
     assert_eq!(info.donation_address, "donate-here");
     assert!(info.taddr_support);
     assert_eq!(
         info.sapling_activation_height, 1,
         "regtest: every upgrade at 1"
     );
+}
+
+/// A validator upgraded while zainod runs is reported as it now is, not as
+/// it was at startup (zingolabs/zaino#314).
+#[tokio::test]
+async fn lightd_info_reports_the_validator_as_it_now_is() {
+    let chain = chain();
+    let rpc = lightwallet(&chain).await;
+    chain.set_node_version("v9.9.9", "/Zebra:9.9.9/");
+    let info = rpc
+        .get_lightd_info(request(Empty {}))
+        .await
+        .expect("answered")
+        .into_inner();
+    assert_eq!(info.zcashd_build, "v9.9.9");
+    assert_eq!(info.zcashd_subversion, "/Zebra:9.9.9/");
+}
+
+/// A validator that cannot say what it is fails GetLightdInfo, rather than
+/// being reported with a stale or empty build.
+#[tokio::test]
+async fn lightd_info_fails_when_the_validator_cannot_say_what_it_is() {
+    let chain = chain();
+    let rpc = lightwallet(&chain).await;
+    chain.fail_ports(&["get_node_info"], Some(1), FailureMode::Connection);
+    let refused = rpc
+        .get_lightd_info(request(Empty {}))
+        .await
+        .expect_err("getinfo failed");
+    // a failed validator read, worded as on every interface
+    assert_eq!(refused.code(), tonic::Code::Internal, "{refused}");
 }
 
 /// A validator whose schedule has no Sapling is refused by GetLightdInfo,
@@ -333,15 +362,17 @@ async fn ranges_run_both_ways_and_name_the_first_missing_height() {
         .await;
     assert!(matches!(nullifiers.as_slice(), [Ok(block)] if block.height == u64::from(BUSY)));
 
-    let no_start = served(BlockRange {
-        start: None,
-        end: Some(at(5)),
-        pool_types: Vec::new(),
-    })
-    .await
-    .map(drop)
-    .expect_err("no start");
-    assert_eq!(no_start.code(), tonic::Code::OutOfRange);
+    for (start, end) in [(None, Some(at(5))), (Some(at(5)), None)] {
+        let half_open = served(BlockRange {
+            start,
+            end,
+            pool_types: Vec::new(),
+        })
+        .await
+        .map(drop)
+        .expect_err("a bound is missing");
+        assert_eq!(half_open.code(), tonic::Code::InvalidArgument);
+    }
 }
 
 /// The address reads as lightwalletd reads them: an inverted range is
@@ -449,6 +480,253 @@ async fn taddress_requests_are_read_as_lightwalletd_reads_them() {
         .await
         .expect_err("not an address");
     assert_eq!(not_an_address.code(), tonic::Code::InvalidArgument);
+}
+
+/// An address string of megabytes is refused at once by every address
+/// method, not Base58-decoded, and the refusal is short enough for a header.
+#[tokio::test]
+async fn a_very_long_address_is_refused_at_once() {
+    let rpc = lightwallet(&chain()).await;
+    let long = "9".repeat(4 * 1024 * 1024);
+    let filter = || TransparentAddressBlockFilter {
+        address: long.clone(),
+        range: Some(range(1, 10)),
+    };
+    let utxos = || GetAddressUtxosArg {
+        addresses: vec![long.clone()],
+        start_height: 0,
+        max_entries: 0,
+    };
+    let refusals = [
+        rpc.get_taddress_txids(request(filter())).await.map(drop),
+        rpc.get_taddress_transactions(request(filter()))
+            .await
+            .map(drop),
+        rpc.get_taddress_balance(request(AddressList {
+            addresses: vec![long.clone()],
+        }))
+        .await
+        .map(drop),
+        rpc.taddress_balance_stream(futures::stream::iter([Ok(Address {
+            address: long.clone(),
+        })]))
+        .await
+        .map(drop),
+        rpc.get_address_utxos(request(utxos())).await.map(drop),
+        rpc.get_address_utxos_stream(request(utxos()))
+            .await
+            .map(drop),
+    ];
+    for refusal in refusals {
+        let refusal = refusal.expect_err("refused");
+        assert_eq!(refusal.code(), tonic::Code::InvalidArgument);
+        assert!(refusal.message().len() < 1024, "{}", refusal.message());
+    }
+}
+
+/// A balance stream is checked as it arrives: a repeated address counts
+/// towards the limit, and a bad one is refused before the next is read.
+#[tokio::test]
+async fn a_balance_stream_is_bounded_as_it_arrives() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let rpc = lightwallet(&chain()).await;
+    let read = AtomicUsize::new(0);
+    let stream = |address: String, count: usize| {
+        futures::stream::iter((0..count).map({
+            let read = &read;
+            move |_| {
+                read.fetch_add(1, Ordering::Relaxed);
+                Ok(Address {
+                    address: address.clone(),
+                })
+            }
+        }))
+    };
+
+    let flooded = rpc
+        .taddress_balance_stream(stream(miner(), 20_000))
+        .await
+        .expect_err("too many addresses");
+    assert_eq!(flooded.code(), tonic::Code::ResourceExhausted);
+    assert_eq!(read.swap(0, Ordering::Relaxed), 10_001);
+
+    let refused = rpc
+        .taddress_balance_stream(stream("nope".to_owned(), 5_000))
+        .await
+        .expect_err("not an address");
+    assert_eq!(refused.code(), tonic::Code::InvalidArgument);
+    assert_eq!(read.load(Ordering::Relaxed), 1);
+    assert!(
+        !refused.message().contains("backing node"),
+        "{}",
+        refused.message()
+    );
+}
+
+/// Transparent pools are ignored by the nullifier range, not served as an
+/// empty one: named alone they leave the default, the shielded pools.
+#[tokio::test]
+async fn a_nullifier_range_ignores_transparent_pools() {
+    let chain = chain();
+    let rpc = lightwallet(&chain).await;
+    let served = |pools: &[PoolType]| {
+        let rpc = rpc.clone();
+        let pool_types: Vec<i32> = pools.iter().map(|pool| *pool as i32).collect();
+        async move {
+            rpc.get_block_range_nullifiers(request(BlockRange {
+                pool_types,
+                ..range(BUSY - 10, BUSY)
+            }))
+            .await
+            .expect("opens")
+            .into_inner()
+            .map(|block| block.expect("served"))
+            .collect::<Vec<_>>()
+            .await
+        }
+    };
+    let every_pool = served(&[]).await;
+    assert!(
+        every_pool
+            .iter()
+            .flat_map(|block| &block.vtx)
+            .any(|tx| !tx.actions.is_empty() || !tx.ironwood_actions.is_empty()),
+        "the range holds nullifiers"
+    );
+    for transparent in [
+        &[PoolType::Transparent][..],
+        &[PoolType::PqTransparent],
+        &[PoolType::Transparent, PoolType::PqTransparent],
+    ] {
+        assert_eq!(served(transparent).await, every_pool, "{transparent:?}");
+    }
+    assert_eq!(
+        served(&[PoolType::PqTransparent, PoolType::Orchard]).await,
+        served(&[PoolType::Orchard]).await
+    );
+}
+
+/// A taddress range above the tip holds nothing, and an inverted one is
+/// refused wherever the tip is. zebrad's `getaddresstxids` clamps both to
+/// the tip, whose transactions are outside the range asked for.
+#[tokio::test]
+async fn a_taddress_range_above_the_tip_is_empty() {
+    let rpc = lightwallet(&chain()).await;
+    let listed = |start: u32, end: u32| {
+        let rpc = rpc.clone();
+        async move {
+            let stream = rpc
+                .get_taddress_transactions(request(TransparentAddressBlockFilter {
+                    address: miner(),
+                    range: Some(range(start, end)),
+                }))
+                .await?
+                .into_inner();
+            Ok::<_, tonic::Status>(
+                stream
+                    .map(|tx| tx.expect("served").height)
+                    .collect::<Vec<_>>()
+                    .await,
+            )
+        }
+    };
+    let tip = u64::from(SERVED);
+    for (start, end) in [(SERVED + 1, 0), (SERVED + 1, SERVED + 10)] {
+        let heights = listed(start, end).await.expect("answered");
+        assert!(heights.is_empty(), "{start}..{end}: {heights:?}");
+    }
+    for (start, end) in [(SERVED, 0), (SERVED, SERVED + 10)] {
+        let heights = listed(start, end).await.expect("answered");
+        assert!(!heights.is_empty() && heights.iter().all(|height| *height == tip));
+    }
+    for (start, end) in [(SERVED + 20, SERVED + 10), (20, 10)] {
+        let refused = listed(start, end).await.expect_err("inverted");
+        assert_eq!(refused.code(), tonic::Code::InvalidArgument);
+    }
+}
+
+/// A hash of any length but 32 names no block: it is refused, not passed
+/// over for the height beside it.
+#[tokio::test]
+async fn a_malformed_block_hash_is_refused() {
+    let rpc = lightwallet(&chain()).await;
+    for hash in [vec![1], vec![1; 31], vec![1; 33]] {
+        let named = || BlockId {
+            height: u64::from(BUSY),
+            hash: hash.clone(),
+        };
+        for refused in [
+            rpc.get_block(request(named())).await.map(drop),
+            rpc.get_block_nullifiers(request(named())).await.map(drop),
+            rpc.get_tree_state(request(named())).await.map(drop),
+        ] {
+            let refused = refused.expect_err("refused");
+            assert_eq!(refused.code(), tonic::Code::InvalidArgument);
+        }
+    }
+}
+
+/// A repeated pool is the pool named once, as lightwalletd reads it.
+#[tokio::test]
+async fn a_repeated_pool_is_read_once() {
+    let rpc = lightwallet(&chain()).await;
+    let served = |pools: &[PoolType]| {
+        let rpc = rpc.clone();
+        let pool_types: Vec<i32> = pools.iter().map(|pool| *pool as i32).collect();
+        async move {
+            rpc.get_block_range(request(BlockRange {
+                pool_types,
+                ..range(BUSY, BUSY)
+            }))
+            .await
+            .expect("opens")
+            .into_inner()
+            .map(|block| block.expect("served"))
+            .collect::<Vec<_>>()
+            .await
+        }
+    };
+    assert_eq!(
+        served(&[PoolType::Orchard, PoolType::Orchard]).await,
+        served(&[PoolType::Orchard]).await
+    );
+}
+
+/// An exclusion that cannot be a txid suffix is refused before the stream
+/// opens.
+#[tokio::test]
+async fn a_bad_mempool_exclusion_is_refused_at_once() {
+    let rpc = lightwallet(&chain()).await;
+    let refused = rpc
+        .get_mempool_tx(request(GetMempoolTxRequest {
+            exclude_txid_suffixes: vec![vec![1; 33]],
+            pool_types: Vec::new(),
+        }))
+        .await
+        .map(drop)
+        .expect_err("longer than a txid");
+    assert_eq!(refused.code(), tonic::Code::InvalidArgument);
+}
+
+/// An empty or oversized transaction is a bad request, refused without
+/// asking the validator, as lightwalletd.
+#[tokio::test]
+async fn an_impossible_transaction_is_a_bad_request() {
+    let chain = chain();
+    let rpc = lightwallet(&chain).await;
+    let over = usize::try_from(zaino_consensus::MAX_BLOCK_BYTES).expect("fits") + 1;
+    for data in [Vec::new(), vec![0; over]] {
+        let refused = CompactTxStreamer::send_transaction(
+            &rpc,
+            request(RawTransaction {
+                data: data.into(),
+                height: 0,
+            }),
+        )
+        .await
+        .expect_err("refused");
+        assert_eq!(refused.code(), tonic::Code::InvalidArgument);
+    }
 }
 
 /// `SendTransaction` as lightwalletd answers it (#38): the quoted txid, a
@@ -794,7 +1072,7 @@ async fn block_headers_follow_the_block_range_rules() {
     .await
     .map(drop)
     .expect_err("no start");
-    assert_eq!(no_start.code(), tonic::Code::OutOfRange);
+    assert_eq!(no_start.code(), tonic::Code::InvalidArgument);
 
     tokio::time::timeout(Duration::from_secs(1), server.close())
         .await
@@ -1079,3 +1357,5 @@ async fn a_stream_past_the_connection_bound_waits() {
         .await
         .expect("closes");
 }
+
+mod nu8;

@@ -11,7 +11,9 @@ use jsonrpsee::proc_macros::rpc;
 use jsonrpsee::types::ErrorObjectOwned;
 use zaino_chain::{AddressRead as _, BlockId, BlockRead as _, ForkReconcile as _, TreestateRead};
 use zaino_primitives::types::rpc::{SubtreeRoots, TransactionVerbosity};
-use zaino_primitives::types::{BlockVerbosity, Height, MempoolInfo, TransactionId};
+use zaino_primitives::types::{
+    BlockVerbosity, Height, MempoolInfo, PqLookupAddress, TransactionId,
+};
 use zaino_service::{ServiceError, ServiceSnapshot, ServiceSource};
 use zaino_source::{SolutionRateWindow, TransactionAnswer, UtxoPage};
 
@@ -29,8 +31,8 @@ use super::wire::chain_tips::{chain_tips_from_domain, GetChainTipsResponse};
 use super::wire::display_hex;
 use super::wire::mining_info::GetMiningInfoWire;
 use super::wire::misc::{
-    MempoolInfoWire, NetworkSolPsWire, SpentInfoRequestWire, SpentInfoWire, TxOutSetInfoWire,
-    TxOutWire,
+    MempoolInfoWire, NetworkSolPsWire, RawMempoolWire, SpentInfoRequestWire, SpentInfoWire,
+    TxOutSetInfoWire, TxOutWire,
 };
 use super::wire::peer_info::GetPeerInfo;
 use super::wire::served::{
@@ -153,9 +155,10 @@ trait ZainoRpc {
         verbose: Option<bool>,
     ) -> RpcResult<GetBlockHeader>;
 
-    /// The mempool's transaction ids.
+    /// The mempool's transaction ids; with `verbose`, the validator's entry
+    /// for each transaction in its own mempool.
     #[method(name = "getrawmempool")]
-    async fn get_raw_mempool(&self) -> RpcResult<Vec<String>>;
+    async fn get_raw_mempool(&self, verbose: Option<bool>) -> RpcResult<RawMempoolWire>;
 
     /// A block's note commitment trees.
     #[method(name = "z_gettreestate")]
@@ -251,7 +254,8 @@ fn addresses_error(error: AddressesError) -> ErrorObjectOwned {
 fn no_such_transaction() -> ErrorObjectOwned {
     rpc_error(
         INVALID_ADDRESS_OR_KEY,
-        "No such mempool or main chain transaction",
+        // zebrad's and Zakura's wording
+        "Transaction not found in mempool or best chain",
     )
 }
 
@@ -305,7 +309,7 @@ impl<S: ServiceSource + 'static> ZainoRpcServer for JsonRpcMethods<S> {
             .await
             .map_err(chain_error)?
             .and_then(|block| block.chainwork);
-        BlockchainInfoWire::from_domain(info, chainwork).map_err(internal)
+        Ok(BlockchainInfoWire::from_domain(info, chainwork))
     }
 
     async fn get_network_info(&self) -> RpcResult<NetworkInfoWire> {
@@ -451,9 +455,16 @@ impl<S: ServiceSource + 'static> ZainoRpcServer for JsonRpcMethods<S> {
 
     async fn z_validate_address(&self, address: String) -> RpcResult<ZValidateAddressWire> {
         tracing::warn!("{}", zaino_address::DEPRECATION_NOTICE);
-        Ok(ZValidateAddressWire::from_domain(
-            zaino_address::z_validate_address(address, &self.address_network()),
-        ))
+        // a PQ lookup address (ZIP 273) is a `tu` unified address published
+        // `zcash_address` cannot read: valid for this chain and echoed as
+        // sent, as Zakura answers. `validateaddress` calls it invalid, as
+        // every address that is not a transparent one.
+        let network = self.backend.info.network;
+        let validated = match PqLookupAddress::parse(&address, network) {
+            Ok(_) => zaino_address::ZValidatedAddress::Unified { address },
+            Err(_) => zaino_address::z_validate_address(address, &self.address_network()),
+        };
+        Ok(ZValidateAddressWire::from_domain(validated))
     }
 
     async fn get_address_balance(
@@ -532,13 +543,22 @@ impl<S: ServiceSource + 'static> ZainoRpcServer for JsonRpcMethods<S> {
         header.ok_or_else(|| block_not_in_best_chain(at))
     }
 
-    async fn get_raw_mempool(&self) -> RpcResult<Vec<String>> {
-        Ok(self
-            .snapshot()
-            .mempool_txids()
-            .iter()
-            .map(|txid| display_hex((*txid).into()))
-            .collect())
+    async fn get_raw_mempool(&self, verbose: Option<bool>) -> RpcResult<RawMempoolWire> {
+        let snapshot = self.snapshot();
+        if verbose == Some(true) {
+            return snapshot
+                .mempool_verbose()
+                .await
+                .map(RawMempoolWire::from_domain)
+                .map_err(service_error);
+        }
+        Ok(RawMempoolWire::Txids(
+            snapshot
+                .mempool_txids()
+                .iter()
+                .map(|txid| display_hex((*txid).into()))
+                .collect(),
+        ))
     }
 
     async fn z_get_treestate(&self, hash_or_height: String) -> RpcResult<TreestateWire> {

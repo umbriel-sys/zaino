@@ -1,6 +1,6 @@
 [package]
 name = "zaino-source-mock"
-version = "0.1.0"
+version = "0.2.0"
 description = "One deterministic fake validator implementing every zaino-source port, for every crate's tests."
 publish = false
 authors = { workspace = true }
@@ -32,6 +32,7 @@ zebra-chain.workspace = true
 zebra-rpc.workspace = true
 chrono.workspace = true
 serde_json.workspace = true
+zaino-encoding.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt"] }

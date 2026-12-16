@@ -62,11 +62,11 @@ script = [
 ]
 
 [tasks.lint-tools]
-description = "Format-check, clippy, and test the tool workspaces (tools/workbench, tools/zaino-bench, tools/relman; not members of the root workspace). Pre-push only: CI does not run it."
+description = "Format-check, clippy, and test the tool workspaces (tools/workbench, tools/zaino-bench, tools/replay, tools/relman; not members of the root workspace). Pre-push only: CI does not run it."
 script_runner = "bash"
 script = '''
 set -euo pipefail
-for manifest in tools/workbench/Cargo.toml tools/zaino-bench/Cargo.toml tools/relman/Cargo.toml; do
+for manifest in tools/workbench/Cargo.toml tools/zaino-bench/Cargo.toml tools/replay/Cargo.toml tools/relman/Cargo.toml; do
   cargo fmt --manifest-path "$manifest" --all -- --check
   cargo clippy --locked --manifest-path "$manifest" --workspace --all-targets -- -D warnings
   cargo nextest run --locked --manifest-path "$manifest" --workspace --no-tests=pass
@@ -176,7 +176,13 @@ cargo clippy --manifest-path live-tests/Cargo.toml --all-targets --all-features 
 description = "The live suite against the zebrad on PATH (or ZEBRAD_BIN), two tests at a time. See docs/testing.md."
 cwd = "live-tests"
 command = "cargo"
-args = ["nextest", "run", "--locked", "--workspace", "-j", "2"]
+args = ["nextest", "run", "--locked", "--workspace", "--exclude", "zakura", "-j", "2"]
+
+[tasks.live-zakura]
+description = "The NU8 live tests against the zakurad at ZAKURAD_BIN (or on PATH). Run by hand: no workflow runs it. See docs/testing.md."
+cwd = "live-tests"
+command = "cargo"
+args = ["nextest", "run", "--locked", "-p", "zakura", "-j", "1"]
 
 [tasks.nix]
 description = "The flake's checks, then the zainod package."

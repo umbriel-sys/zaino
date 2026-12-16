@@ -192,7 +192,13 @@ consumer rebasing the recent window's work onto the finalised chain needs.
 
 `TransparentHistoryIndex::address_effects` reads at most the query's `limit`
 rows (receives and spends together) and past it refuses with
-`ChainStoreError::TooManyRows` before more is held.
+`ChainStoreError::TooManyRows` before more is held. For a history of any
+length, `address_page` reads one address's effects in pages of whole blocks
+and `address_flow` what it received and spent; read on from `next`, on the
+same reader, until it is `None`. A query names `CoinKey`s:
+an address's key, or a PQ coin's scheme and commitment (ZIP 273). A
+`LocatedOutput` is a `TransparentCoin` of its key's kind; a PQ spend's
+`input_index` is its place among the transaction's PQ inputs.
 
 Writing goes through `ChainStoreIngest::build_to` and nothing else: the store
 fetches every block from its own validator. No consumer hands it blocks, so no
@@ -348,9 +354,11 @@ reader added everywhere.
 
 `outpoint_spenders` and `outputs_by_outpoint` take slices because the call
 sites they replaced looped a singular form with one `await` per input.
-`outputs_by_outpoint` answers the outputs as the chain holds them (value and
-script), which is what a fold running above the store reads for inputs
-spending below it. Ask once:
+`outputs_by_outpoint` answers the coins as the chain holds them (a legacy
+output's value and script, or a PQ output's value and lock), which is what a
+fold running above the store reads for inputs spending below it. A
+`SpenderRef` names the input list that spent the outpoint: a PQ coin is spent
+by a PQ input, numbered within the PQ inputs. Ask once:
 
 ```rust
 // The answer is positional: `spenders[i]` is the spender of `outpoints[i]`,
@@ -426,9 +434,12 @@ Both ports are bounded by the watermark like every other read.
 completed with the chain head's blocks by whatever merges the two. Serving it
 directly as `gettxoutsetinfo` reports the chain as of the watermark, which is
 not the chain. `remaining_outputs(txids)` answers how many counted outputs
-each transaction still has unspent at the watermark (`None` = none): the fold
-extending the set reads it for the transactions the recent blocks spend from,
-so it steps `transactions` exactly when the last one goes.
+each transaction still has unspent (`None` = none): the fold extending the set
+reads it for the transactions the recent blocks spend from, so it steps
+`transactions` exactly when the last one goes. The counts keep no history:
+`RemainingCounts::as_of` names the block they are after, which is above the
+watermark while another index is still being built. Use them only for a block
+that descends from it.
 
 ```rust
 use zaino_chain_store::{is_unspendable, TxOutSetIndex};

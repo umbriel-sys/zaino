@@ -54,23 +54,24 @@ categories = ["cryptography::cryptocurrencies"]
 
 [workspace.dependencies]
 
-# Librustzcash. Pinned to the versions zebra-chain 16 links: these types cross
+# Librustzcash. The versions zebra-chain 20 links: these types cross
 # into zebra's API, so they cannot diverge from zebra's (see
 # docs/updating_zebra_crates.md).
 incrementalmerkletree = "0.9"
-orchard = "0.16"
-sapling-crypto = "0.9"
-zcash_address = "0.14"
-zcash_keys = "0.17"
-zcash_protocol = "0.11"
-zcash_primitives = "0.31"
-zcash_transparent = "0.11"
+orchard = "0.17"
+sapling-crypto = "0.10"
+zcash_address = "0.15"
+zcash_keys = "0.18"
+zcash_protocol = "0.12"
+zcash_primitives = "0.32"
+zcash_script = { version = "0.7", default-features = false, features = ["std"] }
+zcash_transparent = "0.13"
 
-# Zebra (zebrad 7.1.0)
-zebra-chain = "16.0"
-zebra-state = "17.0"
-zebra-rpc = "20.0"
-zebra-test = "6.0"
+# Zebra (zebrad 8.0.0)
+zebra-chain = "20.0"
+zebra-state = "22.0"
+zebra-rpc = "25.0"
+zebra-test = "6.2"
 
 # Runtime
 tokio = { version = "1.38", features = ["full"] }
@@ -105,7 +106,9 @@ tower = { version = "0.4", features = ["buffer", "util"] }
 tonic = { version = "0.14" }
 prost = "0.14"
 serde = "1.0"
-serde_json = "1.0"
+# `float_roundtrip`: without it a float is read up to one step off the
+# validator's text.
+serde_json = { version = "1.0", features = ["float_roundtrip"] }
 jsonrpsee = { version = "0.24", features = ["server", "macros"] }
 
 # Hashmaps, channels, DBs
@@ -122,6 +125,8 @@ bytes = "1.12"
 memmap2 = "0.9"
 # sync_file_range (write-behind; no safe wrapper in rustix/nix)
 libc = "0.2"
+# zainod's one allocator: `override` serves its C and C++ (RocksDB) too
+mimalloc = { version = "0.1.52", features = ["override"] }
 crc32fast = "1.4"
 xorf = { version = "0.13", default-features = false, features = ["binary-fuse"] }
 rayon = "1.12"
@@ -135,6 +140,10 @@ sha2 = "0.10"
 blake2 = "0.10"
 # Personalised BLAKE2b for ZIP 244 txids: the implementation `orchard` and `zcash_primitives` use.
 blake2b_simd = "1.0"
+# ZIP 316 unified-address encoding, for PQ lookup addresses: the versions
+# `zcash_address` links.
+bech32 = "0.11"
+f4jumble = "0.1"
 hex = "0.4"
 toml = "1.1"
 
@@ -152,44 +161,44 @@ zaino-component = { path = "packages/zaino-component", version = "0.2.0" }
 # and the protocol-limit validation built on them. A leaf that depends on no
 # node implementation, so referencing a consensus fact costs neither a
 # general-purpose dependency nor a peer's reading of the specification.
-zaino-consensus = { path = "packages/zaino-consensus", version = "0.2.2" }
-zaino-encoding = { path = "packages/zaino-encoding", version = "0.2.0" }
+zaino-consensus = { path = "packages/zaino-consensus", version = "0.2.3" }
+zaino-encoding = { path = "packages/zaino-encoding", version = "0.3.0" }
 # Zero-dependency domain vocabulary. Every crate that needs chain-level types
 # (heights, hashes, blocks, transactions) depends on this rather than on
 # `zebra-chain` or on another zaino crate. The
 # `zebra` feature adds the `zebra_chain` → domain conversions; only the crates
 # that hold zebra types turn it on.
-zaino-primitives = { path = "packages/zaino-primitives", version = "0.5.0" }
+zaino-primitives = { path = "packages/zaino-primitives", version = "0.6.0" }
 # Zcash address parsing and classification, for the two address-validation RPCs.
-# A leaf: it isolates the librustzcash address stack from everything else.
-zaino-address = { path = "packages/zaino-address", version = "0.2.0" }
+# It isolates the librustzcash key and Sapling crates from everything else.
+zaino-address = { path = "packages/zaino-address", version = "0.2.1" }
 # Driven port traits for validator access: one trait per question a consumer can
 # ask, so each consumer's bound names exactly the capabilities it uses and an
 # adapter that cannot answer a question simply does not implement it.
-zaino-source = { path = "packages/zaino-source", version = "0.4.0" }
+zaino-source = { path = "packages/zaino-source", version = "0.5.0" }
 # One fake validator implementing every source port, for every crate's tests (dev-only).
 zaino-source-mock = { path = "packages/zaino-source-mock" }
 zaino-source-macros = { path = "packages/zaino-source-macros", version = "0.1.3" }
-zaino-mempool = { path = "packages/zaino-mempool", version = "0.3.0" }
-zaino-mempool-service = { path = "packages/zaino-mempool-service", version = "0.3.0" }
+zaino-mempool = { path = "packages/zaino-mempool", version = "0.4.0" }
+zaino-mempool-service = { path = "packages/zaino-mempool-service", version = "0.3.1" }
 # JSON-RPC 2.0 transport shared by the RPC-backed source adapters.
-zaino-rpc = { path = "packages/zaino-rpc", version = "0.5.0" }
+zaino-rpc = { path = "packages/zaino-rpc", version = "0.5.1" }
 # Source adapters. The RPC adapter answers every question over the Zcash
 # JSON-RPC interface and names no validator; the zebra crate holds the
 # ReadState adapter (the subset zebra's in-process state can serve), zebrad's
 # RPC quirk table, and the composite that routes between the two.
-zaino-source-zcash-rpc = { path = "packages/zaino-source-zcash-rpc", version = "0.1.0" }
-zaino-source-zebra = { path = "packages/zaino-source-zebra", version = "0.3.0" }
+zaino-source-zcash-rpc = { path = "packages/zaino-source-zcash-rpc", version = "0.2.0" }
+zaino-source-zebra = { path = "packages/zaino-source-zebra", version = "0.4.0" }
 # ChainHead: the bounded non-finalised block graph, its canonical chain, and the
 # competing branches retained alongside it. This crate is the domain half —
 # types and ports only, no runtime — so a consumer can name what ChainHead
 # answers without depending on the service that answers it.
-zaino-chain-head = { path = "packages/zaino-chain-head", version = "0.4.0" }
+zaino-chain-head = { path = "packages/zaino-chain-head", version = "0.5.0" }
 # The ChainHead runtime: owns the writer task that keeps the graph reconciled
 # with the validator, and publishes each snapshot. Separate from the domain
 # crate so a consumer can name what ChainHead answers without depending on the
 # machinery that answers it.
-zaino-chain-head-service = { path = "packages/zaino-chain-head-service", version = "0.4.0" }
+zaino-chain-head-service = { path = "packages/zaino-chain-head-service", version = "0.4.1" }
 # ChainStore: the finalised half of the chain — everything below the reorg
 # seam, and the indexes built over it. This crate is the domain half: types and
 # ports only, no storage, so a consumer can name what a store answers without
@@ -197,25 +206,25 @@ zaino-chain-head-service = { path = "packages/zaino-chain-head-service", version
 # is a matter of satisfying the traits. It also owns Zaino's UTXO-set
 # commitment, which is a contract between implementations rather than any one
 # implementation's business.
-zaino-chain-store = { path = "packages/zaino-chain-store", version = "0.3.0" }
+zaino-chain-store = { path = "packages/zaino-chain-store", version = "0.4.0" }
 # The new chain store runtime: a configurable set of indexes over any Storage.
-zaino-chain-store-service = { path = "packages/zaino-chain-store-service", version = "0.1.0" }
+zaino-chain-store-service = { path = "packages/zaino-chain-store-service", version = "0.1.1" }
 # The persistence ports, the on-disk backend behind them, and the indexes
 # built over them.
-zaino-persistence = { path = "packages/zaino-persistence", version = "0.1.0" }
-zaino-persistence-lsm-tree = { path = "packages/zaino-persistence-lsm-tree", version = "0.1.0" }
-zaino-indexes = { path = "packages/zaino-indexes", version = "0.1.0" }
+zaino-persistence = { path = "packages/zaino-persistence", version = "0.2.0" }
+zaino-persistence-lsm-tree = { path = "packages/zaino-persistence-lsm-tree", version = "0.1.1" }
+zaino-indexes = { path = "packages/zaino-indexes", version = "0.2.0" }
 # The indexer service: store, chain head, ChainView and mempool as one.
-zaino-service = { path = "packages/zaino-service", version = "0.1.0" }
+zaino-service = { path = "packages/zaino-service", version = "0.2.0" }
 # ChainView: the unified chain read surface, composed from the two tiers above
 # and validator passthrough. Unlike the subsystems it composes, this is one
 # crate rather than a domain/adapter pair — the composer is generic over the
 # ports either side, so it names no implementation and can sit beside the
 # vocabulary it implements. A consumer bringing its own store and head depends
 # on the same crate and writes its own composer against the same ports.
-zaino-chain = { path = "packages/zaino-chain", version = "0.3.0" }
+zaino-chain = { path = "packages/zaino-chain", version = "0.4.0" }
 # Default features off: `heavy` (finding `protoc`) is each consumer's choice.
-zaino-proto = { path = "packages/zaino-proto", version = "0.7.0", default-features = false }
+zaino-proto = { path = "packages/zaino-proto", version = "0.8.0", default-features = false }
 
 
 config = { version = "0.15", default-features = false, features = ["toml"] }

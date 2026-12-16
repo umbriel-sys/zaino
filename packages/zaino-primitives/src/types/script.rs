@@ -1,5 +1,7 @@
 //! Transaction output script, and how it is classified.
 
+use bytes::{Bytes, BytesMut};
+
 /// The standard forms a transparent output script can take.
 ///
 /// A classification, not an encoding. An index that keys outputs by address
@@ -148,31 +150,45 @@ impl TransparentAddressKey {
     }
 }
 
-/// A transparent output script (raw bytes).
+/// A transparent output script (raw bytes). Cloning shares them.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Script(Vec<u8>);
+pub struct Script(Bytes);
 
 impl Script {
     /// Wrap raw script bytes.
     pub fn new(bytes: Vec<u8>) -> Self {
-        Self(bytes)
+        Self(bytes.into())
     }
 
     /// The raw script bytes.
     pub fn as_bytes(&self) -> &[u8] {
         &self.0
     }
+
+    /// Moves `scripts` into one allocation, freed once the last is dropped.
+    pub(crate) fn pack<'a>(scripts: impl Iterator<Item = &'a mut Script>) {
+        let scripts: Vec<&mut Script> = scripts.collect();
+        let len = scripts
+            .iter()
+            .fold(0usize, |len, script| len.saturating_add(script.0.len()));
+        let mut packed = BytesMut::with_capacity(len);
+        for script in scripts {
+            packed.extend_from_slice(&script.0);
+            // the part just written, still in the one allocation
+            script.0 = packed.split().freeze();
+        }
+    }
 }
 
 impl From<Script> for Vec<u8> {
     fn from(s: Script) -> Self {
-        s.0
+        s.0.into()
     }
 }
 
 impl From<Vec<u8>> for Script {
     fn from(bytes: Vec<u8>) -> Self {
-        Self(bytes)
+        Self::new(bytes)
     }
 }
 

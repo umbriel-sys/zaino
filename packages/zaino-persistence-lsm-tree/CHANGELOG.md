@@ -7,6 +7,11 @@ and this library adheres to Rust's notion of
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-16
+### Changed
+- dependency `zaino-persistence` 0.1.0→0.2.0 crossed the requirement `^0.1.0`
+- dependency `zaino-primitives` 0.5.0→0.6.0 crossed the requirement `^0.5.0`
+
 ## [0.1.0] - 2026-12-04
 ### Added
 - `LsmTreeStorage` implements `Storage`. `remove_dir_all` deletes an index directory crash-safely behind a `REMOVING` marker, refused while open; an open finishes an interrupted removal. `Fs` gains `remove_dir` and `is_dir`; `REMOVING` is a reserved name.

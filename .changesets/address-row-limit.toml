@@ -1,0 +1,45 @@
+consumed_in = "zainod-0-12-0"
+[[changes]]
+crate = "zaino-chain"
+kind = "fix"
+description = """
+A busy address is served. The address reads take the history a page at a \
+time and `ChainViewConfig::max_address_scan_rows` counts what the answer \
+holds, not the rows read for it: `address_balance` has no limit, \
+`address_utxos` counts unspent outputs and `address_txids` transactions, \
+where an address with more than 400,000 receives and spends was refused. \
+`address_deltas` answers every row, so its limit is as it was. Pages are read \
+off the async threads, from one snapshot, and stop when a request times out."""
+
+[[changes]]
+crate = "zaino-chain-store"
+kind = "breaking"
+description = """
+`TransparentHistoryIndex` gains `address_page` and `address_flow`: one \
+address's effects, and what it received and spent, in pages of whole blocks \
+(`AddressPage`, `AddressFlow`)."""
+
+[[changes]]
+crate = "zaino-chain-store-service"
+kind = "feature"
+description = """
+The reader answers `address_page` and `address_flow`, on the blocking pool."""
+
+[[changes]]
+crate = "zaino-chain-head"
+kind = "feature"
+description = """
+`ChainHeadTransparentHistoryService::address_page`: one address's effects \
+inside the window, in pages of whole blocks."""
+
+[[changes]]
+crate = "zaino-chain-head-service"
+kind = "feature"
+description = """
+The snapshot answers `address_page` from its `address_history` extension."""
+
+[[changes]]
+crate = "zaino-primitives"
+kind = "feature"
+description = """
+`ZatoshisFlowSum::try_join` adds two flows, checked."""
