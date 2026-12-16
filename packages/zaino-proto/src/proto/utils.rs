@@ -21,8 +21,6 @@ pub enum PoolTypeError {
     InvalidPoolType,
     /// Pool Type value was mapped to value that can't be mapped to a known pool type.
     UnknownPoolType(i32),
-    /// The same pool type was named more than once in one request.
-    DuplicatePoolType,
 }
 
 /// Converts a vector of pool_types (i32) into its rich-type representation
@@ -178,8 +176,7 @@ impl PoolTypeFilter {
     /// create a `PoolTypeFilter` from a vector of raw i32 `PoolType`s
     /// If the vector is empty it will return `Self::default()`.
     /// If the vector contains `PoolType::Invalid` returns
-    /// `PoolTypeError::InvalidPoolType`; if it names any pool more than
-    /// once, returns `PoolTypeError::DuplicatePoolType`.
+    /// `PoolTypeError::InvalidPoolType`. A repeated pool is read once.
     pub fn new_from_slice(pool_types: &[i32]) -> Result<Self, PoolTypeError> {
         let pool_types = pool_types_from_vector(pool_types)?;
 
@@ -189,9 +186,8 @@ impl PoolTypeFilter {
     /// create a `PoolTypeFilter` from a slice of `PoolType`
     /// If the slice is empty it will return `Self::default()`.
     /// If the slice contains `PoolType::Invalid`, returns
-    /// `PoolTypeError::InvalidPoolType`; if it names any pool more than
-    /// once, returns `PoolTypeError::DuplicatePoolType`. A valid request
-    /// therefore names at most the five known pools, each exactly once.
+    /// `PoolTypeError::InvalidPoolType`. A repeated pool is read once, as
+    /// lightwalletd reads it.
     pub fn new_from_pool_types(pool_types: &[PoolType]) -> Result<PoolTypeFilter, PoolTypeError> {
         if pool_types.is_empty() {
             return Ok(Self::default());
@@ -204,9 +200,6 @@ impl PoolTypeFilter {
                 pool_type => Ok(pool_type),
             })
             .collect::<Result<BTreeSet<_>, _>>()?;
-        if included.len() != pool_types.len() {
-            return Err(PoolTypeError::DuplicatePoolType);
-        }
         Ok(PoolTypeFilter { included })
     }
 
@@ -365,28 +358,15 @@ mod test {
     }
 
     #[test]
-    fn test_pool_type_filter_fails_when_duplicated() {
-        let pools = [
-            PoolType::Transparent,
-            PoolType::Sapling,
-            PoolType::Orchard,
-            PoolType::Ironwood,
-            PoolType::Orchard,
-        ]
-        .to_vec();
-
-        assert_eq!(
-            PoolTypeFilter::new_from_pool_types(&pools),
-            Err(PoolTypeError::DuplicatePoolType)
-        );
-    }
-
-    #[test]
-    fn test_pool_type_filter_fails_on_minimal_duplicate() {
-        assert_eq!(
-            PoolTypeFilter::new_from_pool_types(&[PoolType::Orchard, PoolType::Orchard]),
-            Err(PoolTypeError::DuplicatePoolType)
-        );
+    fn a_repeated_pool_is_read_once() {
+        for repeated in [
+            &[PoolType::Orchard, PoolType::Orchard][..],
+            &[PoolType::Sapling, PoolType::Orchard, PoolType::Sapling],
+        ] {
+            let once: std::collections::BTreeSet<_> = repeated.iter().copied().collect();
+            let filter = PoolTypeFilter::new_from_pool_types(repeated).expect("valid");
+            assert_eq!(filter.to_pool_types_vector(), Vec::from_iter(once));
+        }
     }
 
     #[test]

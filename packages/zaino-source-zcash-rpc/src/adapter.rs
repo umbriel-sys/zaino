@@ -67,14 +67,16 @@ impl ZcashRpcAdapter {
         if !self.quirks.unchecked_address_network {
             return Ok(None);
         }
+        use zaino_primitives::types::{PqLookupAddress, TransparentAddress};
         let network = self.network().await?;
+        let is_for = |address: &str| {
+            TransparentAddress::try_new(address).is_ok_and(|parsed| parsed.is_for(network))
+                || PqLookupAddress::parse(address, network).is_ok()
+        };
         Ok(addresses
             .iter()
-            .find(|address| {
-                !zaino_primitives::types::TransparentAddress::try_new(address.as_str())
-                    .is_ok_and(|parsed| parsed.is_for(network))
-            })
-            .map(String::as_str))
+            .map(String::as_str)
+            .find(|address| !is_for(address)))
     }
 
     /// Check raw blocks to `verification` (default [`BlockVerification::Off`]).

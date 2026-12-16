@@ -1,0 +1,56 @@
+[[changes]]
+crate = "zainod"
+kind = "fix"
+description = """
+Security: `GetTaddressBalanceStream` checks and counts every address as it \
+arrives, and ends with `RESOURCE_EXHAUSTED` past 10,000, repeats included, \
+as lightwalletd. It held up to 10,000 unchecked strings of up to 4 MiB \
+before reading any as an address, and did not count repeats, so one client \
+could exhaust the server's memory. 0.11.0 is affected: upgrade."""
+
+[[changes]]
+crate = "zainod"
+kind = "fix"
+description = """
+`GetBlockRangeNullifiers` ignores the transparent pools, as the protocol \
+requires: a request naming only `TRANSPARENT` or `PQ_TRANSPARENT` gets every \
+shielded pool's nullifiers. It got blocks without any."""
+
+[[changes]]
+crate = "zainod"
+kind = "fix"
+description = """
+`GetTaddressTransactions` and `GetTaddressTxids` answer a range above the \
+tip with nothing, and refuse an inverted range wherever the tip is. Both \
+answered the tip block's transactions, which are outside the range."""
+
+[[changes]]
+crate = "zainod"
+kind = "fix"
+description = """
+gRPC refusals, as lightwalletd: a block hash that is not 32 bytes is \
+`INVALID_ARGUMENT` (the height beside it was served instead); so are a \
+`BlockRange` without a start or an end (`OUT_OF_RANGE` before) and an empty \
+or oversized `SendTransaction` (an OK reply before); a bad `GetMempoolTx` \
+exclusion is refused before the stream opens; a pool named twice is read \
+once instead of refused. A refused address no longer reads as an error from \
+the backing node."""
+
+[[changes]]
+crate = "zaino-source-zcash-rpc"
+kind = "fix"
+description = """
+Under `Quirks::unchecked_address_network` a PQ lookup address for the node's \
+network is asked of the node. Every PQ address was refused as another \
+network's. `zainod` does not read addresses this way."""
+
+[[changes]]
+crate = "zaino-proto"
+kind = "breaking"
+description = """
+`PoolTypeFilter` reads a repeated pool once; `PoolTypeError::DuplicatePoolType` \
+is gone. `service` uses `compact_formats`' `CompactTxIn`, `TxOut` and \
+`CompactPqTxOut` instead of its own unused copies."""
+migration = """
+Drop the `DuplicatePoolType` arm, and name the three types from \
+`compact_formats`."""

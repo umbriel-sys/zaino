@@ -135,6 +135,25 @@ holds open (AP-02):
 An excess request queues on its connection rather than allocating, so a
 client opening many streams slows itself, not the server.
 
+### What a gRPC request may hold
+
+As lightwalletd, except where noted. A refusal is `INVALID_ARGUMENT` unless
+another code is named.
+
+- A `BlockID` names its block by `hash` where it has one, else by `height`. A
+  hash that is not 32 bytes is refused. Serving a block by hash is Zaino's
+  own: lightwalletd refuses every hash.
+- A `BlockRange` needs a start and an end. A pool named twice is read once.
+- `GetBlockRangeNullifiers` ignores the transparent pools: naming no other
+  pool is naming none, which is every shielded one.
+- `GetTaddressTransactions` refuses a start above the end. A range above the
+  tip is empty. Both are Zaino's own: lightwalletd passes the range to its
+  validator, and zebrad clamps it to the tip's block, as JSON-RPC's
+  `getaddresstxids` does here.
+- `GetTaddressBalanceStream` takes 10,000 addresses, repeats included, then
+  ends with `RESOURCE_EXHAUSTED`. Each is checked as it arrives.
+- `SendTransaction` refuses an empty transaction and one larger than a block.
+
 ### Streams
 
 - A block range has no size cap, as lightwalletd: the bound is time. A

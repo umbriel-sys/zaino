@@ -536,6 +536,7 @@ async fn a_light_wallet_sends_and_follows_a_pq_coin(#[case] backend: Backend) ->
         (*funded_at, *funded_at, vec![&funded]),
         (*spent_at, *spent_at, vec![&spent]),
         (1, NU8 - 1, vec![]),
+        (*spent_at + 1, *spent_at + 50, vec![]),
     ] {
         let listed = zainod.get_taddress_txids(pq.clone(), start, end).await?;
         let listed: Vec<Vec<u8>> = listed.iter().map(|tx| tx.data.to_vec()).collect();
