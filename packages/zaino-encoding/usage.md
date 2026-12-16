@@ -109,7 +109,8 @@ Disassembly and script types come from `zcash_script`, as zebrad's.
 
 For v1–v6 the result is held equal to zebrad 8.0.0's own builder, read
 back by the zcash RPC adapter's parser, over zebra's block vectors and
-arbitrary transactions (`src/render_tests.rs`). The v7 fields (`pqvin`,
+arbitrary transactions (`zaino-source-zcash-rpc`'s
+`tests/render_parity.rs`). The v7 fields (`pqvin`,
 `pqvout`, `valuePoolDeltas`, `coinbase`) are held equal to the same builder
 on `zaino-source-mock`'s NU8 chain (its `v7_tests`).
 

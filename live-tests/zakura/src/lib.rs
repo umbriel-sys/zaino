@@ -238,10 +238,17 @@ impl PqSigner {
     /// coin of `value` locked to this key, the rest less the fee back to
     /// the `OP_TRUE` script.
     pub fn fund(&self, coin: Coin, value: u64) -> Result<Built> {
+        self.fund_removing(coin, value, 0)
+    }
+
+    /// [`Self::fund`], which also removes `removed` from circulation
+    /// (ZIP 233).
+    pub fn fund_removing(&self, coin: Coin, value: u64, removed: u64) -> Result<Built> {
         let build = |fee: u64| -> Result<Vec<u8>> {
             let change = coin
                 .value
                 .checked_sub(value)
+                .and_then(|left| left.checked_sub(removed))
                 .and_then(|left| left.checked_sub(fee))
                 .context("the coin does not cover the PQ coin and the fee")?;
             let mut unlock = vec![OP_TRUE_REDEEM.len() as u8];
@@ -265,7 +272,7 @@ impl PqSigner {
                 commitment: self.commitment(),
             }];
             raw.lock_time = Some(0);
-            set_fee(&mut raw, fee)?;
+            set_deltas(&mut raw, fee, removed)?;
             Ok(raw.encode_v7()?)
         };
         let fee = fee_for(build(0)?.len());
@@ -296,7 +303,7 @@ impl PqSigner {
                 script: &OP_TRUE_SCRIPT,
             }];
             raw.lock_time = Some(0);
-            set_fee(&mut raw, fee)?;
+            set_deltas(&mut raw, fee, 0)?;
             Ok(raw.encode_v7()?)
         };
         // the fee is priced with the signature's final length
@@ -316,16 +323,21 @@ impl PqSigner {
     }
 }
 
-/// States `fee` in a transaction with no shielded parts: what its
-/// transparent side leaves is its fee delta.
-fn set_fee(raw: &mut RawTransaction<'_>, fee: u64) -> Result<()> {
-    let fee = i64::try_from(fee)?;
+/// States `fee` and what is `removed` from circulation in a transaction
+/// with no shielded parts: together, what its transparent side leaves.
+fn set_deltas(raw: &mut RawTransaction<'_>, fee: u64, removed: u64) -> Result<()> {
+    let (fee, removed) = (i64::try_from(fee)?, i64::try_from(removed)?);
+    let left = fee.checked_add(removed).context("in range")?;
     let v7 = raw.v7.as_mut().context("a v7 transaction")?;
-    v7.deltas = [(bundle_type::TRANSPARENT, fee), (bundle_type::FEE, -fee)]
-        .into_iter()
-        .filter(|(_, value)| *value != 0)
-        .map(|(bundle_type, value)| RawDelta { bundle_type, value })
-        .collect();
+    v7.deltas = [
+        (bundle_type::TRANSPARENT, left),
+        (bundle_type::FEE, -fee),
+        (bundle_type::NSM, -removed),
+    ]
+    .into_iter()
+    .filter(|(_, value)| *value != 0)
+    .map(|(bundle_type, value)| RawDelta { bundle_type, value })
+    .collect();
     Ok(())
 }
 

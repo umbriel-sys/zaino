@@ -1,0 +1,14 @@
+[[changes]]
+crate = "zaino-encoding"
+kind = "internal"
+description = """
+The renderer's comparison with zebrad's builder moved to \
+`zaino-source-zcash-rpc`, whose parser it uses: the two crates depended on \
+each other through a test dependency, so neither could be published first."""
+
+[[changes]]
+crate = "zaino-source-zcash-rpc"
+kind = "internal"
+description = """
+Holds `zaino-encoding`'s renderer to zebrad's own builder \
+(`tests/render_parity.rs`)."""

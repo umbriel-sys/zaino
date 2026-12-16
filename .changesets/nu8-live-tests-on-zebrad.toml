@@ -5,6 +5,8 @@ description = """
 The live suite crosses NU8 on zebrad 8.0.0 on both backends \
 (`clientless/tests/nu8.rs`): a PQ coin funded and spent, with blocks, \
 transactions, address queries, `sendrawtransaction` refusals and address \
-validation compared with zebrad's, a PQ coin spent before it is mined, and a \
-frozen shielded pool reported. The Zakura tests gain the same refusal \
+validation compared with zebrad's. A PQ coin spent before it is mined, \
+coinbases paying a PQ address and Ironwood, the light-wallet methods, funds \
+removed from circulation, a reorg, a restart, history proofs and a frozen \
+shielded pool are covered too. The Zakura tests gain the same refusal \
 and uppercase lookup address cases, and need Zakura 1.10.0 or later."""

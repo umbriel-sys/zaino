@@ -14,7 +14,7 @@ cargo build --release -p zainod          # target/release/zainod
 ```
 
 `zainod --version` prints the version and the commit built, as
-`0.11.0+git.1a2b3c4d5`.
+`0.12.0+git.1a2b3c4d5`.
 
 The Rust toolchain is pinned in `rust-toolchain.toml`. Build features:
 
@@ -244,6 +244,27 @@ The repository is a flake:
 nix build .#zainod                       # ./result/bin/zainod
 nix develop                              # a shell with the pinned toolchain and build tools
 ```
+
+## Upgrading from 0.11
+
+Upgrade before NU8 activates: block 3,685,000 on Mainnet. 0.11 cannot read an
+NU8 block. It keeps running and answering, but its chain stops at the block
+before.
+
+1. Upgrade the validator first: zebrad 8.0.0 or Zakura 1.10.0, or later. With
+   `validator.kind = "zebra"` let zebrad run once, so it upgrades its state
+   database to format 30. That is one way: keep a copy if you may need to go
+   back.
+2. Start the new `zainod` on the same config and store. No key changed;
+   `ConfiguredTestnet` now needs `validator.kind = "zcash_rpc"`.
+
+The first start rebuilds the indexes whose format changed: `address_history`,
+`spent`, `transparent` and `tx_out_set`, where your index set has them. The
+others are kept. This can take hours on Mainnet. Until then the validator
+answers the reads it can, and those only Zaino serves (`getaddressdeltas`,
+`getspentinfo`, `gettxoutsetinfo`) are refused. The old directories are
+deleted unless `[indexes].delete_stale` is `false`, so going back to 0.11
+means building them again.
 
 ## Upgrading from 0.10
 

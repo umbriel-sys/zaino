@@ -46,7 +46,7 @@ data. See [NU8](#nu8-v7-transactions-and-pq-transparent-coins).
 
 ## JSON-RPC
 
-Shapes and codes follow zebrad 7.
+Shapes and codes follow zebrad 8.
 
 | Method | From |
 | --- | --- |
@@ -104,9 +104,9 @@ as zebrad 8.0.0 and Zakura do; `validateaddress` answers
 `z_validateaddress` accept an all-uppercase Sapling or Unified Address
 and a Revision 0 Unified Address holding a PQ receiver beside an Orchard
 one, and refuse a Sapling, TEX or Unified Address whose Bech32 padding is
-invalid. Zakura (1.9.3) answers `isvalid: false` for an uppercase Unified
-Address and for that Revision 0 address; Zaino answers as zebrad whichever
-validator it runs on.
+invalid. Zakura (1.10.1) answers `isvalid: false` for an uppercase Unified
+Address and for that Revision 0 address, and `true` for a Unified Address
+with invalid padding; Zaino answers as zebrad whichever validator it runs on.
 
 **One outpoint space.** A transaction's PQ outputs are numbered after its
 legacy outputs: PQ output `j` is index `vout.len() + j`. A legacy input

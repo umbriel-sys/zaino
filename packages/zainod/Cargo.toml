@@ -1,6 +1,6 @@
 [package]
 name = "zainod"
-version = "0.11.0"
+version = "0.12.0-rc.1"
 description = "Crate containing the Zaino Indexer binary."
 authors = { workspace = true }
 repository = { workspace = true }

@@ -1,6 +1,6 @@
 //! The light-wallet requests over a chain past NU8: PQ transparent coins in
-//! compact blocks, the mempool and the address methods (the protocol draft
-//! of lightwallet-protocol pull request 39).
+//! compact blocks, the mempool and the address methods
+//! (lightwallet-protocol v0.7.0).
 
 use std::sync::OnceLock;
 

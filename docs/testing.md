@@ -75,9 +75,12 @@ against a real chain, which are opt-in by that variable.
 ## NU8
 
 On zebrad, `clientless/tests/nu8.rs` is part of the suite and its workflow:
-a regtest mined to the `OP_TRUE` address crosses NU8 at 106, a PQ coin is
-funded and spent, and every answer is compared with zebrad's on both
-backends.
+a regtest crosses NU8 at 106, a PQ coin is funded and spent, and every answer
+is compared with zebrad's on both backends. It also covers a PQ coin spent
+before it is mined, coinbases paying a PQ address and Ironwood, the
+light-wallet methods, funds removed from circulation (ZIP 233), a reorg and a
+restart. `light_client.rs` recomputes a v7 block's header commitment from a
+`GetHistoryProof`.
 
 The same flow, with a reorg and an indexer restart, runs against a second
 validator: a `zakurad` binary (1.10.0 or later), found at `ZAKURAD_BIN` or on

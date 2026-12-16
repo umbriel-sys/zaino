@@ -15,7 +15,7 @@ blocks below the tip. The test-only cargo feature `fast-test-seam` makes it
 ```text
 zainod generate-config [--output FILE]   # write the commented default config: every setting
 zainod start [--config FILE]             # start the daemon
-zainod --version                         # zainod 0.11.0+git.1a2b3c4d5
+zainod --version                         # zainod 0.12.0+git.1a2b3c4d5
 ```
 
 The version carries the first nine characters of the commit built. A build
@@ -233,7 +233,7 @@ grpcurl -plaintext -max-time 30 \
 
 ### JSON-RPC
 
-Parameters, results and error codes follow zebrad v7; the shapes are Zaino's
+Parameters, results and error codes follow zebrad v8; the shapes are Zaino's
 own types, pinned to JSON captured from zebra-rpc. What a chain past NU8
 adds (PQ lookup addresses in every address method, `pqvin`/`pqvout`,
 `valuePoolDeltas`, the coinbase bundle, `pqinputs`/`pqoutputs`, `inputList`)
