@@ -400,6 +400,14 @@ impl MockChain {
         self.block_at(height)
     }
 
+    /// Replaces the build and subversion `getinfo` reports, as a node
+    /// upgraded in place does.
+    pub fn set_node_version(&self, build: &str, subversion: &str) {
+        let mut state = self.lock();
+        state.facts.build = build.to_owned();
+        state.facts.subversion = subversion.to_owned();
+    }
+
     /// Sets the mempool.
     pub fn set_mempool(&self, mempool: Mempool) {
         self.lock().mempool = mempool;

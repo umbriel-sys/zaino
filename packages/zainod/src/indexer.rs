@@ -225,8 +225,6 @@ impl<S: ServiceSource> Indexer<S> {
             info: Arc::new(ServeInfo {
                 network: config.network,
                 build: BuildInfo::current(),
-                validator_build: node.build,
-                validator_subversion: node.subversion,
                 donation_address: config.donation_address.clone(),
                 stream_timeout: Duration::from_secs(u64::from(config.serve.stream_timeout_secs)),
                 stream_channel_size: usize::try_from(config.serve.stream_channel_size)
