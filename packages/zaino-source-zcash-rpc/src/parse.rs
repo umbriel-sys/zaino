@@ -289,10 +289,40 @@ pub(crate) fn parse_raw_block(value: &serde_json::Value) -> Result<Vec<u8>, Pars
     hex::decode(hex_str).map_err(|e| ParseError::Hex(e.to_string()))
 }
 
-/// A block hash. Reversed on the wire — also the whole of a
-/// `getbestblockhash` response.
+/// A block hash. Reversed on the wire.
 pub(crate) fn parse_block_hash(value: &serde_json::Value) -> Result<BlockHash, ParseError> {
     reversed(value).map(BlockHash::from)
+}
+
+/// A `getbestblockheightandhash` reply. zebrad and Zakura send `hash` as its
+/// 32 bytes in internal order, a JSON array, not hex.
+pub(crate) fn parse_best_block_height_and_hash(
+    value: &serde_json::Value,
+) -> Result<(BlockHash, Height), ParseError> {
+    let bytes = as_array(field(value, "hash")?)?
+        .iter()
+        .map(|byte| {
+            let n = as_u64(byte)?;
+            u8::try_from(n).map_err(|_| ParseError::Overflow(n))
+        })
+        .collect::<Result<Vec<u8>, _>>()?;
+    let hash: [u8; 32] = bytes
+        .try_into()
+        .map_err(|b: Vec<u8>| ParseError::WrongLength {
+            expected: 32,
+            got: b.len(),
+        })?;
+    Ok((BlockHash::from(hash), as_height(field(value, "height")?)?))
+}
+
+/// The best tip from a `getblockchaininfo` reply, both from one reading.
+pub(crate) fn parse_blockchain_info_tip(
+    value: &serde_json::Value,
+) -> Result<(BlockHash, Height), ParseError> {
+    Ok((
+        parse_block_hash(field(value, "bestblockhash")?)?,
+        as_height(field(value, "blocks")?)?,
+    ))
 }
 
 /// Parse a `getblockcount` response — integer height.

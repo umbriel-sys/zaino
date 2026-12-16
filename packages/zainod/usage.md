@@ -68,6 +68,9 @@ queue_bytes = 67108864              # bytes queued ahead of each index's writer
 [mempool]                           # every key optional
 # max_cost_bytes, poll_interval_ms, metadata_min_interval_ms, max_exclude_count
 
+[chain_head]                        # every key optional
+# poll_interval_ms = 1000           # how often the tip is polled when the validator pushes none
+
 [serve]
 stream_timeout_secs = 30            # the bound on every gRPC stream
 stream_channel_size = 32
@@ -91,6 +94,12 @@ The two validator kinds:
 | --- | --- | --- |
 | `zebra` | zebrad's JSON-RPC plus its read-state | `[validator.read_state]` on this host |
 | `zcash_rpc` | any zcash JSON-RPC validator | `rpc_address`; no `[validator.read_state]` |
+
+The `zebra` kind pushes each new block: Zaino serves it, and refreshes the
+mempool, within milliseconds of zebrad's state holding it. The `zcash_rpc`
+kind cannot push, so Zaino polls the validator's tip every
+`[chain_head] poll_interval_ms` (default 1,000; one request a poll). A test
+harness on regtest may set it as low as it likes; zero is refused.
 
 A `[validator]` table carries its own `[validator.read_state]` or has none:
 the default's is not inherited. So `kind = "zcash_rpc"` is that line with the

@@ -622,9 +622,10 @@ impl SubscribeChainTip for ZebraValidator {
 
 impl SubscribeBlocks for ZebraValidator {
     fn subscribe_to_blocks_received(&self) -> Option<watch::Receiver<()>> {
-        // Neither transport pushes block arrivals; that signal belongs to the
-        // syncer, which neither adapter owns.
-        None
+        // JSON-RPC pushes nothing; the read state wakes on its syncer's tip
+        self.readstate
+            .as_ref()
+            .and_then(|readstate| readstate.subscribe_to_blocks_received())
     }
 }
 

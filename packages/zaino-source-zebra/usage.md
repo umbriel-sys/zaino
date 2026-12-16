@@ -86,6 +86,15 @@ adapter shuts down or drops, and when a `connect` fails.
 so that it can be watched. Every read of the
 state is bounded by a 120-second timeout and fails as `FailureMode::Timeout`.
 
+A connected source pushes new blocks: `subscribe_to_blocks_received` wakes on
+each tip change of the syncer, which follows zebrad's indexer gRPC. The syncer
+moves the tip only after the block is readable, so a consumer woken by it reads
+the new block at once; the chain head follows a block within milliseconds, not
+on its poll interval, and the mempool with it. The relay stops with the syncer
+and when the adapter shuts down or drops; a closed wake sends subscribers back
+to polling. An RPC-only source, and an adapter from `open` or `from_service`,
+pushes nothing.
+
 ## The quirk table
 
 `zaino-source-zcash-rpc` reads every reply as the spec defines it and names

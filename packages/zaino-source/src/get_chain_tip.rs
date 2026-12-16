@@ -19,10 +19,10 @@ pub enum GetChainTipError {
     NotReady,
 }
 
-/// Fetch the current best chain tip (hash + height).
+/// Fetch the current best chain tip (hash + height), both from one reading.
 ///
-/// Maps to `getbestblockhash()` + `getblock(hash, 0)` over JSON-RPC,
-/// or the equivalent ReadState query.
+/// Maps to `getbestblockheightandhash` over JSON-RPC (`getblockchaininfo` on
+/// a node without it), or the equivalent ReadState query.
 #[zaino_source_macros::resilient_port]
 pub trait OneShotGetChainTip: ValidatorSource + Send + Sync {
     /// Fetch current tip.

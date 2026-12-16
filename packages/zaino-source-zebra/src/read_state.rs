@@ -146,6 +146,8 @@ pub struct ZebraReadStateAdapter {
     /// writing to a database nothing is reading. `None` when the service was
     /// opened read-only, which starts no syncer of its own.
     syncer: Option<Syncer>,
+    /// A wake on each tip change of that syncer, when this adapter has one.
+    tip_wake: Option<TipWake>,
     /// Retained because difficulty is network-relative: the same threshold
     /// means a different multiple of the minimum on each network, so it cannot
     /// be computed from the tip alone.
@@ -169,6 +171,7 @@ impl ZebraReadStateAdapter {
         Ok(Self {
             state,
             syncer: None,
+            tip_wake: None,
             network: network.clone(),
         })
     }
@@ -185,20 +188,65 @@ impl ZebraReadStateAdapter {
         network: &Network,
         syncer: Option<tokio::task::JoinHandle<()>>,
     ) -> Self {
-        Self::with_syncer(state, network, syncer.map(Syncer::watch))
+        Self::with_syncer(state, network, syncer.map(Syncer::watch), None)
     }
 
-    /// [`Self::from_service`] with a syncer already watched.
+    /// [`Self::from_service`] with a syncer already watched, and the wake on
+    /// its tip changes.
     pub(crate) fn with_syncer(
         state: ReadStateService,
         network: &Network,
         syncer: Option<Syncer>,
+        tip_wake: Option<TipWake>,
     ) -> Self {
         Self {
             state,
             syncer,
+            tip_wake,
             network: network.clone(),
         }
+    }
+}
+
+/// A unit wake on each tip change of zebra's state syncer, relayed by a task
+/// stopped when this drops.
+///
+/// The syncer moves the tip only after the new block is readable, so a wake
+/// never arrives before the block. The relay ends only when the syncer's
+/// change feed closes, which [`Syncer::ended`] already reports; subscribers
+/// then see the wake closed and fall back to their poll interval.
+pub(crate) struct TipWake {
+    stop: tokio::task::AbortHandle,
+    wake: tokio::sync::watch::Receiver<()>,
+}
+
+impl TipWake {
+    /// Relays `changes` until they close or this drops.
+    pub(crate) fn spawn(mut changes: zebra_state::ChainTipChange) -> Self {
+        let (signal, wake) = tokio::sync::watch::channel(());
+        let task = tokio::spawn(async move {
+            while changes.wait_for_tip_change().await.is_ok() {
+                signal.send_replace(());
+            }
+        });
+        Self {
+            stop: task.abort_handle(),
+            wake,
+        }
+    }
+
+    /// A receiver that wakes on the next tip change, not on one already
+    /// relayed.
+    fn subscribe(&self) -> tokio::sync::watch::Receiver<()> {
+        let mut wake = self.wake.clone();
+        wake.mark_unchanged();
+        wake
+    }
+}
+
+impl Drop for TipWake {
+    fn drop(&mut self) {
+        self.stop.abort();
     }
 }
 
@@ -1145,6 +1193,9 @@ impl zaino_source::SourceLifecycle for ZebraReadStateAdapter {
         if let Some(syncer) = &self.syncer {
             syncer.stop.abort();
         }
+        if let Some(tip_wake) = &self.tip_wake {
+            tip_wake.stop.abort();
+        }
     }
 
     /// The syncer has ended: the state no longer follows the validator.
@@ -1164,9 +1215,13 @@ pub(crate) fn syncer_ended(cause: &str) -> String {
     )
 }
 
-/// Reading the state directly gives no push notification of new blocks — that
-/// signal belongs to the syncer, not the read handle.
-impl zaino_source::SubscribeBlocks for ZebraReadStateAdapter {}
+/// Wakes on each tip change of the syncer this adapter was built with; a
+/// read-only adapter has no syncer and offers no wake.
+impl zaino_source::SubscribeBlocks for ZebraReadStateAdapter {
+    fn subscribe_to_blocks_received(&self) -> Option<tokio::sync::watch::Receiver<()>> {
+        self.tip_wake.as_ref().map(TipWake::subscribe)
+    }
+}
 
 impl zaino_source::OneShotGetCommitmentTreeRoots for ZebraReadStateAdapter {
     async fn get_commitment_tree_roots(
@@ -2588,5 +2643,77 @@ mod syncer_tests {
         let syncer = Syncer::watch(task);
         assert_eq!(syncer.ended(), Some("it panicked: the tip went missing"));
         assert_eq!(syncer.ended(), Some("it panicked: the tip went missing"));
+    }
+}
+
+#[cfg(test)]
+mod tip_wake_tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use zebra_chain::block;
+    use zebra_chain::parameters::Network;
+    use zebra_state::{ChainTipBlock, ChainTipSender};
+
+    use super::TipWake;
+
+    /// Long enough for a relay on this runtime; a wake that never comes fails.
+    const WAIT: Duration = Duration::from_secs(5);
+
+    fn tip(height: u8) -> ChainTipBlock {
+        ChainTipBlock {
+            hash: block::Hash([height; 32]),
+            height: block::Height(u32::from(height)),
+            time: chrono::DateTime::UNIX_EPOCH,
+            transactions: Vec::new(),
+            transaction_hashes: Arc::from([]),
+            previous_block_hash: block::Hash([height.wrapping_sub(1); 32]),
+        }
+    }
+
+    #[tokio::test]
+    async fn each_tip_change_wakes_a_subscriber() {
+        let (mut sender, _latest, changes) =
+            ChainTipSender::new(None, &Network::new_regtest(Default::default()));
+        let wake = TipWake::spawn(changes);
+        let mut subscriber = wake.subscribe();
+
+        for height in 1..=2 {
+            sender.set_best_non_finalized_tip(tip(height));
+            tokio::time::timeout(WAIT, subscriber.changed())
+                .await
+                .expect("a wake within the bound")
+                .expect("the relay is running");
+        }
+    }
+
+    /// The feed closing ends the relay, and a subscriber sees the wake
+    /// closed, so it polls.
+    #[tokio::test]
+    async fn a_closed_feed_closes_the_wake() {
+        let (sender, _latest, changes) =
+            ChainTipSender::new(None, &Network::new_regtest(Default::default()));
+        let wake = TipWake::spawn(changes);
+        let mut subscriber = wake.subscribe();
+
+        drop(sender);
+        let changed = tokio::time::timeout(WAIT, subscriber.changed())
+            .await
+            .expect("the close within the bound");
+        assert!(changed.is_err(), "the wake must close with the feed");
+    }
+
+    #[tokio::test]
+    async fn dropping_the_wake_stops_its_relay() {
+        let (_sender, _latest, changes) =
+            ChainTipSender::new(None, &Network::new_regtest(Default::default()));
+        let wake = TipWake::spawn(changes);
+        let mut subscriber = wake.subscribe();
+
+        drop(wake);
+        let changed = tokio::time::timeout(WAIT, subscriber.changed())
+            .await
+            .expect("the close within the bound");
+        assert!(changed.is_err(), "a dropped wake must stop its relay");
     }
 }

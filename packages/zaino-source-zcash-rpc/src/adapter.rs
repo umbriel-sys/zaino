@@ -22,6 +22,9 @@ pub struct ZcashRpcAdapter {
     verification: BlockVerification,
     /// The node's network, read once when a quirk needs it.
     network: std::sync::OnceLock<zaino_primitives::types::Network>,
+    /// Set once the node refuses `getbestblockheightandhash`: the tip is then
+    /// read from `getblockchaininfo`.
+    tip_from_blockchain_info: std::sync::atomic::AtomicBool,
 }
 
 impl ZcashRpcAdapter {
@@ -38,6 +41,7 @@ impl ZcashRpcAdapter {
             quirks,
             verification: BlockVerification::default(),
             network: std::sync::OnceLock::new(),
+            tip_from_blockchain_info: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -308,21 +312,30 @@ impl zaino_source::OneShotGetBlock for ZcashRpcAdapter {
 impl zaino_source::OneShotGetChainTip for ZcashRpcAdapter {
     #[cfg_attr(feature = "tracing", tracing::instrument(skip(self)))]
     async fn get_chain_tip(&self) -> Result<(BlockHash, Height), QueryError<GetChainTipError>> {
-        let hash_value = self
-            .rpc
-            .call("getbestblockhash", vec![])
-            .await
-            .map_err(|e| QueryError::NonDomain(e.into()))?;
-        let hash = parse::parse_block_hash(&hash_value).map_err(from_parse)?;
+        use std::sync::atomic::Ordering;
 
-        let height_value = self
-            .rpc
-            .call("getblockcount", vec![])
-            .await
-            .map_err(|e| QueryError::NonDomain(e.into()))?;
-        let height = parse::parse_height(&height_value).map_err(from_parse)?;
-
-        Ok((hash, height))
+        // one reply, so the hash and height name the same block
+        if !self.tip_from_blockchain_info.load(Ordering::Relaxed) {
+            match self.rpc.call("getbestblockheightandhash", vec![]).await {
+                Ok(value) => {
+                    return parse::parse_best_block_height_and_hash(&value)
+                        .map_err(|e| QueryError::NonDomain(from_parse(e)));
+                }
+                Err(error) => {
+                    let error: NonDomainError = error.into();
+                    if !matches!(error.mode, FailureMode::RpcError(METHOD_NOT_FOUND)) {
+                        return Err(QueryError::NonDomain(error));
+                    }
+                    self.tip_from_blockchain_info.store(true, Ordering::Relaxed);
+                }
+            }
+        }
+        self.call_parsed(
+            "getblockchaininfo",
+            vec![],
+            parse::parse_blockchain_info_tip,
+        )
+        .await
     }
 }
 
