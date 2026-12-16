@@ -101,6 +101,8 @@ pub struct ZainodConfig {
     pub ingest: IngestConfig,
     /// The mempool's bounds.
     pub mempool: MempoolSettings,
+    /// How the chain head follows the validator.
+    pub chain_head: ChainHeadSettings,
     /// What is served.
     pub serve: ServeConfig,
     /// The admin endpoint (`/livez`, `/readyz`, `/metrics`); absent = none.
@@ -120,6 +122,7 @@ impl Default for ZainodConfig {
             persistence: PersistenceConfig::default(),
             ingest: IngestConfig::default(),
             mempool: MempoolSettings::default(),
+            chain_head: ChainHeadSettings::default(),
             serve: ServeConfig::default(),
             admin: None,
         }
@@ -242,6 +245,29 @@ impl MempoolSettings {
     }
 }
 
+/// How the chain head follows the validator; an absent key takes the head's
+/// own default.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct ChainHeadSettings {
+    /// How often the validator's tip is polled when it pushes no new
+    /// blocks, in milliseconds.
+    pub poll_interval_ms: Option<u64>,
+}
+
+impl ChainHeadSettings {
+    fn to_chain_head_config(
+        &self,
+        depth: std::num::NonZeroU32,
+    ) -> zaino_chain_head::ChainHeadConfig {
+        let mut config = zaino_chain_head::ChainHeadConfig::with_max_depth(depth);
+        if let Some(poll_interval_ms) = self.poll_interval_ms.and_then(std::num::NonZeroU64::new) {
+            config.set_poll_interval_ms(poll_interval_ms);
+        }
+        config
+    }
+}
+
 /// What is served.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
@@ -321,7 +347,7 @@ impl ZainodConfig {
             store,
             chain_view: zaino_chain::ChainViewConfig::default()
                 .with_frame_cache_bytes(self.serve.block_cache_mib.saturating_mul(1 << 20)),
-            chain_head: zaino_chain_head::ChainHeadConfig::with_max_depth(
+            chain_head: self.chain_head.to_chain_head_config(
                 std::num::NonZeroU32::new(NONFINALISED_DEPTH).unwrap_or(std::num::NonZeroU32::MIN),
             ),
             mempool: self.mempool.to_mempool_config(),
@@ -333,6 +359,7 @@ impl ZainodConfig {
         self.check_validator()?;
         self.check_servers()?;
         self.check_mempool()?;
+        self.check_chain_head()?;
         self.check_indexes()?;
         self.check_paths(paths::cache_base_known())?;
         if let Some(address) = &self.donation_address {
@@ -514,6 +541,16 @@ impl ZainodConfig {
         if self.mempool.poll_interval_ms == Some(0) {
             return Err(config_error(
                 "mempool.poll_interval_ms must be greater than zero",
+            ));
+        }
+        Ok(())
+    }
+
+    fn check_chain_head(&self) -> Result<(), IndexerError> {
+        // the head's interval is non-zero: refused here, never silently dropped
+        if self.chain_head.poll_interval_ms == Some(0) {
+            return Err(config_error(
+                "chain_head.poll_interval_ms must be greater than zero",
             ));
         }
         Ok(())
