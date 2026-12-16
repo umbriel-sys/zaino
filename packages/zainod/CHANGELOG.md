@@ -14,6 +14,55 @@ and this crate adheres to Rust's notion of
 ### Removed
 ### Fixed
 
+## [0.12.0] - 2026-12-16
+### Added
+- `[chain_head] poll_interval_ms` sets how often the validator's tip is polled (default 1000, zero refused). The `zebra` kind now pushes each block as it arrives, and the poll stays as a backup; `zcash_rpc` follows by the poll alone.
+- `getrawmempool true` is served: the validator's verbose listing of its own mempool, in zebrad's fields. Without `verbose` the txids are Zaino's own mempool's, as before; the two can differ for a moment.
+- `getaddressutxos` writes an empty `script` for a PQ coin.
+- `getspentinfo` answers `inputList: "pqvin"` where a PQ input spent the output.
+- `validator.kind = "zebra"` serves an NU8 chain from zebrad's state: v7 transactions, PQ coins and PQ lookup addresses, as the `zcash_rpc` kind does. It refused any schedule that includes NU8.
+- `getblockchaininfo` carries `shieldedPoolFreezes` where the validator reports it: the shielded pools zebrad 8.0.0 is set to freeze, and from what height.
+- `network = "ConfiguredTestnet"`: a test network that shares the public testnet's genesis and addresses but has its own activation schedule, taken from the validator. It needs `validator.kind = "zcash_rpc"` and keeps its own store directory (`configured-testnet`).
+- The NU8 consensus branch (`42e13092`) is known. On the public testnet NU8 is verified at ZIP 280's height, 4,726,000.
+- A chain past NU8 is served. Every transparent address method, on JSON-RPC and gRPC, takes PQ lookup addresses (ZIP 273) beside legacy ones. Verbose transactions carry `pqvin`, `pqvout`, `valuePoolDeltas` and the v7 coinbase bundle; `getblockdeltas` has `pqinputs` and `pqoutputs`; `z_validateaddress` answers a PQ lookup address as a valid unified address. gRPC follows lightwallet-protocol v0.7.0: `pqTransparentSupport` and `pqCompactSupport` are true, `GetBlock` carries `pqVin` and `pqVout`, `GetBlockRange` and `GetMempoolTx` carry them when `PQ_TRANSPARENT` is named, and `GetAddressUtxos` answers a PQ coin with `pq` set. See `docs/rpc_api.md`.
+- `getblockchaininfo` and verbose `getblock` serve the validator's `nsmValueBalance` (zebrad 7.2.0 and later); it is absent when the validator reports none.
+### Changed
+- `serve::backend::ServeInfo` no longer has `validator_build` and `validator_subversion`.
+  _Migration:_ Drop both fields where a `ServeInfo` is built. Read the validator's current build and subversion with `zaino-service`'s `node_info`.
+- `BlockchainInfoWire::from_domain` returns `Self`; `UnknownValuePool` is removed.
+  _Migration:_ Drop the error handling at the call site.
+- Built on the zebrad 8.0.0 crates (zebra-chain 20, zebra-state 22, zebra-rpc 25) and the librustzcash releases they link (`zcash_primitives` 0.32, `zcash_address` 0.15, `zcash_protocol` 0.12, `zcash_transparent` 0.13, `zcash_keys` 0.18, `zcash_script` 0.7, `orchard` 0.17, `sapling-crypto` 0.10). Mainnet's NU8 height, 3,685,000, is known: a build without it refuses to start on a validator that reports it. The oldest supported zebrad is 8.0.0. With `validator.kind = "zebra"` Zaino reads zebrad's state database in format 30, which zebrad 7 does not write. Address checks follow `zcash_address` 0.15: an all-uppercase Bech32 or Bech32m address is read as its lowercase form, and one with invalid padding is refused.
+  _Migration:_ Upgrade zebrad to 8.0.0 or later before this zainod. With `validator.kind = "zebra"`, let zebrad run once first so its state is upgraded from `state/v29` to `state/v30`; the upgrade is one way.
+- dependency `zaino-chain` 0.3.0→0.4.0 crossed the requirement `^0.3.0`
+- dependency `zaino-chain-head` 0.4.0→0.5.0 crossed the requirement `^0.4.0`
+- dependency `zaino-encoding` 0.2.0→0.3.0 crossed the requirement `^0.2.0`
+- dependency `zaino-indexes` 0.1.0→0.2.0 crossed the requirement `^0.1.0`
+- dependency `zaino-mempool` 0.3.0→0.4.0 crossed the requirement `^0.3.0`
+- dependency `zaino-primitives` 0.5.0→0.6.0 crossed the requirement `^0.5.0`
+- dependency `zaino-proto` 0.7.0→0.8.0 crossed the requirement `^0.7.0`
+- dependency `zaino-service` 0.1.0→0.2.0 crossed the requirement `^0.1.0`
+- dependency `zaino-source` 0.4.0→0.5.0 crossed the requirement `^0.4.0`
+- dependency `zaino-source-zcash-rpc` 0.1.0→0.2.0 crossed the requirement `^0.1.0`
+- dependency `zaino-source-zebra` 0.3.0→0.4.0 crossed the requirement `^0.3.0`
+### Fixed
+- Security: a very long address string is refused at once. It was Base58-decoded, in time quadratic in its length, so one request of a few megabytes held a server thread for minutes to hours. It affected every address method of the public gRPC server (`GetTaddressTxids`, `GetTaddressTransactions`, `GetTaddressBalance`, `GetTaddressBalanceStream`, `GetAddressUtxos`, `GetAddressUtxosStream`), and `getaddressbalance`, `getaddresstxids`, `getaddressutxos`, `getaddressdeltas`, `validateaddress` and `z_validateaddress` on JSON-RPC. 0.11.0 is affected: upgrade. zebrad 8.0.0 fixes the same fault (GHSA-7vxv-9632-vrcj). A refusal now quotes at most the first 256 characters of an address.
+- After a run of large blocks zainod could hold tens of GiB it had freed, until the host ran out: 33 GiB with 3 in use, on Testnet. Its allocator is now mimalloc, for its C and C++ as well, which returns freed memory to the system. zainod warns at start-up where the host or container has less than the recommended 16 GiB. Building it compiles mimalloc's C.
+- Security: `GetTaddressBalanceStream` checks and counts every address as it arrives, and ends with `RESOURCE_EXHAUSTED` past 10,000, repeats included, as lightwalletd. It held up to 10,000 unchecked strings of up to 4 MiB before reading any as an address, and did not count repeats, so one client could exhaust the server's memory. 0.11.0 is affected: upgrade.
+- `GetBlockRangeNullifiers` ignores the transparent pools, as the protocol requires: a request naming only `TRANSPARENT` or `PQ_TRANSPARENT` gets every shielded pool's nullifiers. It got blocks without any.
+- `GetTaddressTransactions` and `GetTaddressTxids` answer a range above the tip with nothing, and refuse an inverted range wherever the tip is. Both answered the tip block's transactions, which are outside the range.
+- gRPC refusals, as lightwalletd: a block hash that is not 32 bytes is `INVALID_ARGUMENT` (the height beside it was served instead); so are a `BlockRange` without a start or an end (`OUT_OF_RANGE` before) and an empty or oversized `SendTransaction` (an OK reply before); a bad `GetMempoolTx` exclusion is refused before the stream opens; a pool named twice is read once instead of refused. A refused address no longer reads as an error from the backing node.
+- `GetLightdInfo` asks the validator for its build and subversion on every call, as lightwalletd does, instead of reporting the ones read at startup: a validator upgraded while zainod runs is reported as it now is. (zingolabs/zaino#314)
+- `getblocksubsidy` always lists `fundingstreams`, as an empty list when no direct funding stream is active: from NU8 on Mainnet. It was left out, and mining pool software reads it unconditionally. zebrad 8.0.0 and Zakura 1.10.0 list it.
+- `difficulty` and `verificationprogress` are served exactly as the validator reports them. They could be one floating-point step off, in the last digit.
+- `getblock` serves `trees` with the pools the validator listed: an Ironwood tree of size 0, which Zakura lists from Ironwood's activation, is no longer dropped.
+- `getrawtransaction` for a transaction Zaino does not know answers −5 `Transaction not found in mempool or best chain`, as zebrad and Zakura word it. It used the legacy node's wording.
+- Found by comparing every method with Zakura and with zebra's PQ draft: `ping` and `gettxout` no longer fail where the validator answers `null`; `getblock` at a verbosity the validator refuses is −8 `invalid verbosity value`, not `block height not in best chain`; `getblockchaininfo` serves Zakura's `nsmValueBalanceZat`; verbosity 3 serves the `prevout` of a `pqvin` entry.
+- `getrawtransaction` and `getblock` answer the `authdigest` of a v7 transaction with transparent or PQ inputs as zebrad 8.0.0 and Zakura 1.10.0 do (ZIP 248's `ZTxAuthTransH_v7`).
+- `getblockchaininfo.valuePools` is exactly the validator's list: every pool it reports, under its names and in its order. A pool outside a fixed table of six failed the whole call (a validator reporting `fdldf`), and a pool the validator did not report was served as zero.
+### Internal
+- The NU8 live tests compare address validation with the validator for an all-uppercase Sapling and Unified Address and a Revision 0 Unified Address holding a PQ receiver; a Zakura test mines a coinbase paying a PQ receiver, serves the coin and spends it once mature. The live harness refuses a zebrad older than 8.0.0, its release candidates included. `docs/rpc_api.md` states where Zakura reads addresses differently from zebrad, which Zaino follows.
+- The live suite crosses NU8 on zebrad 8.0.0 on both backends (`clientless/tests/nu8.rs`): a PQ coin funded and spent, with blocks, transactions, address queries, `sendrawtransaction` refusals and address validation compared with zebrad's. A PQ coin spent before it is mined, coinbases paying a PQ address and Ironwood, the light-wallet methods, funds removed from circulation, a reorg, a restart, history proofs and a frozen shielded pool are covered too. The Zakura tests gain the same refusal and uppercase lookup address cases, and need Zakura 1.10.0 or later.
+
 ## [0.11.0] - 2026-12-04
 ### Added
 - `[serve] block_cache_mib` sets the memory for the encoded compact blocks every client shares (default 512, up from a fixed 64; 0 keeps none). `GetBlockRange` clients spread over more blocks than the cache holds each pay for their own read and encode, so a larger cache keeps throughput up when many wallets sync from different heights.

@@ -13,6 +13,13 @@ and this library adheres to Rust's notion of
 ### Removed
 ### Fixed
 
+## [0.2.1] - 2026-12-16
+### Changed
+- dependency `zaino-primitives` 0.5.0→0.6.0 crossed the requirement `^0.5.0`
+### Fixed
+- `validate_address` and `z_validate_address` refuse a very long string at once instead of Base58-decoding it. The crate now depends on `zaino-primitives`.
+- `z_validate_address` echoes a Sapling address as sent, as zebrad does. An all-uppercase one came back in lowercase.
+
 ## [0.2.0] - 2026-12-04
 ### Changed
 - Built against zcash_address 0.14, zcash_keys 0.17 and zcash_protocol 0.11, the librustzcash release zebra 7.0.0 links.

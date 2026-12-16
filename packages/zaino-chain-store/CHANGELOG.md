@@ -13,6 +13,16 @@ and this library adheres to Rust's notion of
 ### Removed
 ### Fixed
 
+## [0.4.0] - 2026-12-16
+### Changed
+- `TransparentHistoryIndex` gains `address_page` and `address_flow`: one address's effects, and what it received and spent, in pages of whole blocks (`AddressPage`, `AddressFlow`).
+- `TxOutSetIndex::remaining_outputs` answers `RemainingCounts`: the counts and the block they are after, which can be past the watermark during a build. `txout_set_at` is the set after any block the store holds.
+  _Migration:_ Read `counts`, and use them only for a block that descends from `as_of`. Implement `txout_set_at`.
+- The transparent read ports cover PQ coins: `TransparentHistoryQuery` takes `CoinKey`s, `LocatedOutput` and `LocatedSpend` are keyed by one and an output is a `TransparentCoin`, `outputs_by_outpoint` answers `TransparentCoin`, and `SpenderRef` has `list`.
+  _Migration:_ Wrap a legacy key with `CoinKey::Legacy` and match on the coin's kind.
+- dependency `zaino-primitives` 0.5.0→0.6.0 crossed the requirement `^0.5.0`
+- dependency `zaino-source` 0.4.0→0.5.0 crossed the requirement `^0.4.0`
+
 ## [0.3.0] - 2026-12-04
 ### Added
 - `HistoryTreeIndex::history_peaks(height)`: the epoch's MMR peaks, which a fold continuing the history tree above the store appends onto.

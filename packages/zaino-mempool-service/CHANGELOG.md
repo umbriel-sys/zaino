@@ -13,6 +13,15 @@ and this library adheres to Rust's notion of
 ### Removed
 ### Fixed
 
+## [0.3.1] - 2026-12-16
+### Added
+- A v7 transaction's mempool entry carries the fee it states; one stating a positive fee delta is not admitted.
+### Changed
+- dependency `zaino-encoding` 0.2.0→0.3.0 crossed the requirement `^0.2.0`
+- dependency `zaino-mempool` 0.3.0→0.4.0 crossed the requirement `^0.3.0`
+- dependency `zaino-primitives` 0.5.0→0.6.0 crossed the requirement `^0.5.0`
+- dependency `zaino-source` 0.4.0→0.5.0 crossed the requirement `^0.4.0`
+
 ## [0.3.0] - 2026-12-04
 ### Added
 - Each mempool transaction is decoded once at ingest with `zaino-encoding`. One whose bytes do not decode to its txid is not admitted: logged, listed in `unadmitted`, fetched once rather than every poll (C4).

@@ -22,6 +22,12 @@ and this library adheres to Rust's notion of
 - An `in_memory` backend behind the `testing` feature: a correct, IO-free
   implementation for tests and benchmarks, with a latency-injecting wrapper.
 
+## [0.2.0] - 2026-12-16
+### Changed
+- `Overlay` holds what a block wrote in one allocation, its `Rows`: `last_rows` is the last block's, `replay` applies them over another root, and `undone` steps back over them. `Overlay::rebased(root, covered)` drops the rows a new root covers; `Overlay::rebase` and `RebaseError` are gone, with the copy of every block's ops they needed.
+  _Migration:_ Keep each block's `last_rows`, and pass those through the new root to `rebased`.
+- dependency `zaino-primitives` 0.5.0→0.6.0 crossed the requirement `^0.5.0`
+
 ## [0.1.0] - 2026-12-04
 ### Added
 - `Storage` and `Identity`: everything a multi-index store touches on disk, through one port: open, list and remove one backend directory per index, the store lock, and atomic, durable store files. `in_memory::InMemoryStorage` for tests.

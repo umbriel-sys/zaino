@@ -7,6 +7,26 @@ and this library adheres to Rust's notion of
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-16
+### Added
+- `ConfiguredTestnet` uses the Testnet proof-of-work limit and time rule.
+### Changed
+- `ServiceSnapshot::mempool_verbose` passes the validator's verbose mempool listing through; `ServiceSource` requires `OneShotGetMempoolVerbose`.
+  _Migration:_ Implement `OneShotGetMempoolVerbose` on the source.
+- The address reads take `CoinAddress`es. `getblockdeltas` composed locally lists PQ inputs and outputs under their lookup addresses, and `getspentinfo` names a PQ spender's input list, mined or in the mempool (`Spend::Mempool::input_list`). New `ServiceError::PrevoutKind` and `PqAddress`.
+  _Migration:_ Wrap a legacy address with `CoinAddress::Legacy`.
+- dependency `zaino-chain` 0.3.0→0.4.0 crossed the requirement `^0.3.0`
+- dependency `zaino-chain-head` 0.4.0→0.5.0 crossed the requirement `^0.4.0`
+- dependency `zaino-chain-store` 0.3.0→0.4.0 crossed the requirement `^0.3.0`
+- dependency `zaino-encoding` 0.2.0→0.3.0 crossed the requirement `^0.2.0`
+- dependency `zaino-indexes` 0.1.0→0.2.0 crossed the requirement `^0.1.0`
+- dependency `zaino-mempool` 0.3.0→0.4.0 crossed the requirement `^0.3.0`
+- dependency `zaino-primitives` 0.5.0→0.6.0 crossed the requirement `^0.5.0`
+- dependency `zaino-source` 0.4.0→0.5.0 crossed the requirement `^0.4.0`
+### Fixed
+- `schedule_at` names the branch in force and the next upgrade by the upgrades' own order where several share a height.
+- `block_verbose` answers a verbosity the validator refuses as `InvalidParameter("invalid verbosity value")`. It answered `None`, a missing block.
+
 ## [0.1.0] - 2026-12-04
 ### Added
 - `block_hash(index)` (getblockhash, from Zaino's headers, negative from the tip), `block_hashes(low, high)` (getblockhashes over a median-time search, selected by nTime), `network_info` and `ping`.
