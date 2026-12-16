@@ -1,2 +1,3 @@
+consumed_in = "zainod-0-12-0"
 [empty]
 reason = "The 0.11.0 release commit: final versions, changelogs and consumed changesets only."

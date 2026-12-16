@@ -13,6 +13,15 @@ and this library adheres to Rust's notion of
 ### Removed
 ### Fixed
 
+## [0.4.0] - 2026-12-16
+### Changed
+- `MempoolSnapshot::spender` answers a `Spender`: the transaction, the input's position in its list, and the list, so a PQ spend is found.
+  _Migration:_ Destructure the third element, the `InputList`.
+- dependency `zaino-primitives` 0.5.0→0.6.0 crossed the requirement `^0.5.0`
+- dependency `zaino-source` 0.4.0→0.5.0 crossed the requirement `^0.4.0`
+### Internal
+- An entry's size estimate counts its PQ inputs and outputs.
+
 ## [0.3.0] - 2026-12-04
 ### Added
 - `MempoolSnapshot::memory_bytes()` and `MempoolEntry::memory_bytes()`: the memory the set occupies (each entry's allocation and serialized bytes, and the tables indexing them), derived whenever the set is built or re-tagged (C3).

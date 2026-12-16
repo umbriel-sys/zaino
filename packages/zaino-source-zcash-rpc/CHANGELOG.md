@@ -7,6 +7,28 @@ and this library adheres to Rust's notion of
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-16
+### Added
+- `ZcashRpcAdapter` implements `OneShotGetMempoolVerbose`, reading every field of `getrawmempool true`.
+- Verbose transactions carry the validator's `pqvin`, `pqvout`, `valuePoolDeltas` and `coinbase`. `getaddressutxos` and `getaddressdeltas` entries under a PQ lookup address parse; a PQ coin with a non-empty script is refused.
+- `getspentinfo`'s `inputList` is read: `pqvin` is a PQ spender.
+- `BlockVerification::Full` checks blocks holding v7 transactions: zebra's parse must give the same block, v7 data and PQ lists included. It refused such a block.
+- `getblockdeltas` entries' `pqinputs` and `pqoutputs` are read, and a verbose block's `trees` keeps which pools the validator listed.
+- `getblockchaininfo` and verbose `getblock` read `nsmValueBalance`.
+### Changed
+- Built against zebra-chain 20 (zebrad 8.0.0).
+  _Migration:_ Upgrade `zebra-chain` to 20.
+- dependency `zaino-encoding` 0.2.0→0.3.0 crossed the requirement `^0.2.0`
+- dependency `zaino-primitives` 0.5.0→0.6.0 crossed the requirement `^0.5.0`
+- dependency `zaino-source` 0.4.0→0.5.0 crossed the requirement `^0.4.0`
+### Fixed
+- `get_chain_tip` reads the hash and the height from one reply (`getbestblockheightandhash`; `getblockchaininfo` on a node answering it `-32601`). The two separate calls it made could pair one block's hash with the next block's height, and cost two requests a poll.
+- Under `Quirks::unchecked_address_network` a PQ lookup address for the node's network is asked of the node. Every PQ address was refused as another network's. `zainod` does not read addresses this way.
+- A float in the validator's JSON is read exactly (`serde_json`'s `float_roundtrip`). `getblockchaininfo`'s `shieldedPoolFreezes` is read.
+- Verbose `getblock` answering `invalid verbosity value` is `VerbosityRefused`, not a missing block. `getblockchaininfo` reads Zakura's `nsmValueBalanceZat`, and a verbosity 3 `pqvin` entry's `prevout` is read.
+### Internal
+- Holds `zaino-encoding`'s renderer to zebrad's own builder (`tests/render_parity.rs`).
+
 ## [0.1.0] - 2026-12-04
 ### Added
 - `Quirks::unchecked_address_network`: the adapter refuses another network's address as `InvalidAddress` itself, reading the node's network once from `getblockchaininfo`.

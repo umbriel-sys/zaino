@@ -13,6 +13,26 @@ and this library adheres to Rust's notion of
 ### Removed
 ### Fixed
 
+## [0.3.0] - 2026-12-16
+### Added
+- `render_transaction`: the verbose transaction object of `getblock` and `getrawtransaction` from a transaction's bytes, for every version (v1–v7), at a `Placement` (best chain, side chain, mempool) and with optional `Prevout`s for verbosity 3. `script_pub_key` renders a `scriptPubKey` object. For v1–v6 the result is tested equal to zebrad 7.3.0's builder.
+- v5 and v6 transactions under the NU8 consensus branch decode, with Orchard and Ironwood active.
+- v7 transactions (ZIP 248, with ZIP 273's PQ transparent lists) decode under the NU8 branch: value pool deltas, the coinbase bundle, PQ inputs and outputs, and the txid. `parse_block` takes a v7 coinbase's height from its coinbase bundle. New `DecodeError` variants name each v7 rejection.
+- `raw::RawTransaction`: every field of a transaction of any version, proofs and signatures included, with `txid()`, `auth_digest()` (ZIP 244, ZIP 229, ZIP 248; all `0xFF` before v5) and `is_coinbase()`.
+- The v7 encoder: `RawTransaction::v7`, `v7_coinbase` (from `CoinbaseAmounts`) and `encode_v7`, which refuses what the decoder would not read back.
+- `accounting`: the coin an outpoint index names, the transparent delta, and the fee, stated (v7) or implied.
+### Changed
+- `RawTransaction::txid` and `auth_digest` return `Result<_, DigestError>`: a transaction missing a field its version encodes has no digest. `encode_v7` refuses one (`EncodeError::MissingField`) and any count past the largest CompactSize (`CompactSizeOverflow`). `RawSprout::value_balance` returns an `Option`. Decoding no longer saturates a count or sum: `DecodeError::OutOfRange` and `DecodeError::Digest`.
+  _Migration:_ Propagate the digest's error. Set `lock_time` on a hand-built v7 transaction that has an input.
+- The v7 decoder enforces ZIP 248's bundle-aware parsing rules 2 and 3, added to the ZIP on 2026-12-09: a `sighashInfo` of no bytes is `DecodeError::EmptySighashInfo`, and one of sighash variant 0 with associated data is `DecodeError::SighashAssociatedData`. Another variant is read as it stands.
+  _Migration:_ Add arms for the two variants where `DecodeError` is matched exhaustively.
+- dependency `zaino-primitives` 0.5.0→0.6.0 crossed the requirement `^0.5.0`
+### Fixed
+- The authorizing-data digest of a v7 transaction with transparent or PQ inputs hashes its transparent part under `ZTxAuthTransH_v7`, as ZIP 248 specifies since 2026-12-11 and zebrad 8.0.0 and Zakura 1.10.0 compute it. It used ZIP 244's `ZTxAuthTransHash`, so `RawTransaction::auth_digest` and the `authdigest` of a rendered transaction were wrong for those transactions. The vendored ZIP 248 vectors are zcash-test-vectors master `6a87933`.
+### Internal
+- A test holds every valid ZIP 248 vector to zebra's parse: the same domain transaction and authorizing digest.
+- The renderer's comparison with zebrad's builder moved to `zaino-source-zcash-rpc`, whose parser it uses: the two crates depended on each other through a test dependency, so neither could be published first.
+
 ## [0.2.0] - 2026-12-04
 ### Added
 - `encode_header`: a block header back to its consensus bytes, for serving headers Zaino holds.

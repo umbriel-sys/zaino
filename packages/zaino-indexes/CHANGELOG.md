@@ -7,6 +7,15 @@ and this library adheres to Rust's notion of
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-16
+### Added
+- The history tree folds NU8 blocks, with the node version of NU6.3 and NU7.
+### Changed
+- The indexes hold v7 transactions and PQ transparent coins. `transparent` (format 2) stores both input lists and each output with its kind; `spent` (format 2) records the spender's input list; `address_history` (format 2) adds a namespace keyed by PQ scheme and commitment; `tx_out_set` (format 2) counts PQ coins. Stores of the four are rebuilt. `FoldTx` carries PQ prevouts (`with_coins`, `pq_prevouts`) and a v7 transaction's stated fee, which `compact_block` stores. `transparent::Reader` answers `TransparentCoin`, `spent::Spender` has `list`, and `address_history::Reader::events` takes a `CoinKey`.
+  _Migration:_ Delete nothing by hand: a format-1 directory of these indexes is left in place and the index builds again under its format-2 name. Pass `FoldTx::from_transaction` the spent coins of the legacy inputs then the PQ inputs, and read an address's events with `CoinKey::Legacy(key)`.
+- dependency `zaino-persistence` 0.1.0→0.2.0 crossed the requirement `^0.1.0`
+- dependency `zaino-primitives` 0.5.0→0.6.0 crossed the requirement `^0.5.0`
+
 ## [0.1.0] - 2026-12-04
 ### Added
 - `history_tree::root_of(epoch)`: the epoch's history root from its peaks, for a runtime that carries the fold state without the stored nodes.

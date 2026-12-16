@@ -13,6 +13,16 @@ and this library adheres to Rust's notion of
 ### Removed
 ### Fixed
 
+## [0.5.0] - 2026-12-16
+### Changed
+- New port `GetMempoolVerbose` (`OneShotGetMempoolVerbose`): the validator's verbose mempool listing read whole, with `GetMempoolVerboseError`.
+  _Migration:_ Implement `OneShotGetMempoolVerbose` on a source handed to `zaino-service`.
+- `GetBlockVerboseError::VerbosityRefused`: the validator does not serve the verbosity asked (Zakura has no verbosity 3).
+  _Migration:_ Add an arm for `VerbosityRefused` where the error is matched exhaustively.
+- dependency `zaino-primitives` 0.5.0→0.6.0 crossed the requirement `^0.5.0`
+### Internal
+- The `OneShotGetChainTip` documentation names the reads it maps to.
+
 ## [0.4.0] - 2026-12-04
 ### Added
 - `GetChainTipsError::Unsupported`: the validator does not answer `getchaintips`.

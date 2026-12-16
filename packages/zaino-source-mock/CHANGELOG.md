@@ -7,6 +7,31 @@ and this library adheres to Rust's notion of
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-16
+### Added
+- `BlockSpec::padded(n)` gives each spend `n` more outputs, for blocks as full as consensus allows.
+- `MockChain` implements `OneShotGetMempoolVerbose` as zebrad answers it, and `contract::mempool` holds the listing to the other mempool ports.
+- `MockChain::set_node_version` changes the build and subversion `getinfo` reports, as an in-place upgrade of the node does.
+- The address ports hold PQ coins under their lookup addresses, `get_spent_info` names a PQ spender's input list, and `get_block_deltas` lists PQ inputs and outputs. `contract::pq_address_index` checks a source's PQ address index, and `contract::address_index` that legacy coins are script-locked.
+- NU8 blocks are v7: a coinbase with its coinbase bundle and spends with a stated fee, built by `zaino-encoding`'s encoder; a transaction adding notes stays v5 or v6. `BlockSpec` gains `pq_funds` and `pq_spends`. From NU8 the value pools count PQ coins and lockbox deposits. `undefined_pq_pair_transaction` builds a transaction a decoder must refuse.
+- `Upgrade::Nu8` can be scheduled, and behaviour that starts at NU7 holds under later upgrades.
+### Changed
+- Coinbases follow consensus. Each claims the Regtest block subsidy and the miner's share of its block's fees, pays the founders' reward before Canopy, and from NU7 leaves six tenths of the fees out of circulation; a v7 coinbase states the scheduled subsidy and its funding streams' lockbox deposits. `get_block_subsidy` answers that schedule, and `nsm_value_balance` is reported at every height. The deferred lockbox is funded from NU6 (12 hundredths by default) and NU6.1's activation block pays `LOCKBOX_DISBURSEMENT` from it, as Zakura requires. A schedule must be one zebrad and Zakura both run (`Activations::validate`, `ScheduleError`): `Activations::through` puts NU6.1 and later one height above NU6, so the default schedule has NU6.1 and NU6.2 at height 2. `contract::issuance` checks a source's coinbases against its subsidy. `Activations::with_lockbox_streams`, `activation`, `since` and `from`, `LockboxStreams` and `SubsidyError` are new. `NodeFacts::subsidy` and `COINBASE_OUTPUT` are removed; `NodeFacts::lockbox_streams` is new. The genesis coinbase pays nothing.
+  _Migration:_ Read a coinbase output's value from the chain. Schedule every upgrade below the last one, with NU6 below NU6.1. Give a network an FDLDF stream with `Activations::with_lockbox_streams`, and expect `get_block_subsidy` to answer the schedule's subsidy.
+- Verbose transaction objects and `gettxout`'s `scriptPubKey` come from `zaino-encoding`'s renderer, for every version, instead of zebra-rpc's builder. `BlockSpec` has new public fields.
+  _Migration:_ Construct `BlockSpec` with `..BlockSpec::default()`. `MockChain::zebrad_transaction` stays zebra-rpc's JSON and answers `None` for a v7 transaction.
+- dependency `zaino-encoding` 0.2.0→0.3.0 crossed the requirement `^0.2.0`
+- dependency `zaino-primitives` 0.5.0→0.6.0 crossed the requirement `^0.5.0`
+- dependency `zaino-source` 0.4.0→0.5.0 crossed the requirement `^0.4.0`
+- dependency `zaino-source-zcash-rpc` 0.1.0→0.2.0 crossed the requirement `^0.1.0`
+### Fixed
+- The `fdldf` value pool is listed at every height, empty before NU8, as zebrad 8.0.0 and Zakura 1.10.0 list it. It was listed from NU8 only.
+### Internal
+- Tests hold the mock's NU8 blocks to zebra's own parse at `Full`, and its v7 transaction objects to zebra-rpc's builder.
+- Reports no shielded pool freezes, as a zebrad with none set.
+- A verbose block lists a tree only where it holds notes, as zebrad.
+- The subsidy is answered at every height: NSM reissuance (ZIP 237) never starts on the mock's schedules, by zebra's rule.
+
 ## [0.1.0] - 2026-12-04
 ### Added
 - `MockChain::forget(hash)`: a side-chain block the validator no longer serves, as once it leaves the non-finalized state.

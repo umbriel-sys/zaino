@@ -13,6 +13,13 @@ and this library adheres to Rust's notion of
 ### Removed
 ### Fixed
 
+## [0.2.3] - 2026-12-16
+### Added
+- `branch_id::NU8` (ZIP 280).
+- `branch_id::ORDER` and `branch_id::rank`: the upgrades' activation order.
+### Internal
+- No activation height is stated here: zebra compiles ZIP 280's NU8 heights.
+
 ## [0.2.2] - 2026-12-04
 ### Added
 - `branch_id`: the consensus branch ids from Overwinter to NU7, checked against zebra's.

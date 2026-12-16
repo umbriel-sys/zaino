@@ -13,6 +13,12 @@ and this library adheres to Rust's notion of
 ### Removed
 ### Fixed
 
+## [0.5.1] - 2026-12-16
+### Changed
+- dependency `zaino-source` 0.4.0→0.5.0 crossed the requirement `^0.4.0`
+### Fixed
+- A `null` result is an answer, returned as `Value::Null`. It was refused as `NullResult`, so `ping` and `gettxout` for an output that is not unspent failed with −32603 against every validator. `NullResult` is now a response with neither a `result` nor an `error` member.
+
 ## [0.5.0] - 2026-12-04
 ### Added
 - Home of the network utilities every endpoint needs: `net` (address resolution: `resolve_socket_addr`, `try_resolve_address`, `AddressResolution`) and `ensure_default_crypto_provider` (the process-level rustls provider), both moved from `zaino-common`. No longer depends on `zaino-common`.

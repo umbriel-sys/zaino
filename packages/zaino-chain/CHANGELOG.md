@@ -13,6 +13,21 @@ and this library adheres to Rust's notion of
 ### Removed
 ### Fixed
 
+## [0.4.0] - 2026-12-16
+### Changed
+- `AddressRead` takes `CoinAddress`es and answers PQ coins from the local indexes; `PrevoutRead::previous_outputs` answers `TransparentCoin`; `SpendStatus::SpentBy` has `list`. At one index a credit leads a debit and a legacy input a PQ input.
+  _Migration:_ Wrap a legacy address with `CoinAddress::Legacy`.
+- dependency `zaino-chain-head` 0.4.0→0.5.0 crossed the requirement `^0.4.0`
+- dependency `zaino-chain-store` 0.3.0→0.4.0 crossed the requirement `^0.3.0`
+- dependency `zaino-primitives` 0.5.0→0.6.0 crossed the requirement `^0.5.0`
+- dependency `zaino-proto` 0.7.0→0.8.0 crossed the requirement `^0.7.0`
+- dependency `zaino-source` 0.4.0→0.5.0 crossed the requirement `^0.4.0`
+### Fixed
+- A busy address is served. The address reads take the history a page at a time and `ChainViewConfig::max_address_scan_rows` counts what the answer holds, not the rows read for it: `address_balance` has no limit, `address_utxos` counts unspent outputs and `address_txids` transactions, where an address with more than 400,000 receives and spends was refused. `address_deltas` answers every row, so its limit is as it was. Pages are read off the async threads, from one snapshot, and stop when a request times out.
+- `StoreIndexes` answers the UTXO set's totals and remaining counts for any root the store holds, not for its watermark alone.
+### Internal
+- Address UTXOs and deltas are built with the coin address and lock types.
+
 ## [0.3.0] - 2026-12-04
 ### Added
 - Feature `frames`: `CompactFrameRead::{compact_frame, stream_compact_frames}` serve compact blocks as encoded wire frames, chunked by their exact bytes, from a byte-bounded LRU keyed by (height, filter) and shared by every snapshot (`ChainViewConfig::frame_cache_bytes`, default 64 MiB). Only final frames are kept: the store's, and the head's folded ones for their epoch.

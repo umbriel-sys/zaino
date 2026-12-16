@@ -13,6 +13,17 @@ and this library adheres to Rust's notion of
 ### Removed
 ### Fixed
 
+## [0.5.0] - 2026-12-16
+### Added
+- `ChainHeadTransparentHistoryService::address_page`: one address's effects inside the window, in pages of whole blocks.
+### Changed
+- `RemainingOutputs::remaining_outputs` answers `RemainingCounts`, naming the block the counts are after, at or above the root asked about.
+  _Migration:_ Return the block your counts are after as `as_of`.
+- The window's transparent ports cover PQ coins: `TransparentHistoryQuery` takes `CoinKey`s, `LocatedTransparentOutput` has `lock` in place of `script`, `PrevoutSource::previous_outputs` answers `TransparentCoin`, and `SpenderLocation` has `list`.
+  _Migration:_ Read a legacy output's script from `TransparentLock::Script`.
+- dependency `zaino-primitives` 0.5.0→0.6.0 crossed the requirement `^0.5.0`
+- dependency `zaino-source` 0.4.0→0.5.0 crossed the requirement `^0.4.0`
+
 ## [0.4.0] - 2026-12-04
 ### Added
 - The ports the head's extensions drive below the root (D-50), one question each: `PrevoutSource`, `RemainingOutputs`, `TxOutSetSeed`, `TreeStateSeed`, `HistoryTreeSeed`. New capability traits `ChainHeadTreeStateService` and `ChainHeadHistoryTreeService`; `ChainHeadTxOutSetService::txout_set` (the set at the tip where the head folds it).

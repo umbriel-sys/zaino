@@ -7,6 +7,277 @@ and this library adheres to Rust's notion of
 
 ## [Unreleased]
 
+## [2026-12-16]
+### zainod 0.12.0
+- `[chain_head] poll_interval_ms` sets how often the validator's tip is polled (default 1000, zero refused). The `zebra` kind now pushes each block as it arrives, and the poll stays as a backup; `zcash_rpc` follows by the poll alone.
+- `getrawmempool true` is served: the validator's verbose listing of its own mempool, in zebrad's fields. Without `verbose` the txids are Zaino's own mempool's, as before; the two can differ for a moment.
+- `getaddressutxos` writes an empty `script` for a PQ coin.
+- `getspentinfo` answers `inputList: "pqvin"` where a PQ input spent the output.
+- `validator.kind = "zebra"` serves an NU8 chain from zebrad's state: v7 transactions, PQ coins and PQ lookup addresses, as the `zcash_rpc` kind does. It refused any schedule that includes NU8.
+- `getblockchaininfo` carries `shieldedPoolFreezes` where the validator reports it: the shielded pools zebrad 8.0.0 is set to freeze, and from what height.
+- `network = "ConfiguredTestnet"`: a test network that shares the public testnet's genesis and addresses but has its own activation schedule, taken from the validator. It needs `validator.kind = "zcash_rpc"` and keeps its own store directory (`configured-testnet`).
+- The NU8 consensus branch (`42e13092`) is known. On the public testnet NU8 is verified at ZIP 280's height, 4,726,000.
+- A chain past NU8 is served. Every transparent address method, on JSON-RPC and gRPC, takes PQ lookup addresses (ZIP 273) beside legacy ones. Verbose transactions carry `pqvin`, `pqvout`, `valuePoolDeltas` and the v7 coinbase bundle; `getblockdeltas` has `pqinputs` and `pqoutputs`; `z_validateaddress` answers a PQ lookup address as a valid unified address. gRPC follows lightwallet-protocol v0.7.0: `pqTransparentSupport` and `pqCompactSupport` are true, `GetBlock` carries `pqVin` and `pqVout`, `GetBlockRange` and `GetMempoolTx` carry them when `PQ_TRANSPARENT` is named, and `GetAddressUtxos` answers a PQ coin with `pq` set. See `docs/rpc_api.md`.
+- `getblockchaininfo` and verbose `getblock` serve the validator's `nsmValueBalance` (zebrad 7.2.0 and later); it is absent when the validator reports none.
+- `serve::backend::ServeInfo` no longer has `validator_build` and `validator_subversion`.
+  _Migration:_ Drop both fields where a `ServeInfo` is built. Read the validator's current build and subversion with `zaino-service`'s `node_info`.
+- `BlockchainInfoWire::from_domain` returns `Self`; `UnknownValuePool` is removed.
+  _Migration:_ Drop the error handling at the call site.
+- Built on the zebrad 8.0.0 crates (zebra-chain 20, zebra-state 22, zebra-rpc 25) and the librustzcash releases they link (`zcash_primitives` 0.32, `zcash_address` 0.15, `zcash_protocol` 0.12, `zcash_transparent` 0.13, `zcash_keys` 0.18, `zcash_script` 0.7, `orchard` 0.17, `sapling-crypto` 0.10). Mainnet's NU8 height, 3,685,000, is known: a build without it refuses to start on a validator that reports it. The oldest supported zebrad is 8.0.0. With `validator.kind = "zebra"` Zaino reads zebrad's state database in format 30, which zebrad 7 does not write. Address checks follow `zcash_address` 0.15: an all-uppercase Bech32 or Bech32m address is read as its lowercase form, and one with invalid padding is refused.
+  _Migration:_ Upgrade zebrad to 8.0.0 or later before this zainod. With `validator.kind = "zebra"`, let zebrad run once first so its state is upgraded from `state/v29` to `state/v30`; the upgrade is one way.
+- dependency `zaino-chain` 0.3.0→0.4.0 crossed the requirement `^0.3.0`
+- dependency `zaino-chain-head` 0.4.0→0.5.0 crossed the requirement `^0.4.0`
+- dependency `zaino-encoding` 0.2.0→0.3.0 crossed the requirement `^0.2.0`
+- dependency `zaino-indexes` 0.1.0→0.2.0 crossed the requirement `^0.1.0`
+- dependency `zaino-mempool` 0.3.0→0.4.0 crossed the requirement `^0.3.0`
+- dependency `zaino-primitives` 0.5.0→0.6.0 crossed the requirement `^0.5.0`
+- dependency `zaino-proto` 0.7.0→0.8.0 crossed the requirement `^0.7.0`
+- dependency `zaino-service` 0.1.0→0.2.0 crossed the requirement `^0.1.0`
+- dependency `zaino-source` 0.4.0→0.5.0 crossed the requirement `^0.4.0`
+- dependency `zaino-source-zcash-rpc` 0.1.0→0.2.0 crossed the requirement `^0.1.0`
+- dependency `zaino-source-zebra` 0.3.0→0.4.0 crossed the requirement `^0.3.0`
+- Security: a very long address string is refused at once. It was Base58-decoded, in time quadratic in its length, so one request of a few megabytes held a server thread for minutes to hours. It affected every address method of the public gRPC server (`GetTaddressTxids`, `GetTaddressTransactions`, `GetTaddressBalance`, `GetTaddressBalanceStream`, `GetAddressUtxos`, `GetAddressUtxosStream`), and `getaddressbalance`, `getaddresstxids`, `getaddressutxos`, `getaddressdeltas`, `validateaddress` and `z_validateaddress` on JSON-RPC. 0.11.0 is affected: upgrade. zebrad 8.0.0 fixes the same fault (GHSA-7vxv-9632-vrcj). A refusal now quotes at most the first 256 characters of an address.
+- After a run of large blocks zainod could hold tens of GiB it had freed, until the host ran out: 33 GiB with 3 in use, on Testnet. Its allocator is now mimalloc, for its C and C++ as well, which returns freed memory to the system. zainod warns at start-up where the host or container has less than the recommended 16 GiB. Building it compiles mimalloc's C.
+- Security: `GetTaddressBalanceStream` checks and counts every address as it arrives, and ends with `RESOURCE_EXHAUSTED` past 10,000, repeats included, as lightwalletd. It held up to 10,000 unchecked strings of up to 4 MiB before reading any as an address, and did not count repeats, so one client could exhaust the server's memory. 0.11.0 is affected: upgrade.
+- `GetBlockRangeNullifiers` ignores the transparent pools, as the protocol requires: a request naming only `TRANSPARENT` or `PQ_TRANSPARENT` gets every shielded pool's nullifiers. It got blocks without any.
+- `GetTaddressTransactions` and `GetTaddressTxids` answer a range above the tip with nothing, and refuse an inverted range wherever the tip is. Both answered the tip block's transactions, which are outside the range.
+- gRPC refusals, as lightwalletd: a block hash that is not 32 bytes is `INVALID_ARGUMENT` (the height beside it was served instead); so are a `BlockRange` without a start or an end (`OUT_OF_RANGE` before) and an empty or oversized `SendTransaction` (an OK reply before); a bad `GetMempoolTx` exclusion is refused before the stream opens; a pool named twice is read once instead of refused. A refused address no longer reads as an error from the backing node.
+- `GetLightdInfo` asks the validator for its build and subversion on every call, as lightwalletd does, instead of reporting the ones read at startup: a validator upgraded while zainod runs is reported as it now is. (zingolabs/zaino#314)
+- `getblocksubsidy` always lists `fundingstreams`, as an empty list when no direct funding stream is active: from NU8 on Mainnet. It was left out, and mining pool software reads it unconditionally. zebrad 8.0.0 and Zakura 1.10.0 list it.
+- `difficulty` and `verificationprogress` are served exactly as the validator reports them. They could be one floating-point step off, in the last digit.
+- `getblock` serves `trees` with the pools the validator listed: an Ironwood tree of size 0, which Zakura lists from Ironwood's activation, is no longer dropped.
+- `getrawtransaction` for a transaction Zaino does not know answers −5 `Transaction not found in mempool or best chain`, as zebrad and Zakura word it. It used the legacy node's wording.
+- Found by comparing every method with Zakura and with zebra's PQ draft: `ping` and `gettxout` no longer fail where the validator answers `null`; `getblock` at a verbosity the validator refuses is −8 `invalid verbosity value`, not `block height not in best chain`; `getblockchaininfo` serves Zakura's `nsmValueBalanceZat`; verbosity 3 serves the `prevout` of a `pqvin` entry.
+- `getrawtransaction` and `getblock` answer the `authdigest` of a v7 transaction with transparent or PQ inputs as zebrad 8.0.0 and Zakura 1.10.0 do (ZIP 248's `ZTxAuthTransH_v7`).
+- `getblockchaininfo.valuePools` is exactly the validator's list: every pool it reports, under its names and in its order. A pool outside a fixed table of six failed the whole call (a validator reporting `fdldf`), and a pool the validator did not report was served as zero.
+- The NU8 live tests compare address validation with the validator for an all-uppercase Sapling and Unified Address and a Revision 0 Unified Address holding a PQ receiver; a Zakura test mines a coinbase paying a PQ receiver, serves the coin and spends it once mature. The live harness refuses a zebrad older than 8.0.0, its release candidates included. `docs/rpc_api.md` states where Zakura reads addresses differently from zebrad, which Zaino follows.
+- The live suite crosses NU8 on zebrad 8.0.0 on both backends (`clientless/tests/nu8.rs`): a PQ coin funded and spent, with blocks, transactions, address queries, `sendrawtransaction` refusals and address validation compared with zebrad's. A PQ coin spent before it is mined, coinbases paying a PQ address and Ironwood, the light-wallet methods, funds removed from circulation, a reorg, a restart, history proofs and a frozen shielded pool are covered too. The Zakura tests gain the same refusal and uppercase lookup address cases, and need Zakura 1.10.0 or later.
+### zaino-state 0.13.0
+- Built against zebra-chain 20, zebra-state 22 and zebra-rpc 25 (zebrad 8.0.0); public traits use their types. A PQ lookup string in an address request is refused with −5, as before.
+  _Migration:_ Upgrade `zebra-chain` to 20, `zebra-state` to 22 and `zebra-rpc` to 25.
+- dependency `zaino-chain` 0.3.0→0.4.0 crossed the requirement `^0.3.0`
+- dependency `zaino-chain-head` 0.4.0→0.5.0 crossed the requirement `^0.4.0`
+- dependency `zaino-chain-store` 0.3.0→0.4.0 crossed the requirement `^0.3.0`
+- dependency `zaino-mempool` 0.3.0→0.4.0 crossed the requirement `^0.3.0`
+- dependency `zaino-primitives` 0.5.0→0.6.0 crossed the requirement `^0.5.0`
+- dependency `zaino-proto` 0.7.0→0.8.0 crossed the requirement `^0.7.0`
+- dependency `zaino-service` 0.1.0→0.2.0 crossed the requirement `^0.1.0`
+- dependency `zaino-source` 0.4.0→0.5.0 crossed the requirement `^0.4.0`
+- dependency `zaino-source-zcash-rpc` 0.1.0→0.2.0 crossed the requirement `^0.1.0`
+- dependency `zaino-source-zebra` 0.3.0→0.4.0 crossed the requirement `^0.3.0`
+- Legacy address requests are passed to the reads as coin addresses.
+- Compiles against the PQ protocol fields; it serves no PQ data.
+### zaino-proto 0.8.0
+- `PoolTypeFilter` reads a repeated pool once; `PoolTypeError::DuplicatePoolType` is gone. `service` uses `compact_formats`' `CompactTxIn`, `TxOut` and `CompactPqTxOut` instead of its own unused copies.
+  _Migration:_ Drop the `DuplicatePoolType` arm, and name the three types from `compact_formats`.
+- The vendored protocol is lightwallet-protocol v0.7.0: `CompactTx.pq_vin` / `pq_vout`, `CompactPqTxOut`, `PoolType::PqTransparent`, `PqOutputData`, `GetAddressUtxosReply.pq` and `LightdInfo.pq_transparent_support` / `pq_compact_support`. `PoolTypeFilter` knows the fifth pool (`includes_pq_transparent`), which the default filter leaves out; `compact` writes PQ lists (`pq_output_to_wire`) and maps the pool to the domain filter.
+  _Migration:_ Set the new fields where a generated message is built by hand: empty PQ lists, `pq: None`, and the two support flags.
+- dependency `zaino-primitives` 0.5.0→0.6.0 crossed the requirement `^0.5.0`
+- Test fixtures construct the compact transaction's PQ lists.
+### zaino-primitives 0.6.0
+- `ZatoshisFlowSum::try_join` adds two flows, checked.
+- `types::parse_zcash_address`: `zcash_address`'s parser in linear time. A string longer than `types::MAX_NON_UNIFIED_ADDRESS_LEN` (128) that is not a Unified Address is refused undecoded. `TransparentAddress::try_new` uses it.
+- `txout_commitment::RemainingCounts`: transactions' unspent output counts and the block they are after.
+- `types::rpc::MempoolEntryVerbose`: one entry of the verbose `getrawmempool`.
+- PQ transparent types (ZIP 273 draft): `PqLock`, `PqOutput`, `PqKey`, `TransparentLock`, `TransparentCoin`, `CoinKey`, `CoinAddress`, `InputList`, and `PqLookupAddress`, which parses and writes the Revision 2 lookup strings (`tu`, `tutest`, `turegtest`) and is tested against the 74 shared vectors.
+- `PoolFilter` gains the PQ transparent selection (`with_pq_transparent`, `includes_pq_transparent`), separate from the legacy transparent one; `PoolFilter::all` includes it.
+- The output-set commitment has a PQ entry: 78 bytes under `TXOUT_SET_PQ_DOMAIN_TAG` (`canonical_pq_entry`, `pq_entry_digest`, `TxOutSetAccumulator::apply_added_pq_output` / `apply_removed_pq_output`). `TransparentData::coin`, `coins` and `pq_coins` name coins by outpoint index; `CoinAddress::is_for` and `PqLookupAddress::is_for` check a network.
+- v7 data on existing types. `Transaction` gains `v7` (`V7Data`: the value pool deltas and the coinbase bundle); `TransparentData` and `PreIndexCompactTx` gain `pq_inputs` and `pq_outputs`; `TransactionVerbose` gains `pq_inputs`, `pq_outputs`, `value_pool_deltas` and `coinbase`; `BlockDelta` gains `pq_inputs` and `pq_outputs`. `Utxo.script` is replaced by `Utxo.lock` (`TransparentLock`), and `Utxo.address` and `AddressDelta.address` are a `CoinAddress`.
+  _Migration:_ Construct the new fields: empty lists and `None` for a transaction before v7. Read a UTXO's script with `utxo.lock.script()`, which is `None` for a PQ coin, and wrap a legacy address with `CoinAddress::Legacy` or `.into()`.
+- `SpentInfo` gains `input_list`, and `AddressDeltasRequest` holds `CoinAddress`es.
+  _Migration:_ Set `input_list: InputList::Legacy` for a legacy spender, and wrap a legacy address with `CoinAddress::Legacy` or `.into()`.
+- `BlockchainInfo::shielded_pool_freezes` and `ShieldedPoolFreeze`: the shielded pools the validator freezes.
+  _Migration:_ Set `shielded_pool_freezes: None` where a `BlockchainInfo` is built by hand.
+- `Network` gains `ConfiguredTestnet`. `Network::from_zebra` answers it for a zebra testnet that is neither the default one nor a regtest, where it answered `PubTestnet`.
+  _Migration:_ Handle `Network::ConfiguredTestnet` in exhaustive matches: Testnet address encoding and parameters, no compiled schedule.
+- `BlockTreeSizes`' fields are `Option<TreeSize>`: `None` is a pool the validator left out of `trees`. `NetworkUpgradeInfo::activation_order` is new, and the crate now depends on `zaino-consensus`.
+  _Migration:_ Wrap a listed size in `Some`; read a missing one as no notes.
+- `BlockchainInfo::nsm_value_balance_zat` (Zakura's signed NSM counter) and `PqInputVerbose::prevout` (`PqPrevoutVerbose`, verbosity 3) are new fields.
+  _Migration:_ Set both where the types are built: `None` for a validator that reports neither.
+- `ActivationHeights` gains `nu8` (serialized as `NU8`), mirroring zebra-chain's configured heights.
+  _Migration:_ Add `nu8` to exhaustive `ActivationHeights` literals.
+- `BlockchainInfo` and `BlockVerbose` gain `nsm_value_balance`, the validator's NSM value balance entry.
+  _Migration:_ Add `nsm_value_balance` to exhaustive literals of both types.
+- Built on zebra-chain 20 and `orchard` 0.17 (feature `zebra`). `zebra::transaction_from_zebra` and `zebra::block_from_zebra` convert a v7 transaction with its value pool deltas, coinbase bundle and PQ lists, and refuse a later version with `ConvertError::UnconvertedVersion`.
+  _Migration:_ Handle `ConvertError::UnconvertedVersion`.
+- A `Block`'s output scripts share one allocation, and cloning a `Script` shares its bytes.
+- `branch_at` picks the latest upgrade where several activate at one height, whatever order the validator lists them in. It picked the last one listed, so a regtest activating several upgrades at one height could be read under an earlier branch (and its history tree refused).
+### zaino-address 0.2.1
+- dependency `zaino-primitives` 0.5.0→0.6.0 crossed the requirement `^0.5.0`
+- `validate_address` and `z_validate_address` refuse a very long string at once instead of Base58-decoding it. The crate now depends on `zaino-primitives`.
+- `z_validate_address` echoes a Sapling address as sent, as zebrad does. An all-uppercase one came back in lowercase.
+### zaino-source 0.5.0
+- New port `GetMempoolVerbose` (`OneShotGetMempoolVerbose`): the validator's verbose mempool listing read whole, with `GetMempoolVerboseError`.
+  _Migration:_ Implement `OneShotGetMempoolVerbose` on a source handed to `zaino-service`.
+- `GetBlockVerboseError::VerbosityRefused`: the validator does not serve the verbosity asked (Zakura has no verbosity 3).
+  _Migration:_ Add an arm for `VerbosityRefused` where the error is matched exhaustively.
+- dependency `zaino-primitives` 0.5.0→0.6.0 crossed the requirement `^0.5.0`
+- The `OneShotGetChainTip` documentation names the reads it maps to.
+### zaino-rpc 0.5.1
+- dependency `zaino-source` 0.4.0→0.5.0 crossed the requirement `^0.4.0`
+- A `null` result is an answer, returned as `Value::Null`. It was refused as `NullResult`, so `ping` and `gettxout` for an output that is not unspent failed with −32603 against every validator. `NullResult` is now a response with neither a `result` nor an `error` member.
+### zaino-source-zcash-rpc 0.2.0
+- `ZcashRpcAdapter` implements `OneShotGetMempoolVerbose`, reading every field of `getrawmempool true`.
+- Verbose transactions carry the validator's `pqvin`, `pqvout`, `valuePoolDeltas` and `coinbase`. `getaddressutxos` and `getaddressdeltas` entries under a PQ lookup address parse; a PQ coin with a non-empty script is refused.
+- `getspentinfo`'s `inputList` is read: `pqvin` is a PQ spender.
+- `BlockVerification::Full` checks blocks holding v7 transactions: zebra's parse must give the same block, v7 data and PQ lists included. It refused such a block.
+- `getblockdeltas` entries' `pqinputs` and `pqoutputs` are read, and a verbose block's `trees` keeps which pools the validator listed.
+- `getblockchaininfo` and verbose `getblock` read `nsmValueBalance`.
+- Built against zebra-chain 20 (zebrad 8.0.0).
+  _Migration:_ Upgrade `zebra-chain` to 20.
+- dependency `zaino-encoding` 0.2.0→0.3.0 crossed the requirement `^0.2.0`
+- dependency `zaino-primitives` 0.5.0→0.6.0 crossed the requirement `^0.5.0`
+- dependency `zaino-source` 0.4.0→0.5.0 crossed the requirement `^0.4.0`
+- `get_chain_tip` reads the hash and the height from one reply (`getbestblockheightandhash`; `getblockchaininfo` on a node answering it `-32601`). The two separate calls it made could pair one block's hash with the next block's height, and cost two requests a poll.
+- Under `Quirks::unchecked_address_network` a PQ lookup address for the node's network is asked of the node. Every PQ address was refused as another network's. `zainod` does not read addresses this way.
+- A float in the validator's JSON is read exactly (`serde_json`'s `float_roundtrip`). `getblockchaininfo`'s `shieldedPoolFreezes` is read.
+- Verbose `getblock` answering `invalid verbosity value` is `VerbosityRefused`, not a missing block. `getblockchaininfo` reads Zakura's `nsmValueBalanceZat`, and a verbosity 3 `pqvin` entry's `prevout` is read.
+- Holds `zaino-encoding`'s renderer to zebrad's own builder (`tests/render_parity.rs`).
+### zaino-source-zebra 0.4.0
+- A connected zebra source pushes new blocks: `subscribe_to_blocks_received` wakes on each tip change of the read-state syncer, so the chain head, and the mempool through it, follow a block within milliseconds instead of on the head's 1-second poll.
+- `ZebraValidator` implements `OneShotGetMempoolVerbose`, over JSON-RPC as its other mempool ports are.
+- The read-state adapter reads NU8 chains. `ZebraValidator::connect` no longer refuses a schedule that includes NU8. The address ports take PQ lookup strings beside legacy addresses and answer as zebrad's address methods do (both indexes at one best chain tip, merged in chain order); `get_block_deltas` lists PQ inputs and outputs; the pool list carries `fdldf`.
+- `verify_network` verifies a validator's schedule without constructing a zebra network, and checks a `ConfiguredTestnet`. On the public testnet an NU8 height is checked against the one zebra compiles (ZIP 280's, 4,726,000).
+- The read-state `getblockchaininfo` reports the NSM value balance as zebrad does: the stored balance plus the ZIP 237 seed credited at NU7 - 1, monitored from NU7 - 1.
+- `ZebraValidator::connect` refuses the `ConfiguredTestnet` kind, with an error naming the JSON-RPC backend. `adopt_network` refuses `ConfiguredTestnet`, which has no zebra network.
+  _Migration:_ Use the JSON-RPC backend for a configured testnet. Call `verify_network` where only the check is needed.
+- Built on zebra-chain 20, zebra-state 22 and zebra-rpc 25: the read-state adapter opens state format 30 (`state/v30/<network>`). The NU8 heights of Mainnet and the public Testnet are the ones zebra compiles.
+  _Migration:_ Run zebrad 8.0.0 or later, once, before connecting.
+- dependency `zaino-primitives` 0.5.0→0.6.0 crossed the requirement `^0.5.0`
+- dependency `zaino-source` 0.4.0→0.5.0 crossed the requirement `^0.4.0`
+- dependency `zaino-source-zcash-rpc` 0.1.0→0.2.0 crossed the requirement `^0.1.0`
+- The read state names no shielded pool freezes: they are zebrad's configuration. `ZebraValidator` answers `getblockchaininfo` over JSON-RPC.
+### zaino-consensus 0.2.3
+- `branch_id::NU8` (ZIP 280).
+- `branch_id::ORDER` and `branch_id::rank`: the upgrades' activation order.
+- No activation height is stated here: zebra compiles ZIP 280's NU8 heights.
+### zaino-mempool 0.4.0
+- `MempoolSnapshot::spender` answers a `Spender`: the transaction, the input's position in its list, and the list, so a PQ spend is found.
+  _Migration:_ Destructure the third element, the `InputList`.
+- dependency `zaino-primitives` 0.5.0→0.6.0 crossed the requirement `^0.5.0`
+- dependency `zaino-source` 0.4.0→0.5.0 crossed the requirement `^0.4.0`
+- An entry's size estimate counts its PQ inputs and outputs.
+### zaino-mempool-service 0.3.1
+- A v7 transaction's mempool entry carries the fee it states; one stating a positive fee delta is not admitted.
+- dependency `zaino-encoding` 0.2.0→0.3.0 crossed the requirement `^0.2.0`
+- dependency `zaino-mempool` 0.3.0→0.4.0 crossed the requirement `^0.3.0`
+- dependency `zaino-primitives` 0.5.0→0.6.0 crossed the requirement `^0.5.0`
+- dependency `zaino-source` 0.4.0→0.5.0 crossed the requirement `^0.4.0`
+### zaino-chain-head 0.5.0
+- `ChainHeadTransparentHistoryService::address_page`: one address's effects inside the window, in pages of whole blocks.
+- `RemainingOutputs::remaining_outputs` answers `RemainingCounts`, naming the block the counts are after, at or above the root asked about.
+  _Migration:_ Return the block your counts are after as `as_of`.
+- The window's transparent ports cover PQ coins: `TransparentHistoryQuery` takes `CoinKey`s, `LocatedTransparentOutput` has `lock` in place of `script`, `PrevoutSource::previous_outputs` answers `TransparentCoin`, and `SpenderLocation` has `list`.
+  _Migration:_ Read a legacy output's script from `TransparentLock::Script`.
+- dependency `zaino-primitives` 0.5.0→0.6.0 crossed the requirement `^0.5.0`
+- dependency `zaino-source` 0.4.0→0.5.0 crossed the requirement `^0.4.0`
+### zaino-chain-head-service 0.4.1
+- The snapshot answers `address_page` from its `address_history` extension.
+- The window mirrors PQ coins: prevouts for both input lists, PQ address history, and PQ spenders.
+- dependency `zaino-chain-head` 0.4.0→0.5.0 crossed the requirement `^0.4.0`
+- dependency `zaino-indexes` 0.1.0→0.2.0 crossed the requirement `^0.1.0`
+- dependency `zaino-persistence` 0.1.0→0.2.0 crossed the requirement `^0.1.0`
+- dependency `zaino-primitives` 0.5.0→0.6.0 crossed the requirement `^0.5.0`
+- dependency `zaino-source` 0.4.0→0.5.0 crossed the requirement `^0.4.0`
+- The chain head holds each index row once, in one allocation per block, and a searchable index at each chain tip, where it held a version of every index for every block of the window. A full block takes 13 to 15 MiB of it, and a reorg or a rebase costs the blocks it moves by.
+- The chain head's indexes no longer fail when the store is a few blocks off their root. `gettxoutsetinfo` failed until the set was rebuilt wherever the store was ahead; a store behind the window is waited for, not asked; a rebase that cannot be seeded keeps the working views; and counts from after the block being folded are refused, where they could have given a wrong transaction total.
+- A transaction or a spend in a block the window trimmed since the last rebase is left to the store to answer, and a displaced branch is answered for until it leaves the window. Both failed the read.
+- Test fixtures construct `Transaction::v7`.
+### zaino-chain-store 0.4.0
+- `TransparentHistoryIndex` gains `address_page` and `address_flow`: one address's effects, and what it received and spent, in pages of whole blocks (`AddressPage`, `AddressFlow`).
+- `TxOutSetIndex::remaining_outputs` answers `RemainingCounts`: the counts and the block they are after, which can be past the watermark during a build. `txout_set_at` is the set after any block the store holds.
+  _Migration:_ Read `counts`, and use them only for a block that descends from `as_of`. Implement `txout_set_at`.
+- The transparent read ports cover PQ coins: `TransparentHistoryQuery` takes `CoinKey`s, `LocatedOutput` and `LocatedSpend` are keyed by one and an output is a `TransparentCoin`, `outputs_by_outpoint` answers `TransparentCoin`, and `SpenderRef` has `list`.
+  _Migration:_ Wrap a legacy key with `CoinKey::Legacy` and match on the coin's kind.
+- dependency `zaino-primitives` 0.5.0→0.6.0 crossed the requirement `^0.5.0`
+- dependency `zaino-source` 0.4.0→0.5.0 crossed the requirement `^0.4.0`
+### zaino-chain 0.4.0
+- `AddressRead` takes `CoinAddress`es and answers PQ coins from the local indexes; `PrevoutRead::previous_outputs` answers `TransparentCoin`; `SpendStatus::SpentBy` has `list`. At one index a credit leads a debit and a legacy input a PQ input.
+  _Migration:_ Wrap a legacy address with `CoinAddress::Legacy`.
+- dependency `zaino-chain-head` 0.4.0→0.5.0 crossed the requirement `^0.4.0`
+- dependency `zaino-chain-store` 0.3.0→0.4.0 crossed the requirement `^0.3.0`
+- dependency `zaino-primitives` 0.5.0→0.6.0 crossed the requirement `^0.5.0`
+- dependency `zaino-proto` 0.7.0→0.8.0 crossed the requirement `^0.7.0`
+- dependency `zaino-source` 0.4.0→0.5.0 crossed the requirement `^0.4.0`
+- A busy address is served. The address reads take the history a page at a time and `ChainViewConfig::max_address_scan_rows` counts what the answer holds, not the rows read for it: `address_balance` has no limit, `address_utxos` counts unspent outputs and `address_txids` transactions, where an address with more than 400,000 receives and spends was refused. `address_deltas` answers every row, so its limit is as it was. Pages are read off the async threads, from one snapshot, and stop when a request times out.
+- `StoreIndexes` answers the UTXO set's totals and remaining counts for any root the store holds, not for its watermark alone.
+- Address UTXOs and deltas are built with the coin address and lock types.
+### zaino-chain-store-service 0.1.1
+- The reader answers `address_page` and `address_flow`, on the blocking pool.
+- The store folds v7 blocks: prevouts resolve for both input lists, and the transparent reads answer PQ coins, their spenders and their history.
+- A `ConfiguredTestnet` store lives under `configured-testnet`.
+- dependency `zaino-chain-store` 0.3.0→0.4.0 crossed the requirement `^0.3.0`
+- dependency `zaino-indexes` 0.1.0→0.2.0 crossed the requirement `^0.1.0`
+- dependency `zaino-persistence` 0.1.0→0.2.0 crossed the requirement `^0.1.0`
+- dependency `zaino-primitives` 0.5.0→0.6.0 crossed the requirement `^0.5.0`
+- dependency `zaino-source` 0.4.0→0.5.0 crossed the requirement `^0.4.0`
+- `remaining_outputs` names the block its counts are after. It answered the index's newest counts as the watermark's. `txout_set_at` reads the set's totals at a height.
+- A compact read naming PQ transparent without transparent reads the transparent index: it answered empty PQ lists.
+### zaino-indexes 0.2.0
+- The history tree folds NU8 blocks, with the node version of NU6.3 and NU7.
+- The indexes hold v7 transactions and PQ transparent coins. `transparent` (format 2) stores both input lists and each output with its kind; `spent` (format 2) records the spender's input list; `address_history` (format 2) adds a namespace keyed by PQ scheme and commitment; `tx_out_set` (format 2) counts PQ coins. Stores of the four are rebuilt. `FoldTx` carries PQ prevouts (`with_coins`, `pq_prevouts`) and a v7 transaction's stated fee, which `compact_block` stores. `transparent::Reader` answers `TransparentCoin`, `spent::Spender` has `list`, and `address_history::Reader::events` takes a `CoinKey`.
+  _Migration:_ Delete nothing by hand: a format-1 directory of these indexes is left in place and the index builds again under its format-2 name. Pass `FoldTx::from_transaction` the spent coins of the legacy inputs then the PQ inputs, and read an address's events with `CoinKey::Legacy(key)`.
+- dependency `zaino-persistence` 0.1.0→0.2.0 crossed the requirement `^0.1.0`
+- dependency `zaino-primitives` 0.5.0→0.6.0 crossed the requirement `^0.5.0`
+### zaino-encoding 0.3.0
+- `render_transaction`: the verbose transaction object of `getblock` and `getrawtransaction` from a transaction's bytes, for every version (v1–v7), at a `Placement` (best chain, side chain, mempool) and with optional `Prevout`s for verbosity 3. `script_pub_key` renders a `scriptPubKey` object. For v1–v6 the result is tested equal to zebrad 7.3.0's builder.
+- v5 and v6 transactions under the NU8 consensus branch decode, with Orchard and Ironwood active.
+- v7 transactions (ZIP 248, with ZIP 273's PQ transparent lists) decode under the NU8 branch: value pool deltas, the coinbase bundle, PQ inputs and outputs, and the txid. `parse_block` takes a v7 coinbase's height from its coinbase bundle. New `DecodeError` variants name each v7 rejection.
+- `raw::RawTransaction`: every field of a transaction of any version, proofs and signatures included, with `txid()`, `auth_digest()` (ZIP 244, ZIP 229, ZIP 248; all `0xFF` before v5) and `is_coinbase()`.
+- The v7 encoder: `RawTransaction::v7`, `v7_coinbase` (from `CoinbaseAmounts`) and `encode_v7`, which refuses what the decoder would not read back.
+- `accounting`: the coin an outpoint index names, the transparent delta, and the fee, stated (v7) or implied.
+- `RawTransaction::txid` and `auth_digest` return `Result<_, DigestError>`: a transaction missing a field its version encodes has no digest. `encode_v7` refuses one (`EncodeError::MissingField`) and any count past the largest CompactSize (`CompactSizeOverflow`). `RawSprout::value_balance` returns an `Option`. Decoding no longer saturates a count or sum: `DecodeError::OutOfRange` and `DecodeError::Digest`.
+  _Migration:_ Propagate the digest's error. Set `lock_time` on a hand-built v7 transaction that has an input.
+- The v7 decoder enforces ZIP 248's bundle-aware parsing rules 2 and 3, added to the ZIP on 2026-12-09: a `sighashInfo` of no bytes is `DecodeError::EmptySighashInfo`, and one of sighash variant 0 with associated data is `DecodeError::SighashAssociatedData`. Another variant is read as it stands.
+  _Migration:_ Add arms for the two variants where `DecodeError` is matched exhaustively.
+- dependency `zaino-primitives` 0.5.0→0.6.0 crossed the requirement `^0.5.0`
+- The authorizing-data digest of a v7 transaction with transparent or PQ inputs hashes its transparent part under `ZTxAuthTransH_v7`, as ZIP 248 specifies since 2026-12-11 and zebrad 8.0.0 and Zakura 1.10.0 compute it. It used ZIP 244's `ZTxAuthTransHash`, so `RawTransaction::auth_digest` and the `authdigest` of a rendered transaction were wrong for those transactions. The vendored ZIP 248 vectors are zcash-test-vectors master `6a87933`.
+- A test holds every valid ZIP 248 vector to zebra's parse: the same domain transaction and authorizing digest.
+- The renderer's comparison with zebrad's builder moved to `zaino-source-zcash-rpc`, whose parser it uses: the two crates depended on each other through a test dependency, so neither could be published first.
+### zaino-service 0.2.0
+- `ConfiguredTestnet` uses the Testnet proof-of-work limit and time rule.
+- `ServiceSnapshot::mempool_verbose` passes the validator's verbose mempool listing through; `ServiceSource` requires `OneShotGetMempoolVerbose`.
+  _Migration:_ Implement `OneShotGetMempoolVerbose` on the source.
+- The address reads take `CoinAddress`es. `getblockdeltas` composed locally lists PQ inputs and outputs under their lookup addresses, and `getspentinfo` names a PQ spender's input list, mined or in the mempool (`Spend::Mempool::input_list`). New `ServiceError::PrevoutKind` and `PqAddress`.
+  _Migration:_ Wrap a legacy address with `CoinAddress::Legacy`.
+- dependency `zaino-chain` 0.3.0→0.4.0 crossed the requirement `^0.3.0`
+- dependency `zaino-chain-head` 0.4.0→0.5.0 crossed the requirement `^0.4.0`
+- dependency `zaino-chain-store` 0.3.0→0.4.0 crossed the requirement `^0.3.0`
+- dependency `zaino-encoding` 0.2.0→0.3.0 crossed the requirement `^0.2.0`
+- dependency `zaino-indexes` 0.1.0→0.2.0 crossed the requirement `^0.1.0`
+- dependency `zaino-mempool` 0.3.0→0.4.0 crossed the requirement `^0.3.0`
+- dependency `zaino-primitives` 0.5.0→0.6.0 crossed the requirement `^0.5.0`
+- dependency `zaino-source` 0.4.0→0.5.0 crossed the requirement `^0.4.0`
+- `schedule_at` names the branch in force and the next upgrade by the upgrades' own order where several share a height.
+- `block_verbose` answers a verbosity the validator refuses as `InvalidParameter("invalid verbosity value")`. It answered `None`, a missing block.
+### zaino-persistence 0.2.0
+- `Overlay` holds what a block wrote in one allocation, its `Rows`: `last_rows` is the last block's, `replay` applies them over another root, and `undone` steps back over them. `Overlay::rebased(root, covered)` drops the rows a new root covers; `Overlay::rebase` and `RebaseError` are gone, with the copy of every block's ops they needed.
+  _Migration:_ Keep each block's `last_rows`, and pass those through the new root to `rebased`.
+- dependency `zaino-primitives` 0.5.0→0.6.0 crossed the requirement `^0.5.0`
+### zaino-persistence-lsm-tree 0.1.1
+- dependency `zaino-persistence` 0.1.0→0.2.0 crossed the requirement `^0.1.0`
+- dependency `zaino-primitives` 0.5.0→0.6.0 crossed the requirement `^0.5.0`
+### zaino-source-mock 0.2.0
+- `BlockSpec::padded(n)` gives each spend `n` more outputs, for blocks as full as consensus allows.
+- `MockChain` implements `OneShotGetMempoolVerbose` as zebrad answers it, and `contract::mempool` holds the listing to the other mempool ports.
+- `MockChain::set_node_version` changes the build and subversion `getinfo` reports, as an in-place upgrade of the node does.
+- The address ports hold PQ coins under their lookup addresses, `get_spent_info` names a PQ spender's input list, and `get_block_deltas` lists PQ inputs and outputs. `contract::pq_address_index` checks a source's PQ address index, and `contract::address_index` that legacy coins are script-locked.
+- NU8 blocks are v7: a coinbase with its coinbase bundle and spends with a stated fee, built by `zaino-encoding`'s encoder; a transaction adding notes stays v5 or v6. `BlockSpec` gains `pq_funds` and `pq_spends`. From NU8 the value pools count PQ coins and lockbox deposits. `undefined_pq_pair_transaction` builds a transaction a decoder must refuse.
+- `Upgrade::Nu8` can be scheduled, and behaviour that starts at NU7 holds under later upgrades.
+- Coinbases follow consensus. Each claims the Regtest block subsidy and the miner's share of its block's fees, pays the founders' reward before Canopy, and from NU7 leaves six tenths of the fees out of circulation; a v7 coinbase states the scheduled subsidy and its funding streams' lockbox deposits. `get_block_subsidy` answers that schedule, and `nsm_value_balance` is reported at every height. The deferred lockbox is funded from NU6 (12 hundredths by default) and NU6.1's activation block pays `LOCKBOX_DISBURSEMENT` from it, as Zakura requires. A schedule must be one zebrad and Zakura both run (`Activations::validate`, `ScheduleError`): `Activations::through` puts NU6.1 and later one height above NU6, so the default schedule has NU6.1 and NU6.2 at height 2. `contract::issuance` checks a source's coinbases against its subsidy. `Activations::with_lockbox_streams`, `activation`, `since` and `from`, `LockboxStreams` and `SubsidyError` are new. `NodeFacts::subsidy` and `COINBASE_OUTPUT` are removed; `NodeFacts::lockbox_streams` is new. The genesis coinbase pays nothing.
+  _Migration:_ Read a coinbase output's value from the chain. Schedule every upgrade below the last one, with NU6 below NU6.1. Give a network an FDLDF stream with `Activations::with_lockbox_streams`, and expect `get_block_subsidy` to answer the schedule's subsidy.
+- Verbose transaction objects and `gettxout`'s `scriptPubKey` come from `zaino-encoding`'s renderer, for every version, instead of zebra-rpc's builder. `BlockSpec` has new public fields.
+  _Migration:_ Construct `BlockSpec` with `..BlockSpec::default()`. `MockChain::zebrad_transaction` stays zebra-rpc's JSON and answers `None` for a v7 transaction.
+- dependency `zaino-encoding` 0.2.0→0.3.0 crossed the requirement `^0.2.0`
+- dependency `zaino-primitives` 0.5.0→0.6.0 crossed the requirement `^0.5.0`
+- dependency `zaino-source` 0.4.0→0.5.0 crossed the requirement `^0.4.0`
+- dependency `zaino-source-zcash-rpc` 0.1.0→0.2.0 crossed the requirement `^0.1.0`
+- The `fdldf` value pool is listed at every height, empty before NU8, as zebrad 8.0.0 and Zakura 1.10.0 list it. It was listed from NU8 only.
+- Tests hold the mock's NU8 blocks to zebra's own parse at `Full`, and its v7 transaction objects to zebra-rpc's builder.
+- Reports no shielded pool freezes, as a zebrad with none set.
+- A verbose block lists a tree only where it holds notes, as zebrad.
+- The subsidy is answered at every height: NSM reissuance (ZIP 237) never starts on the mock's schedules, by zebra's rule.
+
 ## [2026-12-04]
 ### zainod 0.11.0
 - `[serve] block_cache_mib` sets the memory for the encoded compact blocks every client shares (default 512, up from a fixed 64; 0 keeps none). `GetBlockRange` clients spread over more blocks than the cache holds each pay for their own read and encode, so a larger cache keeps throughput up when many wallets sync from different heights.
