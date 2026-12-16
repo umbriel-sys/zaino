@@ -15,6 +15,7 @@ categories.workspace = true
 bech32.workspace = true
 # The UTXO-set commitment's hash (feature `txout-commitment`).
 blake2 = { workspace = true, optional = true }
+bytes.workspace = true
 f4jumble.workspace = true
 orchard = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive"], optional = true }

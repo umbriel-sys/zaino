@@ -75,6 +75,8 @@ pub struct BlockSpec {
     /// Transactions each spending the output of the transaction before it in
     /// this block, after the spends (none without a spend to follow).
     pub chained: u32,
+    /// Outputs of nothing each spend pays after its own, to the same address.
+    pub padding: u32,
     /// Sapling outputs added.
     pub sapling: u32,
     /// Orchard actions added.
@@ -109,6 +111,11 @@ impl BlockSpec {
     /// With `n` transactions each spending the one before it in the block.
     pub fn chained(self, n: u32) -> Self {
         Self { chained: n, ..self }
+    }
+
+    /// With `n` outputs of nothing after each spend's own.
+    pub fn padded(self, n: u32) -> Self {
+        Self { padding: n, ..self }
     }
 
     /// With `count` notes added to `pool`.
@@ -259,10 +266,13 @@ pub fn next_block(
             // the seed tells a sibling branch's spend apart
             sequence: u32::MAX.wrapping_sub(spec.seed as u32),
         }],
-        outputs: vec![Output {
-            value: value.saturating_sub(FEE),
-            script: RECIPIENT_SCRIPT.to_vec(),
-        }],
+        outputs: std::iter::once(value.saturating_sub(FEE))
+            .chain((0..spec.padding).map(|_| 0))
+            .map(|value| Output {
+                value,
+                script: RECIPIENT_SCRIPT.to_vec(),
+            })
+            .collect(),
         v7: crate::v7::V7Fields {
             fee: FEE,
             ..Default::default()

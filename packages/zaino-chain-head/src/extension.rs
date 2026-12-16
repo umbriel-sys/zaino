@@ -8,7 +8,7 @@
 
 use core::future::Future;
 
-use zaino_primitives::txout_commitment::TxOutSetAccumulator;
+use zaino_primitives::txout_commitment::{RemainingCounts, TxOutSetAccumulator};
 use zaino_primitives::types::{
     BlockRef, ConsensusBranchId, Outpoint, PoolFrontier, TransactionId, TransparentCoin,
 };
@@ -50,15 +50,20 @@ pub trait PrevoutSource: Send + Sync + 'static {
     ) -> impl Future<Output = Result<Vec<Option<TransparentCoin>>, SeedError>> + Send;
 }
 
-/// How many counted outputs a transaction still had unspent at the root
-/// (D-69), so a fold of the UTXO set knows when it leaves the set.
+/// How many counted outputs a transaction still has unspent (D-69), so a fold
+/// of the UTXO set knows when it leaves the set.
 pub trait RemainingOutputs: Send + Sync + 'static {
     /// Per txid, in the order asked; `None` for a transaction holding none.
+    ///
+    /// The counts are after [`RemainingCounts::as_of`], the last block the
+    /// answerer holds: `root` or a later one. A transaction the window has not
+    /// spent from has the same count after every block up to the one that
+    /// first does, so the caller uses them for a block descending from `as_of`.
     fn remaining_outputs(
         &self,
         root: BlockRef,
         txids: &[TransactionId],
-    ) -> impl Future<Output = Result<Vec<Option<u32>>, SeedError>> + Send;
+    ) -> impl Future<Output = Result<RemainingCounts, SeedError>> + Send;
 }
 
 /// The UTXO-set accumulator at the root.

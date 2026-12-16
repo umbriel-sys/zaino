@@ -267,7 +267,7 @@ pub(crate) async fn advance_resolved<I>(
     below: &dyn super::below::Prevouts,
     previous: Option<&super::folded::Folded<I>>,
     graph: &PersistentSnapshot,
-    root: &Result<BlockRef, Failure>,
+    root: BlockRef,
     transactions: Option<&super::transactions::Transactions>,
     seed: impl Fn(BlockRef) -> I::State,
 ) -> Result<super::folded::Folded<I>, Failure>
@@ -275,7 +275,6 @@ where
     I: zaino_indexes::Index + 'static,
     I::State: Clone + Send + Sync + 'static,
 {
-    let root = root.clone()?;
     let transactions = transactions.ok_or_else(|| {
         Failure("needs the transactions extension, which is not built".to_owned())
     })?;
@@ -289,7 +288,20 @@ where
         _ => super::folded::Folded::seeded(root, seed(root))?,
     };
     catch_up_resolved(&mut folded, enabled, below, graph, transactions).await?;
-    Ok(folded)
+    folded.settled(enabled, graph).await
+}
+
+/// The block `block` extends.
+#[cfg(any(
+    feature = "txout_set",
+    feature = "address_history",
+    feature = "compact_blocks"
+))]
+pub(crate) fn parent_of(block: &ChainHeadBlock) -> BlockRef {
+    BlockRef {
+        hash: block.parent_hash,
+        height: block.height().saturating_sub(1),
+    }
 }
 
 /// `folded` caught up to every retained block above its root, each folded
@@ -313,7 +325,8 @@ where
             continue;
         }
         let parent = block.parent_hash;
-        let locate = |outpoint: &Outpoint| transactions.locate(&parent, outpoint.txid);
+        let before = parent_of(&block);
+        let locate = |outpoint: &Outpoint| transactions.locate(graph, before, outpoint.txid);
         let as_of = below_as_of(enabled, root);
         let resolved = prevouts(&block, graph, locate, below, as_of).await?;
         let fold_block = fold_block(

@@ -3,7 +3,7 @@ use std::ops::Bound::Unbounded;
 
 use zaino_primitives::types::{BlockHash, BlockRef, Height};
 
-use super::{Overlay, RebaseError};
+use super::Overlay;
 use crate::backend::{
     sequence_key, BackendReader, MaintenanceReader, Namespace, NamespaceSpec, ScanDirection,
     ScanRange, Width, WriteOp,
@@ -146,40 +146,116 @@ fn a_refused_commit_and_the_parent_are_unchanged() {
     assert_eq!(value(&parent, MAP, &[1]), Some(vec![1]));
 }
 
+/// Each version holds its own block's rows, so the later blocks replayed
+/// over a new root equal them committed there, and are checked alike.
 #[test]
-fn rebase_equals_a_fresh_overlay_over_the_new_root() {
+fn the_last_rows_replay_over_a_new_root() {
     let blocks = [
         vec![append(0), put(1), put(2)],
         vec![append(1), delete(1)],
         vec![append(2), put(3)],
         vec![append(3), delete(2), put(4)],
     ];
-    let mut whole = over(None);
+    let last = |overlay: &Overlay| overlay.last_rows().ops().expect("unpacks");
+    assert!(last(&over(None)).is_empty(), "nothing at the root");
+    let mut versions = vec![over(None)];
     for (height, ops) in (0..).zip(&blocks) {
-        whole = whole.with(block(height), ops.clone()).expect("block");
+        let parent = versions.last().expect("a parent");
+        let next = parent.with(block(height), ops.clone()).expect("block");
+        assert_eq!(last(&next), *ops);
+        versions.push(next);
     }
-    let rebased = whole.rebase(block(1)).expect("block 1 is held");
-    let mut fresh = over(Some(1));
-    for (height, ops) in (2..).zip(blocks.iter().skip(2)) {
+    let (mut replayed, mut fresh) = (over(Some(1)), over(Some(1)));
+    for (height, (version, ops)) in (2..).zip(versions.iter().skip(3).zip(&blocks[2..])) {
+        replayed = replayed
+            .replay(block(height), version.last_rows())
+            .expect("replays");
         fresh = fresh.with(block(height), ops.clone()).expect("block");
     }
-    assert_eq!(view(&rebased), view(&fresh));
-    assert_eq!(rebased.durable_tip().expect("durable tip"), Some(block(1)));
+    assert!(
+        replayed.replay(block(9), versions[4].last_rows()).is_err(),
+        "a replay is checked as a commit: its append is not the next"
+    );
+    assert_eq!(view(&replayed), view(&fresh));
+    assert_eq!(replayed.durable_tip().expect("durable tip"), Some(block(1)));
 }
 
+/// Dropping the blocks through a new root, or undoing the last, leaves what
+/// a replay over that root, or up to that block, holds: the same entries, and
+/// the same answer to whatever is committed next.
 #[test]
-fn rebase_onto_an_unheld_block_is_refused() {
-    let overlay = over(Some(10)).with(block(11), vec![put(1)]).expect("block");
-    assert!(matches!(
-        overlay.rebase(block(12)),
-        Err(RebaseError::NotHeld)
-    ));
-    assert!(matches!(
-        overlay.rebase(block(9)),
-        Err(RebaseError::NotHeld)
-    ));
-    let same = overlay.rebase(block(10)).expect("the current root");
-    assert_eq!(view(&same), view(&overlay));
+fn rebasing_and_undoing_equal_a_replay() {
+    let blocks = [
+        vec![append(0), put(1), put(2)],
+        vec![append(1), append(2), delete(1)],
+        vec![put(3)],
+        vec![append(3), delete(2), put(4)],
+        vec![put(5), append(4)],
+    ];
+    let replay = |root: Option<u32>, rows: &[Overlay]| {
+        let first = root.map_or(0, |root| root + 1);
+        (first..)
+            .zip(&rows[first as usize..])
+            .fold(over(root), |overlay, (height, version)| {
+                overlay
+                    .replay(block(height), version.last_rows())
+                    .expect("replays")
+            })
+    };
+    let versions: Vec<Overlay> = (0..)
+        .zip(&blocks)
+        .scan(over(None), |at, (height, ops)| {
+            *at = at.with(block(height), ops.clone()).expect("block");
+            Some(at.clone())
+        })
+        .collect();
+    let whole = versions.last().expect("blocks");
+    let next = [
+        vec![append(5), put(6)],
+        vec![append(4)],
+        vec![put(1)],
+        vec![put(2)],
+        vec![delete(3)],
+    ];
+    let same = |left: &Overlay, right: &Overlay, label: &str| {
+        assert_eq!(view(left), view(right), "{label}");
+        assert_eq!(left.tip().expect("tip"), right.tip().expect("tip"));
+        for ops in &next {
+            let (left, right) = (
+                left.with(block(9), ops.clone()),
+                right.with(block(9), ops.clone()),
+            );
+            assert_eq!(left.is_ok(), right.is_ok(), "{label}: {ops:?}");
+        }
+    };
+    for root in 0..4u32 {
+        let covered: Vec<_> = versions[..=root as usize]
+            .iter()
+            .map(Overlay::last_rows)
+            .collect();
+        let rebased = whole.rebased(block(root), &covered).expect("rebases");
+        same(&rebased, &replay(Some(root), &versions), "rebased");
+        // the last block deletes nothing, so it can be undone
+        let undone = rebased
+            .undone(block(3), versions[3].last_rows())
+            .expect("reads")
+            .expect("no delete");
+        same(&undone, &replay(Some(root), &versions[..4]), "undone");
+        let further = undone.undone(block(2), versions[2].last_rows());
+        match root {
+            3 => assert!(further.is_err(), "the root's rows are not here"),
+            _ => assert!(
+                further.expect("reads").is_none(),
+                "the block before deletes: what it held is not known"
+            ),
+        }
+    }
+    assert!(
+        whole
+            .rebased(block(0), &[versions[0].last_rows(); 2])
+            .is_err(),
+        "rows it does not hold cannot be dropped"
+    );
 }
 
 #[test]

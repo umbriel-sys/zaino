@@ -15,10 +15,10 @@ use zaino_primitives::types::{BlockRef, CoinKey, Outpoint, TransparentCoin, TxIn
 
 use super::folded::Folded;
 use super::transactions::Transactions;
-use super::{below, failed, inputs, Enabled, Failure, Slot};
+use super::{below, inputs, Enabled, Failure};
 use crate::snapshot::PersistentSnapshot;
 
-const NAME: &str = "address_history";
+pub(super) const NAME: &str = "address_history";
 
 /// Bytes per chunk of an events scan.
 const CHUNK_BYTES: NonZeroUsize = match NonZeroUsize::new(64 * 1024) {
@@ -28,7 +28,7 @@ const CHUNK_BYTES: NonZeroUsize = match NonZeroUsize::new(64 * 1024) {
 
 #[derive(Debug, Clone)]
 pub(crate) struct AddressHistory {
-    folded: Folded<Index>,
+    pub(super) folded: Folded<Index>,
 }
 
 impl AddressHistory {
@@ -36,13 +36,10 @@ impl AddressHistory {
         self.folded.retain(graph);
     }
 
-    /// The view after the block `hash`.
+    /// The fold itself.
     #[cfg(test)]
-    pub(crate) fn view(
-        &self,
-        hash: &zaino_primitives::types::BlockHash,
-    ) -> Option<&super::folded::View<address_history::State>> {
-        self.folded.view(hash)
+    pub(crate) fn folded(&self) -> &Folded<Index> {
+        &self.folded
     }
 
     /// What the window did for `query`'s addresses, within its range and
@@ -55,20 +52,21 @@ impl AddressHistory {
         let read = |failure: Failure| super::read_failed("transparent history")(failure);
         let mut effects = ChainHeadAddressEffects::default();
         let tip = graph.tip();
-        let view = self
+        let overlay = self
             .folded
-            .view(&tip.hash())
+            .overlay(&tip.hash())
             .ok_or_else(|| read(Failure(format!("no view of the tip {}", tip.hash()))))?;
         // nothing lies above a root at the last height
         let Some(first) = self.folded.root().height.checked_add(1) else {
             return Ok(effects);
         };
-        let start = query.start.max(first);
+        // blocks trimmed since the last rebase are the store's to answer for
+        let start = query.start.max(first).max(graph.lowest_retained_height());
         let end = query.end.min(tip.height());
         if start > end {
             return Ok(effects);
         }
-        let reader = address_history::Reader::new(&view.overlay);
+        let reader = address_history::Reader::new(overlay);
         for address in &query.addresses {
             for chunk in reader.events(*address, start..=end, CHUNK_BYTES) {
                 for event in chunk.map_err(|error| read(Failure::of("events", error)))? {
@@ -147,17 +145,15 @@ impl AddressHistory {
 pub(crate) async fn advance(
     enabled: &Enabled,
     prevouts: &dyn below::Prevouts,
-    previous: Option<&Slot<AddressHistory>>,
+    previous: Option<&AddressHistory>,
     graph: &PersistentSnapshot,
-    root: &Result<BlockRef, Failure>,
+    root: BlockRef,
     transactions: Option<&Transactions>,
-) -> Slot<AddressHistory> {
-    let previous = previous.and_then(Slot::built).map(|built| &built.folded);
+) -> Result<AddressHistory, Failure> {
+    let previous = previous.map(|built| &built.folded);
     let seed = |root: BlockRef| address_history::State { tip: root };
-    match inputs::advance_resolved(enabled, prevouts, previous, graph, root, transactions, seed)
-        .await
-    {
-        Ok(folded) => Slot::Built(AddressHistory { folded }),
-        Err(failure) => failed(NAME, failure),
-    }
+    let folded =
+        inputs::advance_resolved(enabled, prevouts, previous, graph, root, transactions, seed)
+            .await?;
+    Ok(AddressHistory { folded })
 }

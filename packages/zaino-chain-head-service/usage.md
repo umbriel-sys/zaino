@@ -192,12 +192,15 @@ let head = ChainHeadService::builder(source, config, cancel)
 Every retained block above the root (the store's tip, asked through
 `StoreTip`: a trunk block or the floor's parent, as when the store has been
 built to the floor and the floor then moved; the window's floor with no store)
-carries the index after it: its fold state and an overlay of
-the rows the window wrote. A view costs one fold per block, a branch's views
-are already there when a reorg returns to it, and an answer is a typed read
-over the tip's view, so it covers the window alone and the store answers
-below. Compact blocks are read from the named block's own view, so a branch
-block reads as it did on the trunk. `address_history` and `compact_blocks`
+carries the index after it: its fold state, and the rows the block wrote in
+one allocation. Each chain tip, the trunk's and each branch's, also holds an
+overlay of every row above the root. A view costs one fold per block, a reorg
+undoes a tip's overlay back to the fork, and an answer is a typed read over a
+tip's overlay, so it covers the window alone and the store answers below.
+`txout_set` is read through its fold state, so its rows are not held. A block
+trimmed since the last rebase is the store's to answer for, and a branch that
+left the trunk below the root is searched itself until it leaves the window.
+`address_history` and `compact_blocks`
 resolve every spend's prevout, inside the window from the head and below the
 root through `PrevoutSource`, so I-05's fees are the store's. What a fold needs from below the root is asked through the ports in
 `zaino_chain_head::extension`, implemented by `zaino-chain` over the store;
@@ -205,7 +208,9 @@ the head names neither the store nor the validator for it.
 
 Every tick that brings a block seeds the extensions that are not built, folds
 the new blocks and, once the store's tip has advanced 32 blocks past the root,
-rebases the views onto it by replaying each block's own ops. A tick with no
+rebases the views onto it by dropping the rows through the new root; where the
+store cannot seed it, the views go on as they were and the next tick tries
+again. A tick with no
 new block does the same only when the store's tip moved since, so a store
 catching up builds the extensions within one poll and an unchanged store asks
 nothing. A fold or port failure darkens that extension alone
@@ -218,6 +223,10 @@ Mainnet) holds no state at any root the window could sit on. The extensions
 seeded from it then wait: no port is asked, each slot's reason is
 `waiting for the store to reach height N`, nothing is counted as a failure,
 and the wait is logged once when it starts and once when the store arrives.
+An extension already built goes on from its own root while its views reach the
+window, and rebases once the store holds the floor; one that needs a row the
+store does not hold yet waits too. A store that moves while an extension is
+being advanced is not a failure either: the next tick builds it again.
 Their capabilities are not built meanwhile, so a consumer falls back.
 
 ## Metrics

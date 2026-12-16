@@ -167,8 +167,9 @@ An extension (D-50) folds one `zaino-indexes` index over the window, starting
 from the store's tip (its root, `StoreTip`); it reads nothing below the root
 except through one of five ports in `extension`, each a single question:
 `PrevoutSource` (the outputs the window's inputs spend from below the root),
-`RemainingOutputs` (how many counted outputs a transaction still had there,
-for the UTXO set's transaction count), `TxOutSetSeed` (the accumulator at the
+`RemainingOutputs` (how many counted outputs a transaction still has, for the
+UTXO set's transaction count, and the block that count is after: the root or
+a later one), `TxOutSetSeed` (the accumulator at the
 root), `TreeStateSeed` (each pool's frontier at the root) and
 `HistoryTreeSeed` (the history tree's epoch at the root). `zaino-chain`
 implements them over the finalised store; the head names neither the store

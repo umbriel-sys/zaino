@@ -8,16 +8,38 @@ use zaino_indexes::{spent, txid_location};
 use zaino_primitives::types::{BlockRef, BlockTxPosition, Outpoint, TransactionId, TxIndex};
 
 use super::folded::Folded;
-use super::{due_for_rebase, failed, inputs, Enabled, Failure, Slot};
-use crate::snapshot::PersistentSnapshot;
+use super::{due_for_rebase, inputs, Enabled, Failure};
+use crate::snapshot::{Branch, PersistentSnapshot};
 
-const NAME: &str = "transactions";
+pub(super) const NAME: &str = "transactions";
 
 /// An index row naming a transaction the window does not hold.
 fn unheld(position: BlockTxPosition) -> Failure {
     Failure(format!(
         "an index row names {position:?}, which the window lacks"
     ))
+}
+
+/// Whether the window still holds the block at `position`: the rows of those
+/// trimmed since the last rebase stay, and the store answers for them.
+fn in_window(graph: &PersistentSnapshot, position: &BlockTxPosition) -> bool {
+    position.height >= graph.lowest_retained_height()
+}
+
+/// Every place `branch`'s own blocks hold `txid`.
+fn searched<'a>(
+    branch: &'a Branch,
+    txid: &'a TransactionId,
+) -> impl Iterator<Item = ChainHeadTxPosition> + 'a {
+    branch.blocks().flat_map(move |block| {
+        let transactions = (0u32..).zip(block.block.transactions());
+        transactions
+            .filter(move |(_, tx)| tx.txid == *txid)
+            .map(move |(index, _)| ChainHeadTxPosition {
+                block: block.reference,
+                tx_index: TxIndex::from(index),
+            })
+    })
 }
 
 /// The two indexes, folded in step over the same blocks.
@@ -40,20 +62,24 @@ impl Transactions {
         self.spent.retain(graph);
     }
 
-    /// Where `txid` sits on the ancestry of the block `view_of`; `None` where
-    /// the window did not place it.
+    /// Where `txid` sits at or below the block `as_of` on its own chain;
+    /// `None` where nothing folded placed it there. The position can be in a
+    /// block the window has trimmed since the last rebase.
     pub(crate) fn locate(
         &self,
-        view_of: &zaino_primitives::types::BlockHash,
+        graph: &PersistentSnapshot,
+        as_of: BlockRef,
         txid: TransactionId,
     ) -> Result<Option<BlockTxPosition>, Failure> {
-        let view = self
+        let tip = graph.tip_over(as_of);
+        let overlay = self
             .locations
-            .view(view_of)
-            .ok_or_else(|| Failure(format!("no view of {view_of}")))?;
-        txid_location::Reader::new(&view.overlay)
+            .overlay(&tip)
+            .ok_or_else(|| Failure(format!("no view of the tip {tip}")))?;
+        let position = txid_location::Reader::new(overlay)
             .position(txid)
-            .map_err(|error| Failure::of("txid location", error))
+            .map_err(|error| Failure::of("txid location", error))?;
+        Ok(position.filter(|position| position.height <= as_of.height))
     }
 
     /// Every place the window holds `txid`: on the trunk, and on each branch
@@ -64,8 +90,8 @@ impl Transactions {
         txid: &TransactionId,
     ) -> Result<ChainHeadTransactionLocations, Failure> {
         let mut locations = ChainHeadTransactionLocations::default();
-        let tip = graph.tip().hash();
-        if let Some(position) = self.locate(&tip, *txid)? {
+        let best = self.locate(graph, graph.tip().reference, *txid)?;
+        if let Some(position) = best.filter(|position| in_window(graph, position)) {
             let block = graph
                 .trunk_block(position.height)
                 .ok_or_else(|| unheld(position))?;
@@ -78,7 +104,13 @@ impl Transactions {
             let branch_tip = branch
                 .tip()
                 .ok_or_else(|| Failure("a branch without blocks".to_owned()))?;
-            let Some(position) = self.locate(&branch_tip.hash(), *txid)? else {
+            // a branch that left the trunk below the root has no views: what
+            // is left of it is searched itself, until it leaves the window
+            if self.locations.overlay(&branch_tip.hash()).is_none() {
+                locations.non_best_chain.extend(searched(branch, txid));
+                continue;
+            }
+            let Some(position) = self.locate(graph, branch_tip.reference, *txid)? else {
                 continue;
             };
             // a position below the fork is the trunk's, already reported
@@ -103,17 +135,19 @@ impl Transactions {
         outpoints: &[Outpoint],
     ) -> Result<Vec<Option<SpenderLocation>>, Failure> {
         let tip = graph.tip().hash();
-        let view = self
+        let overlay = self
             .spent
-            .view(&tip)
+            .overlay(&tip)
             .ok_or_else(|| Failure(format!("no view of the tip {tip}")))?;
-        let spenders = spent::Reader::new(&view.overlay)
+        let spenders = spent::Reader::new(overlay)
             .spenders(outpoints)
             .map_err(|error| Failure::of("spenders", error))?;
         spenders
             .into_iter()
             .map(|spender| {
-                let Some(spender) = spender else {
+                // one in a trimmed block is the store's to answer
+                let held = spender.filter(|spender| in_window(graph, &spender.position));
+                let Some(spender) = held else {
                     return Ok(None);
                 };
                 let block = graph
@@ -181,45 +215,33 @@ impl Transactions {
     }
 }
 
-/// This extension's slot after `graph` was built.
+/// This extension after `graph` was built.
 pub(crate) async fn advance(
     enabled: &Enabled,
-    previous: Option<&Slot<Transactions>>,
+    previous: Option<&Transactions>,
     graph: &PersistentSnapshot,
-    root: &Result<BlockRef, Failure>,
-) -> Slot<Transactions> {
-    let root = match root {
-        Ok(root) => *root,
-        Err(failure) => return failed(NAME, failure.clone()),
+    root: BlockRef,
+) -> Result<Transactions, Failure> {
+    let under_trunk = |built: &&Transactions| {
+        built.locations.under_trunk(graph) && built.spent.under_trunk(graph)
     };
-    let mut built = match previous {
-        Some(Slot::Built(built))
-            if built.locations.under_trunk(graph) && built.spent.under_trunk(graph) =>
-        {
-            let mut built = built.clone();
-            if due_for_rebase(built.locations.root(), root) {
-                let above = inputs::above(graph, root);
-                built = match (
-                    built
-                        .locations
-                        .rebased(root, txid_location::State { tip: root }, &above),
-                    built
-                        .spent
-                        .rebased(root, spent::State { tip: root }, &above),
-                ) {
-                    (Ok(locations), Ok(spent)) => Transactions { locations, spent },
-                    (Err(failure), _) | (_, Err(failure)) => return failed(NAME, failure),
-                };
+    let mut built = match previous.filter(under_trunk) {
+        Some(built) if due_for_rebase(built.locations.root(), root) => {
+            let above = inputs::above(graph, root);
+            let locations = txid_location::State { tip: root };
+            Transactions {
+                locations: built.locations.rebased(root, locations, &above)?,
+                spent: built
+                    .spent
+                    .rebased(root, spent::State { tip: root }, &above)?,
             }
-            built
         }
-        _ => match Transactions::seeded(root) {
-            Ok(built) => built,
-            Err(failure) => return failed(NAME, failure),
-        },
+        Some(built) => built.clone(),
+        None => Transactions::seeded(root)?,
     };
-    match built.catch_up(enabled, graph).await {
-        Ok(()) => Slot::Built(built),
-        Err(failure) => failed(NAME, failure),
-    }
+    built.catch_up(enabled, graph).await?;
+    Ok(Transactions {
+        locations: built.locations.settled(enabled, graph).await?,
+        spent: built.spent.settled(enabled, graph).await?,
+    })
 }

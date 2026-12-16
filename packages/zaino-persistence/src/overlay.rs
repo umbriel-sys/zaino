@@ -2,19 +2,24 @@
 //! port (D-53).
 //!
 //! An [`Overlay`] holds what the blocks above its root wrote, in persistent
-//! `imbl` maps of shared bytes, so deriving the next block's overlay from
-//! its parent's costs a node copy per write and each version stays readable.
+//! `imbl` maps of slices of one allocation per block, so deriving the next
+//! block's overlay from its parent's costs a node copy per write and each
+//! version stays readable.
 //! It answers only for writes above the root: a key below it reads as
 //! absent, and serving composes the two tiers. With a genesis root (`None`)
 //! it is a complete store and enforces every commit rule; above a block it
 //! cannot see the keys below, so a sequence starts at its first append and a
-//! delete of an unseen key is a key below the root. [`rebase`](Overlay::rebase)
-//! drops the blocks a new durable root covers by replaying the rest.
+//! delete of an unseen key is a key below the root. A caller moves to a new
+//! root by [replaying](Overlay::replay) each later block's [`Rows`] onto an
+//! overlay over it; [`last_rows`](Overlay::last_rows) are the newest block's.
+
+mod rows;
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use imbl::{OrdMap, OrdSet, Vector};
+use bytes::Bytes;
+use imbl::{OrdMap, OrdSet};
 use zaino_primitives::types::BlockRef;
 
 use crate::backend::{
@@ -27,23 +32,16 @@ use crate::rules::{
     check_key, check_keys, check_shape, check_specs, ranged, CommitState, KeyState,
 };
 
-/// Shared bytes: cloning a map node clones pointers, not data.
-type Shared = Arc<[u8]>;
+use rows::Row;
+pub use rows::Rows;
 
 /// One namespace's writes above the root.
 #[derive(Debug, Clone, Default)]
 struct Held {
-    entries: OrdMap<Shared, Shared>,
-    removed: OrdSet<Shared>,
+    entries: OrdMap<Bytes, Bytes>,
+    removed: OrdSet<Bytes>,
     /// A sequence's first position above the root.
     base: Option<u64>,
-}
-
-/// One block's writes, kept to replay on a rebase.
-#[derive(Debug)]
-struct Delta {
-    block: BlockRef,
-    ops: Vec<WriteOp>,
 }
 
 /// Commits above a durable root; cloning is O(namespaces).
@@ -53,18 +51,8 @@ pub struct Overlay {
     root: Option<BlockRef>,
     tip: Option<BlockRef>,
     namespaces: HashMap<Namespace, Held>,
-    deltas: Vector<Arc<Delta>>,
-}
-
-/// Why an overlay cannot be rebased.
-#[derive(Debug, thiserror::Error)]
-pub enum RebaseError {
-    /// The new root is not one of the overlay's blocks nor its root.
-    #[error("rebase onto a block this overlay does not hold")]
-    NotHeld,
-    /// Replaying the blocks above the new root was refused.
-    #[error("replay")]
-    Replay(#[from] CommitError),
+    /// What the last block wrote.
+    last: Rows,
 }
 
 impl Overlay {
@@ -79,7 +67,7 @@ impl Overlay {
                 .iter()
                 .map(|spec| (spec.namespace, Held::default()))
                 .collect(),
-            deltas: Vector::new(),
+            last: Rows::default(),
         })
     }
 
@@ -91,50 +79,110 @@ impl Overlay {
     /// This overlay plus `block`'s `ops`, checked as a commit; `self` is
     /// unchanged and shares its data with the result.
     pub fn with(&self, block: BlockRef, ops: Vec<WriteOp>) -> Result<Self, CommitError> {
+        self.commit(block, &ops, Rows::pack(&ops))
+    }
+
+    /// [`with`](Self::with) the rows `block` wrote onto another overlay,
+    /// checked alike; the rows are shared, not copied.
+    pub fn replay(&self, block: BlockRef, rows: &Rows) -> Result<Self, CommitError> {
+        self.commit(block, &rows.ops()?, rows.clone())
+    }
+
+    /// This overlay over `root` instead, the rows of the blocks through it
+    /// dropped: `covered` are those blocks' own, every one above the current
+    /// root. It equals a [`replay`](Self::replay) of the later blocks over
+    /// `root`, at the cost of the covered rows alone.
+    pub fn rebased(&self, root: BlockRef, covered: &[&Rows]) -> Result<Self, CommitError> {
         let mut next = self.clone();
-        next.learn_bases(&ops);
-        check_shape(&self.specs, &next, block, &ops)?;
-        match self.root {
-            None => check_keys(&self.specs, &next, &ops)?,
-            Some(_) => next.check_keys_above_root(&ops)?,
+        for rows in covered {
+            for row in rows.iter() {
+                next.forget(row?)?;
+            }
         }
-        for op in &ops {
-            next.apply(op)?;
-        }
-        next.tip = Some(block);
-        next.deltas.push_back(Arc::new(Delta { block, ops }));
+        next.root = Some(root);
         Ok(next)
     }
 
-    /// This overlay over `root` instead: the blocks at or below it dropped,
-    /// the rest replayed. `root` must be the current root or one of its
-    /// blocks. Costs the replayed blocks' writes, so a caller rebases in
-    /// batches.
-    pub fn rebase(&self, root: BlockRef) -> Result<Self, RebaseError> {
-        if self.root == Some(root) {
-            return Ok(self.clone());
+    /// The overlay before the last block, whose parent is `parent` and wrote
+    /// `before`. `None` where the block deleted a row: what it held is not
+    /// known here.
+    pub fn undone(&self, parent: BlockRef, before: &Rows) -> Result<Option<Self>, CommitError> {
+        let mut next = self.clone();
+        for row in self.last.iter() {
+            let row = row?;
+            if row.value.is_none() {
+                return Ok(None);
+            }
+            let held = next.held_mut(row.namespace)?;
+            if held.entries.remove(&row.key).is_none() {
+                return Err(CommitError::KeyAbsent {
+                    namespace: row.namespace.to_string(),
+                });
+            }
+            if held.entries.is_empty() && self.root.is_some() {
+                held.base = None;
+            }
         }
-        if !self.deltas.iter().any(|delta| delta.block == root) {
-            return Err(RebaseError::NotHeld);
-        }
-        let mut next = Self {
-            specs: Arc::clone(&self.specs),
-            root: Some(root),
-            tip: None,
-            namespaces: self
-                .specs
-                .iter()
-                .map(|spec| (spec.namespace, Held::default()))
-                .collect(),
-            deltas: Vector::new(),
+        next.tip = Some(parent);
+        next.last = before.clone();
+        Ok(Some(next))
+    }
+
+    /// `row` dropped with the block that wrote it, its root moving past it.
+    fn forget(&mut self, row: Row) -> Result<(), CommitError> {
+        let is_sequence = self.is_sequence(row.namespace);
+        let held = self.held_mut(row.namespace)?;
+        let known = match row.value {
+            // deleted since: the delete is now of a key below the root
+            Some(_) => held.entries.remove(&row.key).is_some() || held.removed.contains(&row.key),
+            None => held.removed.remove(&row.key).is_some(),
         };
-        for delta in self
-            .deltas
-            .iter()
-            .filter(|delta| delta.block.height > root.height)
-        {
-            next = next.with(delta.block, delta.ops.clone())?;
+        if !known {
+            return Err(CommitError::KeyAbsent {
+                namespace: row.namespace.to_string(),
+            });
         }
+        if is_sequence {
+            // the next record is the first above the new root
+            held.base = match held.entries.is_empty() {
+                true => None,
+                false => held.base.map(|base| base.saturating_add(1)),
+            };
+        }
+        Ok(())
+    }
+
+    fn is_sequence(&self, namespace: Namespace) -> bool {
+        self.specs.iter().any(|spec| {
+            spec.namespace == namespace && matches!(spec.kind, NamespaceKind::Sequence { .. })
+        })
+    }
+
+    fn held_mut(&mut self, namespace: Namespace) -> Result<&mut Held, CommitError> {
+        self.namespaces
+            .get_mut(&namespace)
+            .ok_or_else(|| CommitError::NamespaceNotFound(namespace.to_string()))
+    }
+
+    /// What the last block wrote; nothing at the root.
+    pub fn last_rows(&self) -> &Rows {
+        &self.last
+    }
+
+    /// `rows` are `ops`, packed.
+    fn commit(&self, block: BlockRef, ops: &[WriteOp], rows: Rows) -> Result<Self, CommitError> {
+        let mut next = self.clone();
+        next.learn_bases(ops);
+        check_shape(&self.specs, &next, block, ops)?;
+        match self.root {
+            None => check_keys(&self.specs, &next, ops)?,
+            Some(_) => next.check_keys_above_root(ops)?,
+        }
+        for row in rows.iter() {
+            next.apply(row?)?;
+        }
+        next.tip = Some(block);
+        next.last = rows;
         Ok(next)
     }
 
@@ -192,24 +240,18 @@ impl Overlay {
         Ok(())
     }
 
-    fn apply(&mut self, op: &WriteOp) -> Result<(), CommitError> {
-        let (namespace, key) = match op {
-            WriteOp::Put { namespace, key, .. } | WriteOp::Delete { namespace, key } => {
-                (namespace, key)
-            }
-        };
+    fn apply(&mut self, row: Row) -> Result<(), CommitError> {
         let held = self
             .namespaces
-            .get_mut(namespace)
-            .ok_or_else(|| CommitError::NamespaceNotFound(namespace.to_string()))?;
-        let key: Shared = key.as_slice().into();
-        match op {
-            WriteOp::Put { value, .. } => {
-                held.entries.insert(key, value.as_slice().into());
+            .get_mut(&row.namespace)
+            .ok_or_else(|| CommitError::NamespaceNotFound(row.namespace.to_string()))?;
+        match row.value {
+            Some(value) => {
+                held.entries.insert(row.key, value);
             }
-            WriteOp::Delete { .. } => {
-                held.entries.remove(&key);
-                held.removed.insert(key);
+            None => {
+                held.entries.remove(&row.key);
+                held.removed.insert(row.key);
             }
         }
         Ok(())
@@ -326,7 +368,7 @@ mod tests;
 
 /// Lazy chunks of one namespace's entries, over a snapshot of them.
 struct OverlayChunks<F> {
-    entries: OrdMap<Shared, Shared>,
+    entries: OrdMap<Bytes, Bytes>,
     /// An undeclared namespace, yielded once.
     error: Option<ReadError>,
     range: ScanRange,

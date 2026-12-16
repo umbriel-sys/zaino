@@ -125,6 +125,8 @@ bytes = "1.12"
 memmap2 = "0.9"
 # sync_file_range (write-behind; no safe wrapper in rustix/nix)
 libc = "0.2"
+# zainod's one allocator: `override` serves its C and C++ (RocksDB) too
+mimalloc = { version = "0.1.52", features = ["override"] }
 crc32fast = "1.4"
 xorf = { version = "0.13", default-features = false, features = ["binary-fuse"] }
 rayon = "1.12"

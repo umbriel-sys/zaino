@@ -8,14 +8,14 @@ use zaino_indexes::history_tree::{self, Epoch, HistoryTree as Index};
 use zaino_primitives::types::{BlockRef, ConsensusBranchId, Height};
 
 use super::folded::Folded;
-use super::{below, due_for_rebase, failed, inputs, Enabled, Failure, Slot};
+use super::{below, due_for_rebase, inputs, kept, Enabled, Failure};
 use crate::snapshot::PersistentSnapshot;
 
-const NAME: &str = "history_tree";
+pub(super) const NAME: &str = "history_tree";
 
 #[derive(Debug, Clone)]
 pub(crate) struct HistoryTree {
-    folded: Folded<Index>,
+    pub(super) folded: Folded<Index>,
     /// The seeded epoch's branch and length: positions below it are the
     /// store's.
     seeded: Option<(u32, u32)>,
@@ -109,7 +109,13 @@ impl HistoryTree {
         let Some(epoch) = &view.state.epoch else {
             return Ok(vec![None; positions.len()]);
         };
-        let reader = history_tree::Reader::new(&view.overlay);
+        // entries are only ever appended: the tip's hold every block's below
+        let tip = graph.tip().hash();
+        let overlay = self
+            .folded
+            .overlay(&tip)
+            .ok_or_else(|| Failure(format!("no view of the tip {tip}")))?;
+        let reader = history_tree::Reader::new(overlay);
         positions
             .iter()
             .map(|position| {
@@ -202,46 +208,38 @@ fn seed_state(
 pub(crate) async fn advance(
     enabled: &Enabled,
     seed: &dyn below::HistorySeed,
-    previous: Option<&Slot<HistoryTree>>,
+    previous: Option<&HistoryTree>,
     graph: &PersistentSnapshot,
-    root: &Result<BlockRef, Failure>,
-) -> Slot<HistoryTree> {
-    let root = match root {
-        Ok(root) => *root,
-        Err(failure) => return failed(NAME, failure.clone()),
-    };
-    let seeded = |root: BlockRef| async move {
+    root: BlockRef,
+) -> Result<HistoryTree, Failure> {
+    let seeded = || async move {
         seed.epoch_at(root)
             .await
             .map(|epoch| seed_state(root, epoch))
             .map_err(|error| Failure::of("epoch at the root", error))
     };
-    let mut built = match previous {
-        Some(Slot::Built(built)) if built.folded.under_trunk(graph) => {
-            let mut built = built.clone();
-            if due_for_rebase(built.folded.root(), root) {
-                let (state, seeded) = match seeded(root).await {
-                    Ok(seeded) => seeded,
-                    Err(failure) => return failed(NAME, failure),
-                };
-                let above = inputs::above(graph, root);
-                built = match built.folded.rebased(root, state, &above) {
-                    Ok(folded) => HistoryTree { folded, seeded },
-                    Err(failure) => return failed(NAME, failure),
-                };
-            }
-            built
-        }
-        _ => match seeded(root).await {
-            Ok((state, seeded)) => match Folded::seeded(root, state) {
-                Ok(folded) => HistoryTree { folded, seeded },
-                Err(failure) => return failed(NAME, failure),
+    let mut built = match previous.filter(|built| built.folded.under_trunk(graph)) {
+        Some(built) if due_for_rebase(built.folded.root(), root) => match seeded().await {
+            Ok((state, seeded)) => HistoryTree {
+                folded: built
+                    .folded
+                    .rebased(root, state, &inputs::above(graph, root))?,
+                seeded,
             },
-            Err(failure) => return failed(NAME, failure),
+            Err(failure) => kept(NAME, &failure, built),
         },
+        Some(built) => built.clone(),
+        None => {
+            let (state, seeded) = seeded().await?;
+            HistoryTree {
+                folded: Folded::seeded(root, state)?,
+                seeded,
+            }
+        }
     };
-    match built.catch_up(enabled, graph).await {
-        Ok(()) => Slot::Built(built),
-        Err(failure) => failed(NAME, failure),
-    }
+    built.catch_up(enabled, graph).await?;
+    Ok(HistoryTree {
+        folded: built.folded.settled(enabled, graph).await?,
+        seeded: built.seeded,
+    })
 }

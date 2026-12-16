@@ -33,6 +33,19 @@ cargo nextest run -E 'test(/seam/)'      # a filter
 | `e2e`        | host, `live-tests/`    | A librustzcash wallet drives `zainod` end to end — a wallet's full-stack view of the indexer.                                                                       |
 | `zakura`     | host, `live-tests/`, by hand | `zainod` over a Zakura regtest that crosses NU8: v7 coinbases, a PQ coin funded and spent by the crate's own signer, every answer compared with the node's, a reorg across a v7 block, a restart. See [NU8 on Zakura](#nu8-on-zakura). |
 
+### What full blocks cost
+
+```sh
+cargo nextest run --release -p zaino-chain-head-service --all-features \
+  --run-ignored only --no-capture -j 1 -E 'test(a_window_of_full_blocks)'
+```
+
+Run by hand before a release, alone, on Linux: a window of blocks as full as
+consensus allows, of the smallest transactions and of address outputs. It
+prints the memory a block holds and the slowest block and reorg, and fails
+past half the block interval. A window over 15 GiB changes what `zainod`
+recommends (`packages/zainod/src/host.rs`, `usage.md`).
+
 ## What the live suite needs
 
 | Need     | Found via                 | Requirement                                                                                                     |

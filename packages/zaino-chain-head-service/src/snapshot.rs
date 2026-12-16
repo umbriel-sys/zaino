@@ -199,6 +199,12 @@ impl Branch {
         self.blocks.get(usize::try_from(offset).ok()?)
     }
 
+    /// Its blocks above the fork, ascending.
+    #[cfg(feature = "transactions")]
+    pub(crate) fn blocks(&self) -> impl Iterator<Item = &Arc<ChainHeadBlock>> {
+        self.blocks.iter()
+    }
+
     /// How many blocks separate the tip from the fork.
     fn len(&self) -> u32 {
         u32::try_from(self.blocks.len()).unwrap_or(u32::MAX)
@@ -341,6 +347,36 @@ impl PersistentSnapshot {
     #[cfg(feature = "transactions")]
     pub(crate) fn branches(&self) -> &[Branch] {
         &self.branches
+    }
+
+    /// Every chain tip's hash: the trunk's first, then each branch's.
+    #[cfg(any(
+        feature = "transactions",
+        feature = "tree_state",
+        feature = "history_tree"
+    ))]
+    pub(crate) fn tips(&self) -> Vec<BlockHash> {
+        let branches = self.branches.iter().filter_map(|branch| branch.tip());
+        std::iter::once(&self.trunk.tip)
+            .chain(branches)
+            .map(|block| block.hash())
+            .collect()
+    }
+
+    /// The tip of the chain `block` is on: its branch's, else the trunk's,
+    /// which every block below the window is on.
+    #[cfg(feature = "transactions")]
+    pub(crate) fn tip_over(&self, block: BlockRef) -> BlockHash {
+        let branch = match self.trunk.holds(block) {
+            true => None,
+            false => self
+                .branches
+                .iter()
+                .find(|branch| branch.holds(&block.hash)),
+        };
+        branch
+            .and_then(Branch::tip)
+            .map_or_else(|| self.trunk.tip.hash(), |tip| tip.hash())
     }
 
     /// Retained blocks above `height`, parents before children: the trunk

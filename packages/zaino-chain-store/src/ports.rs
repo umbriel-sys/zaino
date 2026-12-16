@@ -42,7 +42,7 @@ use crate::capability::{StoreCapabilities, StoreCapability, StoreWatermark};
 use crate::error::{ChainStoreError, ChainStoreSourceError};
 use crate::output::SpenderRef;
 use crate::tree::{HistoryEpoch, HistoryPeaks};
-use crate::txout_set::TxOutSetAccumulator;
+use crate::txout_set::{RemainingCounts, TxOutSetAccumulator};
 
 /// Everything a chain store asks of a validator.
 ///
@@ -289,14 +289,24 @@ pub trait TxOutSetIndex: ChainStoreReader {
         &self,
     ) -> impl Future<Output = Result<TxOutSetAccumulator, ChainStoreError>> + Send;
 
-    /// How many counted outputs each of `txids` still has unspent as of the
-    /// watermark, in the order asked; `None` for a transaction holding none.
-    /// The count the set's `transactions` total is made of (D-69), so a fold
-    /// extending this set knows when a transaction leaves it.
+    /// [`txout_set`](Self::txout_set) after the block at `height`, at or below
+    /// the watermark: the totals are kept for every block.
+    fn txout_set_at(
+        &self,
+        height: Height,
+    ) -> impl Future<Output = Result<TxOutSetAccumulator, ChainStoreError>> + Send;
+
+    /// How many counted outputs each of `txids` still has unspent: the count
+    /// the set's `transactions` total is made of (D-69), so a fold extending
+    /// this set knows when a transaction leaves it.
+    ///
+    /// A count has no history, so it is as of the last block the index holds,
+    /// which [`RemainingCounts::as_of`] names: at the watermark, or above it
+    /// while other indexes are still being built to that block.
     fn remaining_outputs(
         &self,
         txids: &[TransactionId],
-    ) -> impl Future<Output = Result<Vec<Option<u32>>, ChainStoreError>> + Send;
+    ) -> impl Future<Output = Result<RemainingCounts, ChainStoreError>> + Send;
 }
 
 /// Commitment tree roots and sizes after each block (I-08).

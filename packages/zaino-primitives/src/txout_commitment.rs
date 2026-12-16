@@ -13,7 +13,7 @@
 use blake2::digest::consts::U32;
 use blake2::{Blake2b, Digest as _};
 
-use crate::types::{Outpoint, PqOutput, ScriptType, TransparentAddressKey, Zatoshis};
+use crate::types::{BlockRef, Outpoint, PqOutput, ScriptType, TransparentAddressKey, Zatoshis};
 
 /// Domain separator prepended to every entry before hashing.
 pub const TXOUT_SET_DOMAIN_TAG: &[u8; 16] = b"ZcashTxOutSet___";
@@ -164,6 +164,15 @@ pub fn entry_digest_parts(
         script_tag,
     ));
     hasher.finalize().into()
+}
+
+/// How many counted outputs each of some transactions still has unspent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemainingCounts {
+    /// The block the counts are after.
+    pub as_of: BlockRef,
+    /// Per transaction, in the order asked; `None` for one holding none.
+    pub counts: Vec<Option<u32>>,
 }
 
 /// Running totals over the unspent transparent output set at some height.

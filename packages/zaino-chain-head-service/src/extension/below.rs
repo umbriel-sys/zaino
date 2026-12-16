@@ -51,7 +51,7 @@ pub(crate) trait Remaining: Send + Sync {
         &'a self,
         root: BlockRef,
         txids: &'a [zaino_primitives::types::TransactionId],
-    ) -> BoxFuture<'a, Result<Vec<Option<u32>>, SeedError>>;
+    ) -> BoxFuture<'a, Result<zaino_primitives::txout_commitment::RemainingCounts, SeedError>>;
 }
 
 #[cfg(feature = "txout_set")]
@@ -60,7 +60,7 @@ impl<T: zaino_chain_head::RemainingOutputs> Remaining for T {
         &'a self,
         root: BlockRef,
         txids: &'a [zaino_primitives::types::TransactionId],
-    ) -> BoxFuture<'a, Result<Vec<Option<u32>>, SeedError>> {
+    ) -> BoxFuture<'a, Result<zaino_primitives::txout_commitment::RemainingCounts, SeedError>> {
         Box::pin(zaino_chain_head::RemainingOutputs::remaining_outputs(
             self, root, txids,
         ))

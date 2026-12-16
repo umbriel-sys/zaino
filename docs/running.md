@@ -5,6 +5,10 @@ builds its indexes from it, and serves the lightwalletd gRPC protocol and a
 zcash JSON-RPC subset. This page gets it running; the full configuration and
 serving reference is [`zainod`'s guide](../packages/zainod/usage.md).
 
+Give it 24 GiB of memory: it uses a few while blocks are small, and up to that
+where hours of blocks in a row are full
+([why](../packages/zainod/usage.md#memory)).
+
 ## Build
 
 ```sh

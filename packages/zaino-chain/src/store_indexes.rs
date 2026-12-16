@@ -16,7 +16,7 @@ use zaino_chain_store::{
     ChainStoreError, ChainStoreReader as _, ChainStoreService, HistoryTreeIndex, SpentOutputIndex,
     TreeStateIndex, TxOutSetIndex,
 };
-use zaino_primitives::txout_commitment::TxOutSetAccumulator;
+use zaino_primitives::txout_commitment::{RemainingCounts, TxOutSetAccumulator};
 use zaino_primitives::types::{
     BlockRef, Outpoint, PoolFrontier, ShieldedPool, TransactionId, TransparentCoin,
 };
@@ -39,19 +39,6 @@ impl<Store: ChainStoreService> StoreIndexes<Store> {
         match reader.block_hash(root.height).await.map_err(unavailable)? {
             Some(hash) if hash == root.hash => Ok(reader),
             _ => Err(SeedError::RootNotHeld { root }),
-        }
-    }
-
-    /// A reader whose watermark is `root`: the accumulator and the remaining
-    /// counts exist only there.
-    async fn at(&self, root: BlockRef) -> Result<Store::Reader, SeedError> {
-        let reader = self.holding(root).await?;
-        match reader.watermark().tip {
-            Some(tip) if tip == root => Ok(reader),
-            tip => Err(SeedError::Unavailable {
-                message: format!("the store's watermark is {tip:?}, not the root {root:?}"),
-                cause: None,
-            }),
         }
     }
 }
@@ -96,8 +83,8 @@ where
         &self,
         root: BlockRef,
         txids: &[TransactionId],
-    ) -> Result<Vec<Option<u32>>, SeedError> {
-        self.at(root)
+    ) -> Result<RemainingCounts, SeedError> {
+        self.holding(root)
             .await?
             .remaining_outputs(txids)
             .await
@@ -111,7 +98,11 @@ where
     Store::Reader: TxOutSetIndex,
 {
     async fn accumulator_at(&self, root: BlockRef) -> Result<TxOutSetAccumulator, SeedError> {
-        self.at(root).await?.txout_set().await.map_err(unavailable)
+        self.holding(root)
+            .await?
+            .txout_set_at(root.height)
+            .await
+            .map_err(unavailable)
     }
 }
 

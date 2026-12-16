@@ -13,10 +13,10 @@ use std::time::Instant;
 use futures::Stream;
 use zaino_chain_store::{
     ChainStoreError, ChainStoreReader, CompactBlockRead, HistoryEpoch, HistoryPeaks,
-    HistoryTreeIndex, LocatedOutput, LocatedSpend, PoolFilter, SpenderRef, SpentOutputIndex,
-    StoreAddressEffects, StoreCapabilities, StoreCapability, StoreWatermark, StoredHeader,
-    TransactionIndex, TransparentHistoryIndex, TransparentHistoryQuery, TreeRootsIndex,
-    TreeStateIndex, TxOutSetAccumulator, TxOutSetIndex,
+    HistoryTreeIndex, LocatedOutput, LocatedSpend, PoolFilter, RemainingCounts, SpenderRef,
+    SpentOutputIndex, StoreAddressEffects, StoreCapabilities, StoreCapability, StoreWatermark,
+    StoredHeader, TransactionIndex, TransparentHistoryIndex, TransparentHistoryQuery,
+    TreeRootsIndex, TreeStateIndex, TxOutSetAccumulator, TxOutSetIndex,
 };
 use zaino_component::{ComponentStatus, StatusSource};
 
@@ -474,20 +474,27 @@ impl<R: BackendReader> Snapshot<R> {
     fn remaining_outputs(
         &self,
         txids: &[TransactionId],
-    ) -> Result<Vec<Option<u32>>, ChainStoreError> {
+    ) -> Result<RemainingCounts, ChainStoreError> {
         let id = IndexId::TxOutSet;
-        tx_out_set::Reader::new(self.index(id, StoreCapability::TxOutSet)?)
+        let index = self.index(id, StoreCapability::TxOutSet)?;
+        // the counts are the index's own tip's, which can be past the watermark
+        let as_of = index
+            .tip()
+            .map_err(|error| index_error(id, error.into()))?
+            .ok_or(ChainStoreError::NotReady)?;
+        let counts = tx_out_set::Reader::new(index)
             .remaining(txids)
-            .map_err(|error| index_error(id, error))
+            .map_err(|error| index_error(id, error))?;
+        Ok(RemainingCounts { as_of, counts })
     }
 
-    fn txout_set(&self) -> Result<TxOutSetAccumulator, ChainStoreError> {
-        let tip = self.tip()?;
+    fn txout_set_at(&self, height: Height) -> Result<TxOutSetAccumulator, ChainStoreError> {
+        self.bounded(height)?;
         let id = IndexId::TxOutSet;
         tx_out_set::Reader::new(self.index(id, StoreCapability::TxOutSet)?)
-            .accumulator(tip.height)
+            .accumulator(height)
             .map_err(|error| index_error(id, error))?
-            .ok_or_else(|| missing(id, tip.height))
+            .ok_or_else(|| missing(id, height))
     }
 
     /// Every receive and spend of `query`'s addresses within its range,
@@ -878,13 +885,19 @@ impl<R: BackendReader + Sync + 'static> SpentOutputIndex for StoreReader<R> {
 
 impl<R: BackendReader + Sync + 'static> TxOutSetIndex for StoreReader<R> {
     async fn txout_set(&self) -> Result<TxOutSetAccumulator, ChainStoreError> {
-        timed("txout_set", || self.snapshot.txout_set())
+        timed("txout_set", || {
+            self.snapshot.txout_set_at(self.snapshot.tip()?.height)
+        })
+    }
+
+    async fn txout_set_at(&self, height: Height) -> Result<TxOutSetAccumulator, ChainStoreError> {
+        timed("txout_set_at", || self.snapshot.txout_set_at(height))
     }
 
     async fn remaining_outputs(
         &self,
         txids: &[TransactionId],
-    ) -> Result<Vec<Option<u32>>, ChainStoreError> {
+    ) -> Result<RemainingCounts, ChainStoreError> {
         timed("remaining_outputs", || {
             self.snapshot.remaining_outputs(txids)
         })

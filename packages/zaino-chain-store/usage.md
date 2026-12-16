@@ -431,9 +431,12 @@ Both ports are bounded by the watermark like every other read.
 completed with the chain head's blocks by whatever merges the two. Serving it
 directly as `gettxoutsetinfo` reports the chain as of the watermark, which is
 not the chain. `remaining_outputs(txids)` answers how many counted outputs
-each transaction still has unspent at the watermark (`None` = none): the fold
-extending the set reads it for the transactions the recent blocks spend from,
-so it steps `transactions` exactly when the last one goes.
+each transaction still has unspent (`None` = none): the fold extending the set
+reads it for the transactions the recent blocks spend from, so it steps
+`transactions` exactly when the last one goes. The counts keep no history:
+`RemainingCounts::as_of` names the block they are after, which is above the
+watermark while another index is still being built. Use them only for a block
+that descends from it.
 
 ```rust
 use zaino_chain_store::{is_unspendable, TxOutSetIndex};

@@ -85,6 +85,8 @@ every chain:
   height (`COINBASE_MATURITY`, 100 blocks);
 - the genesis coinbase is never spent, so before height 101 there is nothing
   to spend: `ChainBuilder::matured()` fills blocks through height 100;
+- `BlockSpec::padded(n)` gives each spend `n` more outputs, of nothing: with
+  `chained`, blocks as full as consensus allows.
 - `BlockSpec::chained(n)` adds transactions each spending the output of the
   transaction before it in the same block;
 - `n` is a maximum: fewer are made where fewer are spendable.

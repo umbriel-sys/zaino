@@ -559,7 +559,10 @@ async fn the_txout_set_matches_an_independent_accumulator() {
             .remaining_outputs(&asked)
             .await
             .expect("read"),
-        expected_remaining
+        zaino_chain_store::RemainingCounts {
+            as_of: tip_of(&chain),
+            counts: expected_remaining,
+        }
     );
 }
 

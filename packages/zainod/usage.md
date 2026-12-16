@@ -328,6 +328,19 @@ it is still starting ends it with `IndexerError::Interrupted`, the store
 flushed if already open; once serving, the returned task closes the servers,
 flushes the store and resolves `Ok(())`.
 
+## Memory
+
+Give `zainod` 24 GiB. While blocks are small it uses a few; the chain head
+holds the last 1,011 blocks and their index rows in memory, which is up to
+15 GiB where every block is as full as consensus allows, hours of them in a
+row. `zainod` warns at start-up where the machine, or the container's limit,
+is less. `process_resident_memory_bytes` on `/metrics` is what it holds.
+
+The binary allocates through mimalloc alone, its C++ (RocksDB, which the
+`zebra` kind reads zebrad's state through) included. Freed memory goes back to
+the system within milliseconds. A program that embeds the library
+(`indexer::launch`) brings its own allocator.
+
 ## Failure: retry, restart or exit
 
 Zaino never waits without end and never serves through a failed component.

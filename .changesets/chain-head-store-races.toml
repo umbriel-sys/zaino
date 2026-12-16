@@ -1,0 +1,106 @@
+[[changes]]
+crate = "zainod"
+kind = "fix"
+description = """
+After a run of large blocks zainod could hold tens of GiB it had freed, until \
+the host ran out: 33 GiB with 3 in use, on Testnet. Its allocator is now \
+mimalloc, for its C and C++ as well, which returns freed memory to the \
+system. zainod warns at start-up where the host or container has less than \
+the 24 GiB it can need. Building it compiles mimalloc's C."""
+
+[[changes]]
+crate = "zaino-chain-head-service"
+kind = "fix"
+description = """
+The chain head holds each index row once, in one allocation per block, and a \
+searchable index at each chain tip, where it held a version of every index \
+for every block of the window. A window of full blocks takes up to 15 GiB, \
+and a reorg or a rebase costs the blocks it moves by."""
+
+[[changes]]
+crate = "zaino-chain-head-service"
+kind = "fix"
+description = """
+The chain head's indexes no longer fail when the store is a few blocks off \
+their root. `gettxoutsetinfo` failed until the set was rebuilt wherever the \
+store was ahead; a store behind the window is waited for, not asked; a rebase \
+that cannot be seeded keeps the working views; and counts from after the block \
+being folded are refused, where they could have given a wrong transaction \
+total."""
+
+[[changes]]
+crate = "zaino-chain-head-service"
+kind = "fix"
+description = """
+A transaction or a spend in a block the window trimmed since the last rebase \
+is left to the store to answer, and a displaced branch is answered for until \
+it leaves the window. Both failed the read."""
+
+[[changes]]
+crate = "zaino-chain-head"
+kind = "breaking"
+description = """
+`RemainingOutputs::remaining_outputs` answers `RemainingCounts`, naming the \
+block the counts are after, at or above the root asked about."""
+migration = """
+Return the block your counts are after as `as_of`."""
+
+[[changes]]
+crate = "zaino-chain-store"
+kind = "breaking"
+description = """
+`TxOutSetIndex::remaining_outputs` answers `RemainingCounts`: the counts and \
+the block they are after, which can be past the watermark during a build. \
+`txout_set_at` is the set after any block the store holds."""
+migration = """
+Read `counts`, and use them only for a block that descends from `as_of`. \
+Implement `txout_set_at`."""
+
+[[changes]]
+crate = "zaino-chain-store-service"
+kind = "fix"
+description = """
+`remaining_outputs` names the block its counts are after. It answered the \
+index's newest counts as the watermark's. `txout_set_at` reads the set's \
+totals at a height."""
+
+[[changes]]
+crate = "zaino-chain"
+kind = "fix"
+description = """
+`StoreIndexes` answers the UTXO set's totals and remaining counts for any root \
+the store holds, not for its watermark alone."""
+
+[[changes]]
+crate = "zaino-primitives"
+kind = "feature"
+description = """
+`txout_commitment::RemainingCounts`: transactions' unspent output counts and \
+the block they are after."""
+
+[[changes]]
+crate = "zaino-primitives"
+kind = "fix"
+description = """
+A `Block`'s output scripts share one allocation, and cloning a `Script` \
+shares its bytes."""
+
+[[changes]]
+crate = "zaino-persistence"
+kind = "breaking"
+description = """
+`Overlay` holds what a block wrote in one allocation, its `Rows`: `last_rows` \
+is the last block's, `replay` applies them over another root, and `undone` \
+steps back over them. `Overlay::rebased(root, covered)` drops the rows a new \
+root covers; `Overlay::rebase` and `RebaseError` are gone, with the copy of \
+every block's ops they needed."""
+migration = """
+Keep each block's `last_rows`, and pass those through the new root to \
+`rebased`."""
+
+[[changes]]
+crate = "zaino-source-mock"
+kind = "feature"
+description = """
+`BlockSpec::padded(n)` gives each spend `n` more outputs, for blocks as full \
+as consensus allows."""

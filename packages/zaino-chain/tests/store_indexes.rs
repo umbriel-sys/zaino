@@ -214,21 +214,28 @@ async fn a_root_the_store_does_not_hold_is_refused() {
         .is_err());
 }
 
-/// The accumulator and the remaining counts exist only at the watermark; the
-/// height-indexed seeds answer at any held height.
+/// Every seed answers at any held height, the accumulator as of it; the
+/// remaining counts name the block they are after: the store's tip, ahead of
+/// a root below it.
 #[tokio::test]
-async fn the_accumulator_is_the_watermarks_alone() {
+async fn every_seed_answers_below_the_stores_tip() {
     let chain = chain();
     let indexes = StoreIndexes::new(store_to(&chain, ROOT).await.store);
     let below = block_ref(&chain, ROOT - 1);
-    assert!(matches!(
-        indexes.accumulator_at(below).await,
-        Err(SeedError::Unavailable { .. })
-    ));
-    assert!(matches!(
-        indexes.remaining_outputs(below, &[]).await,
-        Err(SeedError::Unavailable { .. })
-    ));
+    let shorter = store_to(&chain, ROOT - 1).await.store;
+    assert_eq!(
+        indexes.accumulator_at(below).await.expect("answered"),
+        shorter.reader().txout_set().await.expect("read"),
+        "the set as a store built no further holds it"
+    );
+    assert_eq!(
+        indexes
+            .remaining_outputs(below, &[])
+            .await
+            .expect("answered")
+            .as_of,
+        block_ref(&chain, ROOT)
+    );
     assert!(indexes.frontiers_at(below).await.is_ok());
     assert!(indexes.epoch_at(below).await.is_ok());
     assert!(indexes.previous_outputs(below, &[]).await.is_ok());

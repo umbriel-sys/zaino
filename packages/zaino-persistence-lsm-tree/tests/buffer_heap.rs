@@ -159,4 +159,41 @@ fn a_commit_writes_the_buffer_when_its_real_heap_reaches_write_buffer_within_10_
         off.is_empty(),
         "(shape, real heap when written, ratio to write_buffer) off by > 10%: {report:#?}"
     );
+    a_window_of_overlay_rows_costs_one_copy_of_each(&specs);
+}
+
+/// What the chain head holds of one index: every block's rows, and the last
+/// block's overlay. Here, as this binary counts allocations: part of the one
+/// test, so nothing else allocates.
+fn a_window_of_overlay_rows_costs_one_copy_of_each(specs: &[NamespaceSpec]) {
+    const BLOCKS: u64 = 1_000;
+    const PER_BLOCK: u64 = 100;
+    /// 44 bytes of row, 40 to unpack it by, and its entry in the one map.
+    const ROW_HEAP: usize = 260;
+    let block = |height: u64| BlockRef {
+        height: Height::try_from(height as u32).expect("height"),
+        hash: BlockHash::from([0; 32]),
+    };
+    let before = LIVE.load(Ordering::Relaxed);
+    let mut rows = Vec::with_capacity(BLOCKS as usize);
+    let mut overlay = zaino_persistence::Overlay::new(specs, Some(block(0))).expect("specs");
+    for height in 1..=BLOCKS {
+        let ops = (0..PER_BLOCK)
+            .map(|n| {
+                let n = height * PER_BLOCK + n;
+                put(MAP, key(n), n.to_le_bytes().to_vec())
+            })
+            .collect();
+        overlay = overlay.with(block(height), ops).expect("commits");
+        rows.push(overlay.last_rows().clone());
+    }
+    let held = LIVE.load(Ordering::Relaxed) - before;
+    let per_row = held / (BLOCKS * PER_BLOCK) as usize;
+    assert!(
+        per_row <= ROW_HEAP,
+        "{per_row} bytes of heap a row, over {ROW_HEAP}"
+    );
+    drop((overlay, rows));
+    let left = LIVE.load(Ordering::Relaxed).saturating_sub(before);
+    assert!(left < 1 << 16, "{left} bytes left once dropped");
 }
